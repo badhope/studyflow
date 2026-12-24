@@ -4086,6 +4086,11 @@
     if (badge) {
       if (st.online === false) { badge.className = 'ai-status offline'; badge.textContent = 'AI 引擎离线'; }
       else if (st.mock) { badge.className = 'ai-status mock'; badge.textContent = '演示模式'; }
+      else if (st.pool && st.pool.enabled) {
+        const active = (st.model && st.model !== '免费模型池') ? st.model : (st.pool.activeModel || '');
+        badge.className = 'ai-status online';
+        badge.textContent = `免费模型池在线${active ? ` · ${active}` : ''}`;
+      }
       else { badge.className = 'ai-status online'; badge.textContent = `StudyFlow 引擎在线${st.model ? ` · ${st.model}` : ''}`; }
     }
     paintAiScopeNote();
@@ -4100,6 +4105,9 @@
         note.innerHTML = '<span>AI 引擎暂时没有连上。</span><button type="button" class="link-btn ai-retry-link" id="ai-retry-btn">重新检测</button>';
       } else if (aiState.status && aiState.status.mock) {
         note.innerHTML = '<span>本地演示模式：回答来自演示网关，接入真实模型后自动切换。</span>';
+      } else if (aiState.status && aiState.status.pool && aiState.status.pool.enabled) {
+        const p = aiState.status.pool;
+        note.innerHTML = `<span>回答由学习不通 AI 从免费模型池自动挑选生成，用完一个就换下一个（当前 ${Number(p.available) || 0}/${Number(p.total) || 0} 个可用）。</span>`;
       } else {
         note.innerHTML = '<span>回答由 StudyFlow 学习引擎生成，并已结合平台实时数据。</span>';
       }
@@ -4263,6 +4271,15 @@
             }
             paintAiConversations();
             paintAiStatus();
+          }
+          if (typeof evt.model === 'string' && evt.model) {
+            if (aiState.meta) aiState.meta = { ...aiState.meta, model: evt.model, mock: false };
+            const last = aiState.messages[aiState.messages.length - 1];
+            if (last) {
+              last.meta = { ...(last.meta || {}), model: evt.model, mock: false };
+              const nameEl = document.querySelector('#ai-thread .ai-msg.assistant:last-child .ai-msg-name');
+              if (nameEl) nameEl.textContent = `学习不通 AI · ${evt.model}`;
+            }
           }
           if (typeof evt.delta === 'string' && evt.delta) {
             const last = aiState.messages[aiState.messages.length - 1];

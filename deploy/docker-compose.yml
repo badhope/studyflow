@@ -132,6 +132,15 @@ services:
       AI_BASE_URL: ${AI_BASE_URL:-https://ark.cn-beijing.volces.com/api/v3}
       AI_API_KEY: ${AI_API_KEY:-}
       AI_MODEL: ${AI_MODEL:-}
+      AI_FREE_POOL: ${AI_FREE_POOL:-0}
+      AI_PRICING_URL: ${AI_PRICING_URL:-}
+      AI_FREE_PREFER: ${AI_FREE_PREFER:-}
+      AI_FREE_FALLBACK_MODELS: ${AI_FREE_FALLBACK_MODELS:-}
+      AI_POOL_STATE_FILE: ${AI_POOL_STATE_FILE:-}
+      AI_ATTEMPT_TIMEOUT_MS: ${AI_ATTEMPT_TIMEOUT_MS:-35000}
+      AI_POOL_MAX_ATTEMPTS: ${AI_POOL_MAX_ATTEMPTS:-6}
+      AI_POOL_DEADLINE_MS: ${AI_POOL_DEADLINE_MS:-100000}
+      AI_POOL_REFRESH_MS: ${AI_POOL_REFRESH_MS:-300000}
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/api/health').then(async r=>{const j=await r.json();process.exit(r.ok&&j.status==='ok'?0:1)}).catch(()=>process.exit(1))"]
       interval: 20s

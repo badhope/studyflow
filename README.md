@@ -41,8 +41,9 @@ xuexitong-platform/
 │   ├── teacher-efficiency-acceptance.md # v0.0.14 教师效率与学情闭环验收记录
 │   ├── ai-engine-refactor-acceptance.md # v0.0.15 StudyFlow 引擎重构 / 开源发布验收记录
 │   ├── teacher-ai-actions-acceptance.md # v0.0.16 AI 教师动作提案（二次确认后执行）验收记录
+│   ├── free-model-pool-acceptance.md # v0.0.17 免费模型池与自动轮换验收记录
 │   └── screenshots/          # 验收截图（网关 / 管理后台 / PC / H5 / SurveyKing / 工作台 / AI 助手）
-├── integration/              # 自研教学薄层（v0.0.16 对接 StudyFlow 引擎与教师动作提案）：统一登录 / 班级 / 任务点 / 签到 / 随机分组 / 随堂测验 2.0 / 作业（含附件、批量评分、成绩汇总 CSV）/ 投票（含匿名）/ 讨论 / 抢答 / 正式考试（SurveyKing + 简答人工阅卷 + 题库选题 + 跨考试成绩汇总 CSV）/ 切屏监测 / 学情预警与站内提醒 / 课堂投屏 / 学习不通 AI 助手（会话 + 学情上下文 + SSE 代理 + 提醒 / 批量评分 / 小测草稿动作提案，教师确认后执行）
+├── integration/              # 自研教学薄层（v0.0.17 对接 StudyFlow 免费模型池与教师动作提案）：统一登录 / 班级 / 任务点 / 签到 / 随机分组 / 随堂测验 2.0 / 作业（含附件、批量评分、成绩汇总 CSV）/ 投票（含匿名）/ 讨论 / 抢答 / 正式考试（SurveyKing + 简答人工阅卷 + 题库选题 + 跨考试成绩汇总 CSV）/ 切屏监测 / 学情预警与站内提醒 / 课堂投屏 / 学习不通 AI 助手（会话 + 学情上下文 + SSE 代理 + 提醒 / 批量评分 / 小测草稿动作提案，教师确认后执行）
 │   ├── server/               # Node 22 + Express + MySQL 服务（端口 9705，含 Dockerfile）
 │   └── web/                  # 无构建单页前端「学习不通 · AI 学习工作台」
 ├── scripts/
@@ -60,7 +61,7 @@ docker compose --profile core up -d --build     # 核心：mysql + s3 + playedu 
 docker compose --profile core --profile live --profile gateway up -d   # 追加直播与统一网关
 ```
 
-AI 助手默认以**本地演示模式**（`AI_MOCK=1`）启动，无需模型 Key 即可跑通全链路；在 `deploy/.env` 设置 `AI_MOCK=0` 以及 `AI_BASE_URL` / `AI_API_KEY` / `AI_MODEL` 后自动切换真实模型（推荐国内 OpenAI 兼容接口，默认豆包火山方舟）。本机无 Docker 时，按 `docs/runbook.md` 第 8 节直跑 `integration` 与 `apps/ai-engine`（引擎无第三方依赖，`node src/server.js` 即可启动，秒级就绪）。
+AI 助手默认以**本地演示模式**（`AI_MOCK=1`）启动，无需模型 Key 即可跑通全链路；在 `deploy/.env` 设置 `AI_MOCK=0` 以及 `AI_BASE_URL` / `AI_API_KEY` / `AI_MODEL` 后自动切换单模型真实模型（推荐国内 OpenAI 兼容接口，默认豆包火山方舟）。v0.0.17 起还可以设置 `AI_FREE_POOL=1` + `AI_BASE_URL` + `AI_API_KEY`，从支持 New API 公开定价接口的中转站自动读取免费模型池：某个模型额度用完、限流、超时或不可用时自动换下一个，无需固定 `AI_MODEL`。本机无 Docker 时，按 `docs/runbook.md` 第 8 节直跑 `integration` 与 `apps/ai-engine`（引擎无第三方依赖，`node src/server.js` 即可启动，秒级就绪）。
 
 | 入口 | 地址 | 默认账号 |
 |---|---|---|
@@ -183,7 +184,12 @@ AI 助手默认以**本地演示模式**（`AI_MOCK=1`）启动，无需模型 K
   - [x] 安全与一致性：新增第 28 张集成表 `integration_ai_action`；动作按教师本人隔离，卡片 / 接口不暴露题目答案等内部 payload；删除会话同步清理动作；动作绑定班级后会话与顶部「回答范围」、参考标签同步；结果链接 `#/teacher/class/<id>` 可直达班级页
   - [x] StudyFlow 引擎适配：提示词新增动作提案「已拟好未执行 / 无法生成」规则；演示回复新增对应分支；`node --test` 8/8；真实模型沿用同一注入协议（当前环境仍为演示模式，未连线上 Key）
   - [x] 人类界面与验收：教师助手 4 个动作导向快捷提问；动作卡片大标题、大按钮、手机整宽；欢迎页压缩后 1440×960 四张快捷卡完整可见；手机空会话隐藏侧栏、对话区增高；49 项 API 专项 + 30 项 Playwright 检查通过；截图 10 张入库 `docs/screenshots/hub-v16-*.png`
-- [ ] 自研薄层下一步：AI 助手接入真实模型并实测动作提案的提示遵循（教师写操作确认卡片已在演示模式全链路落地）、正式考试选项乱序 / 多次取最高、Docker 实测
+- [x] **v0.0.17 StudyFlow 免费模型池：真实模型接入 + 用完自动换下一个**（2026-12-25，见 `docs/free-model-pool-acceptance.md`）：
+  - [x] 引擎免费模型池：`AI_FREE_POOL=1` 时从 `AI_BASE_URL` 对应中转站的公开定价接口筛选免费且支持 OpenAI 接口的模型；支持 `AI_FREE_PREFER` 首选与启发式排序、首字/总超时、额度 / 限流 / 403 / 404 / 5xx / 空回复 / 网络错误分类冷却、正文开始流式输出后不拼接半截答案、冷却状态可选落盘、全部冷却 / 全部失败给出明确提示；健康检查返回 `ai.mode` 与 `pool` 摘要
+  - [x] 平台与界面：`/api/assistant/status` 透传免费池状态；SSE 代理解析实际模型并落库 `meta.model`；助手页状态徽标显示「免费模型池在线 · `<实际模型>`」，说明文案改为自动挑选 / 用完就换下一个；流式切换时消息头同步更新；修复手机端状态徽标过长导致的横向溢出
+  - [x] 真实模型实测：接入 Astra 中转站免费池（42 个免费模型），`deepseek-v4.1-flash-CH` 约 2–3 秒回答教师班级学情与学员提醒；教师提醒动作提案在真实模型下明确「待教师确认、尚未执行」，确认后写库；真实故障演练中首选坏模型 403 后自动切到 `deepseek-v4.1-flash-CH`（`switched: true`、`attempts: 2`）
+  - [x] 验收：引擎单测 12 / 12（新增 4 项免费池）；v0.0.16 API 回归 49 / 49（演示模式）；v0.0.17 真实模型 Playwright E2E 24 / 24（桌面 + 手机，零横向溢出、零 JS 报错）；截图 7 张入库 `docs/screenshots/hub-v17-*.png`
+- [ ] 自研薄层下一步：正式考试选项乱序 / 多次取最高、更多教师动作类型（自定义出题 / 批量评语模板）、Docker 实测
 - [ ] 生产化：MySQL 替代 SurveyKing H2、HTTPS、域名、备份脚本
 - [ ] 在 Docker 环境实测 compose（含 RustFS）与 kkFileView / SRS / LiveKit / RAGFlow / ruoyi-vue-pro
 

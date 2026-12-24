@@ -180,7 +180,7 @@ RUN_DIR=$PWD/.local/surveyking-data bash scripts/run-surveyking-local.sh 1991 &
 | PlayEdu 上传提示“存储配置有问题或存储无法正常访问” | 检查 S3 配置与桶权限：Docker 用 core 的 s3(RustFS)，无 Docker 本地用 s3rver + `scripts/local/s3-adapter.js`，endpoint 在本地填 `http://127.0.0.1:9000` |
 | SurveyKing 登录报“错误的用户名和密码” | 删除旧 `survey.mv.db`（H2 1.4 格式）后用 `scripts/run-surveyking-local.sh` 重新初始化（init-h2.sql） |
 | 工作台 `portal.study.localhost` 502 / 打不开 | 确认 integration 服务在 9705 运行（`curl http://127.0.0.1:9705/api/health`）；compose 需 `--profile core`（含 `integration`）与 `--profile gateway` 同时启用 |
-| AI 助手显示「演示模式」 | 当前引擎以 `AI_MOCK=1` 运行（未接入真实模型）。在 `deploy/.env` 或本地启动环境中设置 `AI_MOCK=0`、`AI_BASE_URL`、`AI_API_KEY`、`AI_MODEL`，重启 `ai-engine` 后刷新助手页，状态徽标应变为「StudyFlow 引擎在线 · 模型名」；可用 `curl -s http://127.0.0.1:3001/api/health` 核对 `ai.mock` 与 `ai.configured` |
+| AI 助手显示「演示模式」 | 当前引擎以 `AI_MOCK=1` 运行（未接入真实模型）。在 `deploy/.env` 或本地启动环境中设置 `AI_MOCK=0`，再选单模型 `AI_BASE_URL / AI_API_KEY / AI_MODEL`，或免费模型池 `AI_FREE_POOL=1 + AI_BASE_URL / AI_API_KEY`；重启 `ai-engine` 后刷新助手页，状态徽标应变为「免费模型池在线 · 模型名」或「StudyFlow 引擎在线 · 模型名」；可用 `curl -s http://127.0.0.1:3001/api/health` 核对 `ai.mode / ai.mock / ai.configured / ai.pool` |
 | AI 助手提示「AI 引擎离线」 | 确认 StudyFlow 引擎在 3001 运行（本地 `curl http://127.0.0.1:3001/api/health`，Docker 看 `ai-engine` 容器）；若返回 `status: degraded` 或 `ai.configured: false`，说明真实模式缺少 Key / 模型，补环境变量或改回 `AI_MOCK=1`；确认 integration 的 `AI_ENGINE_URL` 可达（本地 `http://127.0.0.1:3001`，compose 为 `http://ai-engine:3001`）；页面可点「重新检测」。离线时助手不会假装回答，发问会明确提示引擎不可用 |
 | AI 助手看不到别的班 / 别的同学数据 | 设计使然：助手只读取当前登录账号权限内的实时学情——学员仅自己的课程 / 任务点 / 作业 / 测验 / 考试 / 成绩，教师仅自己创建班级的概览、预警学员与待批改；会话按 `(角色, 用户 ID)` 归属，跨账号或跨角色访问返回 404，越权指定班级返回 403 |
 | AI 助手回答缺少数据 / 像模板 | 演示模式只按平台实时事实做汇总，不替代真实模型讲解；接入真实模型后会结合同一份学情上下文生成更完整的建议。若数据刚更新，助手会实时读取数据库，无需额外同步；请确认提问时选择了正确的「回答范围」班级 |
@@ -217,7 +217,7 @@ RUN_DIR=$PWD/.local/surveyking-data bash scripts/run-surveyking-local.sh 1991 &
 python3 scripts/seed-demo.py   # 幂等：部门 / 分类 / 图片 / 视频 / 学员 / 课程（需要 requests、Pillow、ffmpeg）
 ```
 
-### 8.1 启动 StudyFlow 学习引擎（v0.0.15 重构，v0.0.16 动作提示适配，端口 3001）
+### 8.1 启动 StudyFlow 学习引擎（v0.0.15 重构，v0.0.17 免费模型池，端口 3001）
 
 源码位于 `apps/ai-engine`（由原 SciFlow 学习助手改造思路重构为轻量实现，保留 MIT LICENSE 与 NOTICE）。**无第三方依赖、无构建步骤、无 SQLite 数据卷**，Node 22 直接运行：
 
@@ -230,7 +230,12 @@ curl -s http://127.0.0.1:3001/api/health
 
 启动日志出现 `[学习不通 AI] 引擎已启动: http://127.0.0.1:3001 （本地演示模式）` 即可，通常 1 秒内就绪。引擎只监听 `127.0.0.1:3001`，由 integration 内网调用，浏览器不直连；Docker compose 的 `ai-engine` 服务同样不映射宿主端口（容器内通过 `ALLOW_INSECURE_BIND=1` 监听 0.0.0.0）。
 
-接入真实模型时把 `AI_MOCK=1` 换成 `AI_MOCK=0`，并设置 `AI_BASE_URL`、`AI_API_KEY`、`AI_MODEL`（国内 OpenAI 兼容接口均可，默认豆包火山方舟 `https://ark.cn-beijing.volces.com/api/v3`）。未配置 Key / 模型时 `/api/health` 返回 `status: degraded` 与 `ai.configured: false`，平台会显示「AI 引擎离线」，提问明确返回「AI 模型尚未配置」，不会假装回答。修改代码后运行 `node --test` 跑引擎自测（8 项：配置、输入规整、演示网关、动作提案提示、消息组装、真实模型 SSE、HTTP 接口、未配置报错）。
+接入真实模型有两种方式：
+
+- **单模型**：`AI_MOCK=0` + `AI_BASE_URL` + `AI_API_KEY` + `AI_MODEL`（国内 OpenAI 兼容接口均可，默认豆包火山方舟 `https://ark.cn-beijing.volces.com/api/v3`）。
+- **免费模型池（v0.0.17）**：`AI_MOCK=0` + `AI_FREE_POOL=1` + `AI_BASE_URL` + `AI_API_KEY`（不需要固定 `AI_MODEL`）；引擎默认从 `AI_BASE_URL` 的 origin + `/api/pricing` 读取免费模型（可用 `AI_PRICING_URL` 覆盖），按 `AI_FREE_PREFER` 与启发式顺序尝试，额度用完 / 限流 / 超时 / 不可用时自动换下一个。可选：`AI_FREE_FALLBACK_MODELS`、`AI_POOL_STATE_FILE`、`AI_POOL_MAX_ATTEMPTS`、`AI_ATTEMPT_TIMEOUT_MS`、`AI_POOL_DEADLINE_MS`、`AI_POOL_REFRESH_MS`。真实 Key 只写本机私有环境变量，不要写进仓库或日志。
+
+未配置 Key / 模型时 `/api/health` 返回 `status: degraded` 与 `ai.configured: false`，平台会显示「AI 引擎离线」，提问明确返回「AI 模型尚未配置」，不会假装回答。修改代码后运行 `node --test` 跑引擎自测（12 项：配置、输入规整、演示网关、动作提案提示、消息组装、真实模型 SSE、HTTP 接口、未配置报错，以及 4 项免费池筛选 / 冷却 / 切换测试）。
 
 ### 8.2 启动 integration 服务（Node 22 + MySQL，默认端口 9705）
 
@@ -282,4 +287,6 @@ v0.0.14 教师效率与学情闭环：教师班级页「学情预警」卡新增
 v0.0.15 深度重构 StudyFlow 引擎与开源仓库继承：`apps/sciflow`（700+ 文件、NestJS + SQLite + 科研 Agent / 沙箱 / 桌面与 Web 端）重构为 `apps/ai-engine`（14 个文件、6 个源码文件约 650 行、零第三方依赖、无构建），启动从约 36 秒降到 1 秒内；保留 `/api/health`、`/api/chat`、`/api/chat/stream` 协议并补强输入规整、真实模型超时 / 中断、健康检查不暴露 Key、未配置模型降级；演示网关改为读取完整学情段（修复旧版空行截断漏事实）；平台环境变量 `SCIFLOW_URL` 改为 `AI_ENGINE_URL`，compose 服务改为 `ai-engine` 并移除 SQLite 卷；工作台文案统一为「StudyFlow 学习引擎」；`badhope/sciflow` 更名 `badhope/studyflow`，完整继承星标 / Fork，`main` 与标签替换为学习不通平台；验收：`node --test` 7/7、`/tmp/api_v15.py` 16/16、v0.0.14 API 58/58 + E2E 64/64、v0.0.13 API 63/63 全部通过。
 v0.0.16 AI 教师动作提案与二次确认：教师在 `#/assistant` 可直接说「给王五发提醒，提醒他补齐任务点」「给预警学员发一条学情提醒」「把作业《用循环打印九九乘法表》待批改的提交统一打 85 分，评语：步骤清楚，继续保持」「帮我用班级题库拟一份随堂测验草稿，4 道题，选项乱序，3 次取最高」。平台先确定性解析并生成待确认方案卡片（摘要、对象、内容 / 分数评语 / 题目与规则），助手回复只解释方案、不声称已执行；教师点「确认执行」才写库，点「取消」或超过 24 小时不改任何数据。新增第 28 张集成表 `integration_ai_action`；表随启动自动创建，无新增环境变量；结果链接指向 `#/teacher/class/<id>`，动作绑定班级后顶部「回答范围」与参考标签自动同步。验收见 `docs/teacher-ai-actions-acceptance.md`。
 
-快速路径：教师登录 → 新建班级 → 添加学员 → 添加课程（PlayEdu 课程库）→ 设为任务点（某课时视频 / 整门课）→ 发起课堂签到（数字签到码 / 手势 / 定位）→ 随机选人 / 随机分组 → 在「班级题库」添加单选 / 多选 / 判断题 → 发布随堂测验（手动出题或题库随机抽题，可设作答次数与选项乱序）→ 发布作业（可带参考附件）/ 发起投票（可匿名）与讨论（可点赞、置顶、精华）/ 发起抢答 / 点击「课堂投屏 ↗」投屏 / 新建并发布正式考试（含简答时阅卷并导出 CSV）→ 打开 AI 助手让教师确认执行学情提醒、批量评分或小测草稿；学员登录 → 按横幅输入签到码 / 到班级页绘制手势 / 点击定位签到 → 看到抢答横幅立即抢答 → 进入班级查看「我的分组」→ 完成随堂测验（可多次作答取最高，次数用尽查看解析）→ 「去学习」跳 PlayEdu PC 看完视频 → 回工作台完成作业（文字 + 附件提交、可重交换附件）、投票、讨论与正式考试 → 任务点自动变绿。完整验收记录见 `docs/integration-acceptance.md`、`docs/classroom-interaction-acceptance.md`、`docs/assignment-poll-discussion-acceptance.md`、`docs/surveyking-exam-acceptance.md`、`docs/exam-subjective-integrity-acceptance.md`、`docs/classroom-interaction-ii-acceptance.md`、`docs/classroom-organization-acceptance.md`、`docs/quiz-bank-and-retake-acceptance.md`、`docs/homework-attachments-acceptance.md` 与 `docs/readability-and-interaction-acceptance.md`，验收截图含 `docs/screenshots/hub-v11-*.png`、`docs/screenshots/hub-v12-*.png` 与 `docs/screenshots/hub-v16-*.png`；接口一览见 `integration/README.md`。
+v0.0.17 StudyFlow 免费模型池：设置 `AI_MOCK=0`、`AI_FREE_POOL=1`、`AI_BASE_URL`、`AI_API_KEY` 后，引擎自动读取中转站公开定价接口中的免费模型（默认 5 分钟刷新），按 `AI_FREE_PREFER` 与启发式顺序调用；遇到额度用完 / 限流 / 超时 / 403 / 404 / 5xx / 空回复等自动切换下一个，失败模型按错误类型冷却并可选落盘到 `AI_POOL_STATE_FILE`；全部模型冷却时如实提示最早重试时间。SSE 先发 `{model,switched,attempts}`，平台把实际模型写入消息 `meta.model`，助手页显示「免费模型池在线 · 模型名」与当前可用 / 总数，流式切换时消息头同步更新；手机端状态徽标可换行，不再横向溢出。验收见 `docs/free-model-pool-acceptance.md`。
+
+快速路径：教师登录 → 新建班级 → 添加学员 → 添加课程（PlayEdu 课程库）→ 设为任务点（某课时视频 / 整门课）→ 发起课堂签到（数字签到码 / 手势 / 定位）→ 随机选人 / 随机分组 → 在「班级题库」添加单选 / 多选 / 判断题 → 发布随堂测验（手动出题或题库随机抽题，可设作答次数与选项乱序）→ 发布作业（可带参考附件）/ 发起投票（可匿名）与讨论（可点赞、置顶、精华）/ 发起抢答 / 点击「课堂投屏 ↗」投屏 / 新建并发布正式考试（含简答时阅卷并导出 CSV）→ 打开 AI 助手让教师确认执行学情提醒、批量评分或小测草稿；学员登录 → 按横幅输入签到码 / 到班级页绘制手势 / 点击定位签到 → 看到抢答横幅立即抢答 → 进入班级查看「我的分组」→ 完成随堂测验（可多次作答取最高，次数用尽查看解析）→ 「去学习」跳 PlayEdu PC 看完视频 → 回工作台完成作业（文字 + 附件提交、可重交换附件）、投票、讨论与正式考试 → 任务点自动变绿。完整验收记录见 `docs/integration-acceptance.md`、`docs/classroom-interaction-acceptance.md`、`docs/assignment-poll-discussion-acceptance.md`、`docs/surveyking-exam-acceptance.md`、`docs/exam-subjective-integrity-acceptance.md`、`docs/classroom-interaction-ii-acceptance.md`、`docs/classroom-organization-acceptance.md`、`docs/quiz-bank-and-retake-acceptance.md`、`docs/homework-attachments-acceptance.md` 与 `docs/readability-and-interaction-acceptance.md`，验收截图含 `docs/screenshots/hub-v11-*.png`、`docs/screenshots/hub-v12-*.png`、`docs/screenshots/hub-v16-*.png` 与 `docs/screenshots/hub-v17-*.png`；接口一览见 `integration/README.md`。

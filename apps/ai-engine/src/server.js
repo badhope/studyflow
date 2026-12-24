@@ -12,9 +12,10 @@ import { InputError, normalizeContext, normalizeHistory, normalizeMessage, build
 import { buildSystemMessage } from './prompts.js';
 import { mockReply } from './mock.js';
 import { streamModel, ModelError } from './model.js';
+import { FreeModelPool } from './pool.js';
 
 export const ENGINE_NAME = '学习不通 AI 引擎';
-export const ENGINE_VERSION = '0.0.16';
+export const ENGINE_VERSION = '0.0.17';
 
 function sendJson(res, status, body, extraHeaders = {}) {
   if (res.writableEnded) return;
@@ -92,7 +93,7 @@ async function streamMockReply(res, content, signal) {
   if (!res.writableEnded) writeSse(res, { usage: estimateUsage(content) });
 }
 
-async function handleStream(req, res, config, input) {
+async function handleStream(req, res, config, input, pool = null) {
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
     'Cache-Control': 'no-cache, no-transform',
@@ -121,14 +122,26 @@ async function handleStream(req, res, config, input) {
         history: input.history,
         message: input.message,
       });
-      const result = await streamModel({
-        config,
-        messages,
-        signal: ac.signal,
-        onDelta: (delta) => writeSse(res, { delta }),
-        onUsage: (usage) => writeSse(res, { usage }),
-      });
-      if (result.aborted) clientClosed = true;
+      if (pool) {
+        const result = await pool.run({
+          config,
+          messages,
+          signal: ac.signal,
+          onModel: (name, info) => writeSse(res, { model: name, switched: !!info.switched, attempts: info.attempts }),
+          onDelta: (delta) => writeSse(res, { delta }),
+          onUsage: (usage) => writeSse(res, { usage }),
+        });
+        if (result.aborted) clientClosed = true;
+      } else {
+        const result = await streamModel({
+          config,
+          messages,
+          signal: ac.signal,
+          onDelta: (delta) => writeSse(res, { delta }),
+          onUsage: (usage) => writeSse(res, { usage }),
+        });
+        if (result.aborted) clientClosed = true;
+      }
     }
   } catch (err) {
     if (!clientClosed && !res.writableEnded) {
@@ -143,7 +156,7 @@ async function handleStream(req, res, config, input) {
   }
 }
 
-async function handleChat(req, res, config, input) {
+async function handleChat(req, res, config, input, pool = null) {
   if (config.mock) {
     const content = mockReply({ message: input.message, platformContext: input.platformContext });
     return sendJson(res, 200, { content, model: 'mock-model', mock: true, usage: estimateUsage(content) });
@@ -154,15 +167,22 @@ async function handleChat(req, res, config, input) {
     message: input.message,
   });
   try {
-    const result = await streamModel({ config, messages });
-    sendJson(res, 200, { content: result.content, model: config.model, mock: false, usage: result.usage || estimateUsage(result.content) });
+    const result = pool ? await pool.run({ config, messages }) : await streamModel({ config, messages });
+    sendJson(res, 200, {
+      content: result.content,
+      model: result.model || config.model,
+      mock: false,
+      usage: result.usage || estimateUsage(result.content),
+      ...(pool ? { attempts: result.attempts || 1, switched: !!result.switched } : {}),
+    });
   } catch (err) {
     const message = err instanceof ModelError ? err.message : 'AI 引擎暂时没有回应，请稍后再试';
     sendJson(res, 502, { error: message });
   }
 }
 
-export function createHandler(config = loadConfig()) {
+export function createHandler(config = loadConfig(), options = {}) {
+  const pool = config.freePool ? (options.pool || new FreeModelPool(config, options.poolDeps || {})) : null;
   return async (req, res) => {
     const url = new URL(req.url || '/', 'http://localhost');
     const pathname = url.pathname;
@@ -182,19 +202,19 @@ export function createHandler(config = loadConfig()) {
           uptime: Math.floor(process.uptime()),
           engine: 'studyflow-ai',
           version: ENGINE_VERSION,
-          ai: describeConfig(config),
-          capabilities: { streaming: true, platformContext: true, tools: false },
+          ai: describeConfig(config, pool),
+          capabilities: { streaming: true, platformContext: true, tools: false, freePool: Boolean(pool) },
         });
       }
       if (req.method === 'POST' && pathname === '/api/chat/stream') {
         const body = await readJsonBody(req, config.requestBodyLimit);
         const input = parseChatInput(body);
-        return await handleStream(req, res, config, input);
+        return await handleStream(req, res, config, input, pool);
       }
       if (req.method === 'POST' && pathname === '/api/chat') {
         const body = await readJsonBody(req, config.requestBodyLimit);
         const input = parseChatInput(body);
-        return await handleChat(req, res, config, input);
+        return await handleChat(req, res, config, input, pool);
       }
       return sendJson(res, 404, { error: '接口不存在' });
     } catch (err) {
@@ -213,19 +233,26 @@ export function createHandler(config = loadConfig()) {
   };
 }
 
-export function startServer(config = loadConfig()) {
+export function startServer(config = loadConfig(), options = {}) {
   if (!isLoopbackHost(config.host) && !config.allowInsecureBind) {
     throw new Error(
       `拒绝启动：HOST=${config.host} 不是回环地址。AI 引擎只应被平台内网调用；` +
         '如确需在容器网络监听 0.0.0.0，请显式设置 ALLOW_INSECURE_BIND=1（不要映射宿主端口）。',
     );
   }
-  const server = http.createServer(createHandler(config));
+  const pool = config.freePool ? (options.pool || new FreeModelPool(config, options.poolDeps || {})) : null;
+  const server = http.createServer(createHandler(config, { ...options, pool }));
   return new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(config.port, config.host, () => {
       const mode = config.mock ? '本地演示模式' : (config.configured ? `模型 ${config.model}` : '未配置模型');
-      console.log(`[学习不通 AI] 引擎已启动: http://${config.host === '0.0.0.0' ? '127.0.0.1' : config.host}:${config.port} （${mode}）`);
+      const modeText = config.freePool ? `免费模型池（${pool.describe().activeModel || '正在读取免费模型…'}）` : mode;
+      console.log(`[学习不通 AI] 引擎已启动: http://${config.host === '0.0.0.0' ? '127.0.0.1' : config.host}:${config.port} （${modeText}）`);
+      if (pool) {
+        pool.ensureModels()
+          .then(() => console.log(`[学习不通 AI] 免费模型池已就绪：${pool.models.length} 个，当前 ${pool.describe().activeModel || '—'}`))
+          .catch((err) => console.warn(`[学习不通 AI] 初始化免费模型池失败：${err?.message || err}`));
+      }
       resolve(server);
     });
   });

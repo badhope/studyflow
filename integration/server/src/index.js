@@ -4,7 +4,7 @@
  *
  * 定位：把 PlayEdu（课程/视频/进度）与 SurveyKing（考试/题库）粘成「学习不通 · AI 学习工作台」。
  * 覆盖：统一登录（复用 PlayEdu 学员/管理员账号）、班级与选课、任务点、课堂互动（签到 / 测验 / 作业 / 投票 / 讨论 / 抢答 / 投屏）、
- *          正式考试（SurveyKing + 简答阅卷）、学情预警、AI 助手（v0.0.13 会话 / 学情上下文；v0.0.15 对接轻量 StudyFlow 引擎 SSE 代理；v0.0.16 教师动作提案，二次确认后执行）。
+ *          正式考试（SurveyKing + 简答阅卷）、学情预警、AI 助手（v0.0.13 会话 / 学情上下文；v0.0.15 对接轻量 StudyFlow 引擎 SSE 代理；v0.0.16 教师动作提案，二次确认后执行；v0.0.17 免费模型池状态与实际模型透传）。
  *
  * 本轮落地（v0.0.5）：作业（提交 / 批改 / 任务点）、课堂投票（实时结果）、主题讨论（发帖 / 回复）。
  * v0.0.4：二维码签到、随堂测验（自动判分 + 测验及格任务点）、学情预警与综合成绩。
@@ -3851,18 +3851,27 @@ async function getAiEngineStatus(force = false) {
   if (!force && assistantStatusCache.data && Date.now() - assistantStatusCache.at < 5000) {
     return assistantStatusCache.data;
   }
-  let data = { online: false, mock: false, configured: false, model: '' };
+  let data = { online: false, mock: false, configured: false, model: '', mode: '', pool: null };
   try {
     const r = await fetch(`${AI_ENGINE_URL}/api/health`, { signal: AbortSignal.timeout(1800) });
     if (r.ok) {
       const h = await r.json();
       const ai = h && h.ai ? h.ai : {};
+      const p = ai.pool && typeof ai.pool === 'object' ? ai.pool : null;
       data = {
-        // 引擎在线且当前模式可用（演示模式，或真实模型已配置）才算可用；未配置模型时不假装在线。
+        // 引擎在线且当前模式可用（演示模式、单模型或免费模型池已配置）才算可用；未配置模型时不假装在线。
         online: Boolean(h && (h.status === 'ok' || h.status === 'degraded') && (ai.mock || ai.configured)),
         mock: !!ai.mock,
         configured: !!ai.configured,
+        mode: String(ai.mode || ''),
         model: String(ai.model || ''),
+        pool: p ? {
+          enabled: !!p.enabled,
+          total: Number(p.total) || 0,
+          available: Number(p.available) || 0,
+          cooling: Number(p.cooling) || 0,
+          activeModel: String(p.activeModel || ''),
+        } : null,
       };
     }
   } catch { /* 引擎离线：前端展示离线提示 */ }
@@ -4740,6 +4749,7 @@ app.post('/api/assistant/conversations/:id/messages', auth(), asyncH(async (req,
   });
   let fullText = '';
   let upstreamErr = '';
+  let actualModel = '';
   try {
     const upstream = await fetch(`${AI_ENGINE_URL}/api/chat/stream`, {
       method: 'POST',
@@ -4769,6 +4779,7 @@ app.post('/api/assistant/conversations/:id/messages', auth(), asyncH(async (req,
         if (!data || data === '[DONE]') continue;
         try {
           const evt = JSON.parse(data);
+          if (typeof evt.model === 'string' && evt.model) actualModel = evt.model;
           if (typeof evt.delta === 'string') fullText += evt.delta;
           if (typeof evt.error === 'string') upstreamErr = evt.error;
         } catch { /* 非 JSON 行忽略 */ }
@@ -4783,7 +4794,7 @@ app.post('/api/assistant/conversations/:id/messages', auth(), asyncH(async (req,
   }
   if (fullText.trim()) {
     try {
-      const metaOut = { mock: !!st.mock, model: st.model || '', contextLabel: built.label, classId: built.classId, actionId: actionRow ? actionRow.id : undefined, aborted: clientClosed || undefined, error: upstreamErr || undefined };
+      const metaOut = { mock: !!st.mock, model: actualModel || st.model || '', contextLabel: built.label, classId: built.classId, actionId: actionRow ? actionRow.id : undefined, aborted: clientClosed || undefined, error: upstreamErr || undefined };
       await q('INSERT INTO integration_ai_message (conversation_id, role, content, meta) VALUES (?,?,?,?)',
         [conv.id, 'assistant', fullText, JSON.stringify(metaOut)]);
       await q('UPDATE integration_ai_conversation SET updated_at=NOW() WHERE id=?', [conv.id]);
