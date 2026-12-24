@@ -6,14 +6,17 @@
  * 本轮落地：统一登录（复用 PlayEdu 学员/管理员账号）、班级与选课、任务点（视频课时/整课完成）、
  *          课堂数字签到、随机选人、学情事件表 learn_event。
  *
+ * 本轮落地（v0.0.4）：二维码签到、随堂测验（自动判分 + 测验及格任务点）、学情预警与综合成绩。
+ *
  * 独立运行：node src/index.js
- * 环境变量：PORT(9705) DB_HOST DB_PORT DB_USER DB_PASS DB_NAME(playedu) PLAYEDU_API SESSION_SECRET
+ * 环境变量：PORT(9705) DB_HOST DB_PORT DB_USER DB_PASS DB_NAME(playedu) PLAYEDU_API SESSION_SECRET PUBLIC_HUB_URL
  */
 const http = require('http');
 const crypto = require('crypto');
 const path = require('path');
 const express = require('express');
 const mysql = require('mysql2/promise');
+const QRCode = require('qrcode');
 
 const PORT = Number(process.env.PORT || 9705);
 const DB_NAME = process.env.DB_NAME || 'playedu';
@@ -21,6 +24,7 @@ const PLAYEDU_API = (process.env.PLAYEDU_API || 'http://127.0.0.1:9898').replace
 const S3_PUBLIC_ENDPOINT = (process.env.S3_PUBLIC_ENDPOINT || 'http://127.0.0.1:9000').replace(/\/$/, '');
 const S3_BUCKET = process.env.S3_BUCKET || 'playedu';
 const SESSION_SECRET = process.env.SESSION_SECRET || 'xuexitong-hub-local-secret-change-me';
+const PUBLIC_HUB_URL = (process.env.PUBLIC_HUB_URL || 'http://portal.study.localhost:8088').replace(/\/$/, '');
 const LINKS = {
   pc: process.env.PLAYEDU_PC_URL || 'http://study.localhost:8088',
   admin: process.env.PLAYEDU_ADMIN_URL || 'http://admin.study.localhost:8088',
@@ -116,6 +120,30 @@ async function ensureSchema() {
       KEY idx_course_user_time (course_id, user_id, occurred_at),
       KEY idx_event_type_time (event_type, occurred_at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='自研薄层·统一学情事件表'`,
+    `CREATE TABLE IF NOT EXISTS integration_quiz (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      class_id INT UNSIGNED NOT NULL,
+      course_id INT NOT NULL DEFAULT 0,
+      teacher_id INT NOT NULL,
+      title VARCHAR(120) NOT NULL,
+      pass_score INT NOT NULL DEFAULT 60,
+      questions JSON NOT NULL,
+      status VARCHAR(16) NOT NULL DEFAULT 'open' COMMENT 'open / closed',
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      KEY idx_class (class_id),
+      KEY idx_course (course_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='自研薄层·随堂测验'`,
+    `CREATE TABLE IF NOT EXISTS integration_quiz_submission (
+      quiz_id INT UNSIGNED NOT NULL,
+      user_id INT NOT NULL,
+      answers JSON NOT NULL,
+      score INT NOT NULL DEFAULT 0,
+      correct_count INT NOT NULL DEFAULT 0,
+      total_count INT NOT NULL DEFAULT 0,
+      submitted_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (quiz_id, user_id),
+      KEY idx_user (user_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='自研薄层·随堂测验答卷'`,
   ];
   for (const sql of tables) await pool.query(sql);
 }
@@ -243,7 +271,129 @@ async function isTaskPointDone(userId, tp) {
     );
     return !!(r && r.is_finished);
   }
+  if (tp.source === 'integration_quiz') {
+    const quiz = await q1('SELECT pass_score FROM integration_quiz WHERE id=?', [sourceId]);
+    if (!quiz) return false;
+    const sub = await q1('SELECT MAX(score) AS best FROM integration_quiz_submission WHERE quiz_id=? AND user_id=?', [sourceId, userId]);
+    return !!(sub && sub.best != null && Number(sub.best) >= Number(quiz.pass_score));
+  }
   return false;
+}
+
+async function qrDataUrl(text) {
+  try {
+    return await QRCode.toDataURL(text, { margin: 1, width: 320, color: { dark: '#1f2a28', light: '#ffffff' } });
+  } catch (e) {
+    console.warn('[hub] qr failed:', e.message);
+    return null;
+  }
+}
+const signinUrl = (code) => `${PUBLIC_HUB_URL}/?signin=${encodeURIComponent(code)}`;
+
+const RISK_LABEL = { high: '重点关注', medium: '需要关注', ok: '正常' };
+
+/**
+ * 班级学情分析：任务点完成率 40% + 签到出勤率 30% + 课程平均进度 30%（按班级已有维度归一加权）。
+ * 预警规则：任务点 <50% / 签到 <50%（至少 2 次签到）/ 进度 <30% 或零学习时长 → 重点关注；
+ *           任务点 <80% / 签到 <70% / 进度 <60% → 需要关注。
+ */
+async function computeClassAnalytics(classId) {
+  const members = await q(
+    `SELECT u.id, u.name, u.email, m.joined_at FROM integration_class_member m JOIN users u ON u.id=m.user_id
+      WHERE m.class_id=? ORDER BY m.joined_at, u.id`, [classId]);
+  const courses = await q(
+    `SELECT co.id FROM integration_class_course cc JOIN courses co ON co.id=cc.course_id
+      WHERE cc.class_id=? AND co.deleted_at IS NULL`, [classId]);
+  const tps = await listClassTaskPoints(classId, null);
+  const signinTotal = Number((await q1('SELECT COUNT(*) AS n FROM integration_signin WHERE class_id=?', [classId]))?.n || 0);
+  const quizzes = await q('SELECT id FROM integration_quiz WHERE class_id=?', [classId]);
+
+  const students = [];
+  for (const m of members) {
+    let done = 0;
+    for (const tp of tps) if (await isTaskPointDone(m.id, tp)) done += 1;
+    let signinCount = 0;
+    if (signinTotal) {
+      signinCount = Number((await q1(
+        `SELECT COUNT(*) AS n FROM integration_signin_record r JOIN integration_signin s ON s.id=r.signin_id
+          WHERE s.class_id=? AND r.user_id=?`, [classId, m.id]))?.n || 0);
+    }
+    let progressSum = 0;
+    for (const co of courses) progressSum += (await getUserProgress(m.id, co.id)).percent;
+    const avgProgress = courses.length ? Math.round(progressSum / courses.length) : 0;
+    const dur = await q1('SELECT COALESCE(SUM(duration),0) AS s FROM user_learn_duration_stats WHERE user_id=?', [m.id]);
+    const durationSeconds = Math.round(Number(dur?.s || 0) / 1000);
+    let quizPassed = 0;
+    const quizCount = quizzes.length;
+    for (const qz of quizzes) {
+      const quiz = await q1('SELECT pass_score FROM integration_quiz WHERE id=?', [qz.id]);
+      const sub = await q1('SELECT MAX(score) AS best FROM integration_quiz_submission WHERE quiz_id=? AND user_id=?', [qz.id, m.id]);
+      if (sub && sub.best != null && Number(sub.best) >= Number(quiz.pass_score)) quizPassed += 1;
+    }
+
+    const taskRate = tps.length ? Math.round((done / tps.length) * 100) : null;
+    const signinRate = signinTotal ? Math.round((signinCount / signinTotal) * 100) : null;
+    const progressRate = courses.length ? avgProgress : null;
+
+    let sw = 0;
+    let sv = 0;
+    if (taskRate != null) { sw += 40; sv += 40 * taskRate; }
+    if (signinRate != null) { sw += 30; sv += 30 * signinRate; }
+    if (progressRate != null) { sw += 30; sv += 30 * progressRate; }
+    const score = sw ? Math.round(sv / sw) : 0;
+
+    const reasons = [];
+    let risk = 'ok';
+    const raise = (lv) => { if (lv === 'high') risk = 'high'; else if (lv === 'medium' && risk !== 'high') risk = 'medium'; };
+    if (taskRate != null) {
+      if (taskRate < 50) { raise('high'); reasons.push(`任务点仅完成 ${done}/${tps.length}`); }
+      else if (taskRate < 80) { raise('medium'); reasons.push(`任务点 ${done}/${tps.length} 未完成`); }
+    }
+    if (signinRate != null) {
+      if (signinTotal >= 2 && signinRate < 50) { raise('high'); reasons.push(`签到 ${signinCount}/${signinTotal} 次，缺勤偏多`); }
+      else if (signinRate < 70) { raise('medium'); reasons.push(`签到 ${signinCount}/${signinTotal} 次`); }
+    }
+    if (progressRate != null) {
+      if (progressRate < 30) { raise('high'); reasons.push(`课程平均进度 ${progressRate}%`); }
+      else if (progressRate < 60) { raise('medium'); reasons.push(`课程平均进度 ${progressRate}%`); }
+      if (durationSeconds === 0 && progressRate === 0) { raise('high'); reasons.push('尚未产生学习时长'); }
+    }
+    students.push({
+      id: m.id, name: m.name, email: m.email, joined_at: m.joined_at,
+      doneCount: done, taskTotal: tps.length, taskRate,
+      signinCount, signinTotal, signinRate,
+      avgProgress: progressRate, durationSeconds,
+      quizPassed, quizCount,
+      score, risk, riskLabel: RISK_LABEL[risk], riskReasons: reasons,
+    });
+  }
+  const avg = (arr) => (arr.length ? Math.round(arr.reduce((a, b) => a + Number(b || 0), 0) / arr.length) : 0);
+  const metrics = {
+    avgScore: avg(students.map((s) => s.score)),
+    avgTaskRate: tps.length ? avg(students.map((s) => s.taskRate || 0)) : null,
+    avgSigninRate: signinTotal ? avg(students.map((s) => s.signinRate || 0)) : null,
+    avgProgress: courses.length ? avg(students.map((s) => s.avgProgress || 0)) : null,
+    riskHigh: students.filter((s) => s.risk === 'high').length,
+    riskMedium: students.filter((s) => s.risk === 'medium').length,
+    riskTotal: students.filter((s) => s.risk !== 'ok').length,
+  };
+  return { metrics, students };
+}
+
+function mapQuiz(row) {
+  let questions = row.questions;
+  if (typeof questions === 'string') questions = safeJson(questions) || [];
+  return {
+    id: row.id,
+    classId: row.class_id,
+    courseId: row.course_id,
+    title: row.title,
+    passScore: row.pass_score,
+    status: row.status,
+    questions,
+    questionCount: (questions || []).length,
+    createdAt: row.created_at,
+  };
 }
 
 async function listClassTaskPoints(classId, userId = null) {
@@ -416,6 +566,14 @@ app.get('/api/student/overview', auth('student'), asyncH(async (req, res) => {
        JOIN integration_class_member m ON m.class_id=s.class_id AND m.user_id=?
       WHERE s.status='open' AND s.expires_at > NOW()
       ORDER BY s.id DESC`, [uid, uid]);
+  const pendingQuizzes = await q(
+    `SELECT q.id, q.class_id, q.title, q.pass_score, c.name AS class_name
+       FROM integration_quiz q
+       JOIN integration_class c ON c.id=q.class_id
+       JOIN integration_class_member m ON m.class_id=q.class_id AND m.user_id=?
+      WHERE q.status='open'
+        AND NOT EXISTS (SELECT 1 FROM integration_quiz_submission s WHERE s.quiz_id=q.id AND s.user_id=?)
+      ORDER BY q.id DESC`, [uid, uid]);
   res.json({
     stats: {
       classCount: classes.length,
@@ -425,8 +583,10 @@ app.get('/api/student/overview', auth('student'), asyncH(async (req, res) => {
       avgProgress: courseSet.size ? Math.round(progressSum / courseSet.size) : 0,
       durationSeconds: Math.round(Number(dur?.s || 0) / 1000), // PlayEdu 的 user_learn_duration_stats.duration 单位是毫秒
       signinCount: Number(signin?.n || 0),
+      pendingQuizCount: pendingQuizzes.length,
     },
     activeSignins: active.map((a) => ({ id: a.id, classId: a.class_id, className: a.class_name, title: a.title, expiresAt: a.expires_at, signed: !!a.signed })),
+    pendingQuizzes: pendingQuizzes.map((z) => ({ id: z.id, classId: z.class_id, className: z.class_name, title: z.title, passScore: z.pass_score })),
     events: await recentEvents({ where: 'WHERE e.user_id=? AND e.actor_role="student"', params: [uid], limit: 8 }),
   });
 }));
@@ -476,9 +636,25 @@ app.get('/api/student/classes/:id', auth('student'), asyncH(async (req, res) => 
             (s.status='open' AND s.expires_at > NOW()) AS active,
             (SELECT COUNT(*) FROM integration_signin_record r WHERE r.signin_id=s.id AND r.user_id=?) AS signed
        FROM integration_signin s WHERE s.class_id=? ORDER BY s.id DESC LIMIT 10`, [uid, classId]);
+  const quizRows = await q(
+    `SELECT q.*, COALESCE(co.title, '') AS course_title FROM integration_quiz q
+       LEFT JOIN courses co ON co.id=q.course_id
+      WHERE q.class_id=? ORDER BY q.id DESC`, [classId]);
+  const quizzes = [];
+  for (const row of quizRows) {
+    const quiz = mapQuiz(row);
+    const sub = await q1('SELECT score, correct_count, total_count, submitted_at FROM integration_quiz_submission WHERE quiz_id=? AND user_id=?', [quiz.id, uid]);
+    quiz.courseTitle = row.course_title || '';
+    quiz.my = sub
+      ? { submitted: true, score: sub.score, correctCount: sub.correct_count, totalCount: sub.total_count, submittedAt: sub.submitted_at, passed: Number(sub.score) >= Number(quiz.passScore) }
+      : { submitted: false };
+    delete quiz.questions;
+    quizzes.push(quiz);
+  }
   res.json({
     cls,
     courses,
+    quizzes,
     signins: signins.map((s) => ({ ...s, expiresAt: s.expires_at, active: !!Number(s.active), signed: !!Number(s.signed) })),
   });
 }));
@@ -509,6 +685,66 @@ app.post('/api/student/events', auth('student'), asyncH(async (req, res) => {
   res.json({ ok: true });
 }));
 
+app.get('/api/student/quizzes/:id', auth('student'), asyncH(async (req, res) => {
+  const uid = req.user.uid;
+  const row = await q1(
+    `SELECT q.*, c.name AS class_name, COALESCE(co.title, '') AS course_title
+       FROM integration_quiz q JOIN integration_class c ON c.id=q.class_id
+       LEFT JOIN courses co ON co.id=q.course_id WHERE q.id=?`, [Number(req.params.id)]);
+  if (!row) return res.status(404).json({ error: '测验不存在' });
+  const member = await q1('SELECT 1 AS ok FROM integration_class_member WHERE class_id=? AND user_id=?', [row.class_id, uid]);
+  if (!member) return res.status(403).json({ error: '你不在该班级中' });
+  const quiz = mapQuiz(row);
+  const sub = await q1('SELECT answers, score, correct_count, total_count, submitted_at FROM integration_quiz_submission WHERE quiz_id=? AND user_id=?', [quiz.id, uid]);
+  let my = null;
+  if (sub) {
+    const answers = typeof sub.answers === 'string' ? safeJson(sub.answers) : sub.answers;
+    my = {
+      submitted: true, answers: answers || [], score: sub.score, correctCount: sub.correct_count,
+      totalCount: sub.total_count, submittedAt: sub.submitted_at, passed: Number(sub.score) >= Number(quiz.passScore),
+    };
+  }
+  // 未交卷时不下发正确答案
+  const questions = quiz.questions.map((qq, i) => ({ index: i, stem: qq.stem, options: qq.options, answer: my ? qq.answer : undefined }));
+  res.json({
+    quiz: { id: quiz.id, classId: quiz.classId, className: row.class_name, courseId: quiz.courseId, courseTitle: row.course_title || '', title: quiz.title, passScore: quiz.passScore, status: quiz.status, createdAt: quiz.createdAt },
+    questions,
+    my,
+    canSubmit: quiz.status === 'open' && !my,
+  });
+}));
+
+app.post('/api/student/quizzes/:id/submit', auth('student'), asyncH(async (req, res) => {
+  const uid = req.user.uid;
+  const quizId = Number(req.params.id);
+  const row = await q1('SELECT * FROM integration_quiz WHERE id=?', [quizId]);
+  if (!row) return res.status(404).json({ error: '测验不存在' });
+  const member = await q1('SELECT 1 AS ok FROM integration_class_member WHERE class_id=? AND user_id=?', [row.class_id, uid]);
+  if (!member) return res.status(403).json({ error: '你不在该班级中' });
+  if (row.status !== 'open') return res.status(400).json({ error: '测验已结束，无法提交' });
+  const existed = await q1('SELECT 1 AS x FROM integration_quiz_submission WHERE quiz_id=? AND user_id=?', [quizId, uid]);
+  if (existed) return res.status(409).json({ error: '你已经提交过本次测验' });
+  const quiz = mapQuiz(row);
+  const raw = Array.isArray(req.body?.answers) ? req.body.answers : [];
+  if (raw.length !== quiz.questions.length) return res.status(400).json({ error: '请完成全部题目后再提交' });
+  const answers = [];
+  for (let i = 0; i < quiz.questions.length; i++) {
+    const a = Number(raw[i]);
+    if (!Number.isInteger(a) || a < 0 || a >= quiz.questions[i].options.length) return res.status(400).json({ error: `第 ${i + 1} 题答案不正确` });
+    answers.push(a);
+  }
+  let correct = 0;
+  quiz.questions.forEach((qq, i) => { if (Number(qq.answer) === answers[i]) correct += 1; });
+  const total = quiz.questions.length;
+  const score = total ? Math.round((correct / total) * 100) : 0;
+  const passed = score >= Number(quiz.passScore);
+  await q(
+    'INSERT INTO integration_quiz_submission (quiz_id, user_id, answers, score, correct_count, total_count) VALUES (?,?,?,?,?,?)',
+    [quizId, uid, JSON.stringify(answers), score, correct, total]);
+  await addEvent({ userId: uid, role: 'student', classId: row.class_id, courseId: row.course_id || null, eventType: 'quiz_submit', payload: { quizId, title: row.title, score, passed } });
+  res.json({ ok: true, score, correctCount: correct, totalCount: total, passed, passScore: quiz.passScore, answers, correctAnswers: quiz.questions.map((qq) => qq.answer) });
+}));
+
 // ---- 教师端 ----
 app.get('/api/teacher/overview', auth('teacher'), asyncH(async (req, res) => {
   const tid = req.user.uid;
@@ -524,6 +760,10 @@ app.get('/api/teacher/overview', auth('teacher'), asyncH(async (req, res) => {
   let signinCount = 0;
   let taskDoneTotal = 0;
   let taskAssignedTotal = 0;
+  let riskCount = 0;
+  let scoreSum = 0;
+  let scoreN = 0;
+  const classMeta = {};
   for (const c of classes) {
     const m = await q1('SELECT COUNT(*) AS n FROM integration_class_member WHERE class_id=?', [c.id]);
     const cc = await q1('SELECT COUNT(*) AS n FROM integration_class_course WHERE class_id=?', [c.id]);
@@ -531,11 +771,14 @@ app.get('/api/teacher/overview', auth('teacher'), asyncH(async (req, res) => {
     studentCount += Number(m?.n || 0);
     courseCount += Number(cc?.n || 0);
     signinCount += Number(sg?.n || 0);
-    const members = await q('SELECT user_id FROM integration_class_member WHERE class_id=?', [c.id]);
-    const tps = await listClassTaskPoints(c.id, null);
-    taskAssignedTotal += tps.length * members.length;
-    for (const mem of members) {
-      for (const tp of tps) if (await isTaskPointDone(mem.user_id, tp)) taskDoneTotal += 1;
+    const an = await computeClassAnalytics(c.id);
+    classMeta[c.id] = { avgScore: an.metrics.avgScore, riskTotal: an.metrics.riskTotal, riskHigh: an.metrics.riskHigh, riskMedium: an.metrics.riskMedium };
+    riskCount += an.metrics.riskTotal;
+    for (const s of an.students) {
+      taskDoneTotal += s.doneCount;
+      taskAssignedTotal += s.taskTotal;
+      scoreSum += s.score;
+      scoreN += 1;
     }
   }
   const signinToday = classIds.length
@@ -551,10 +794,13 @@ app.get('/api/teacher/overview', auth('teacher'), asyncH(async (req, res) => {
       signinCount,
       signinToday: Number(signinToday?.n || 0),
       taskCompletionRate: taskAssignedTotal ? Math.round((taskDoneTotal / taskAssignedTotal) * 100) : 0,
+      avgScore: scoreN ? Math.round(scoreSum / scoreN) : 0,
+      riskCount,
     },
     classes: classes.map((c) => ({
       id: c.id, name: c.name, term: c.term, inviteCode: c.invite_code, invite_code: c.invite_code,
       member_count: c.member_count, course_count: c.course_count, signin_count: c.signin_count, created_at: c.created_at,
+      avgScore: classMeta[c.id]?.avgScore ?? 0, riskTotal: classMeta[c.id]?.riskTotal ?? 0,
     })),
     events: await recentEvents({ limit: 12 }),
   });
@@ -621,13 +867,10 @@ app.get('/api/teacher/classes/:id', auth('teacher'), asyncH(async (req, res) => 
     co.taskPoints = tps.filter((t) => t.courseId === co.id);
     co.coverUrl = co.thumb ? `/api/media/${co.thumb}` : null;
   }
-  for (const m of members) {
-    m.doneCount = 0;
-    for (const tp of tps) if (await isTaskPointDone(m.id, tp)) m.doneCount += 1;
-    m.taskTotal = tps.length;
-    const sc = await q1('SELECT COUNT(*) AS n FROM integration_signin_record r JOIN integration_signin s ON s.id=r.signin_id WHERE s.class_id=? AND r.user_id=?', [classId, m.id]);
-    m.signinCount = Number(sc?.n || 0);
-  }
+  const analytics = await computeClassAnalytics(classId);
+  const anMap = new Map(analytics.students.map((s) => [s.id, s]));
+  const enrichedMembers = members.map((m) => ({ ...m, ...(anMap.get(m.id) || {}) }));
+
   const signins = await q('SELECT * FROM integration_signin WHERE class_id=? ORDER BY id DESC LIMIT 10', [classId]);
   for (const s of signins) {
     const recs = await q(
@@ -636,13 +879,38 @@ app.get('/api/teacher/classes/:id', auth('teacher'), asyncH(async (req, res) => 
     s.records = recs;
     s.active = s.status === 'open' && new Date(s.expires_at).getTime() > Date.now();
     s.signedCount = recs.length;
+    if (s.active) {
+      s.signinUrl = signinUrl(s.code);
+      s.qrDataUrl = await qrDataUrl(s.signinUrl);
+    }
+  }
+
+  const quizRows = await q(
+    `SELECT q.*, COALESCE(co.title, '') AS course_title FROM integration_quiz q
+       LEFT JOIN courses co ON co.id=q.course_id WHERE q.class_id=? ORDER BY q.id DESC`, [classId]);
+  const quizzes = [];
+  for (const row of quizRows) {
+    const quiz = mapQuiz(row);
+    delete quiz.questions;
+    quiz.courseTitle = row.course_title || '';
+    const subs = await q(
+      `SELECT s.user_id, u.name, s.score, s.correct_count, s.total_count, s.submitted_at
+         FROM integration_quiz_submission s JOIN users u ON u.id=s.user_id
+        WHERE s.quiz_id=? ORDER BY s.score DESC, s.submitted_at`, [quiz.id]);
+    quiz.submissions = subs.map((x) => ({ userId: x.user_id, name: x.name, score: x.score, correctCount: x.correct_count, totalCount: x.total_count, submittedAt: x.submitted_at, passed: Number(x.score) >= Number(quiz.passScore) }));
+    quiz.submittedCount = subs.length;
+    quiz.avgScore = subs.length ? Math.round(subs.reduce((a, x) => a + Number(x.score), 0) / subs.length) : null;
+    quiz.passCount = subs.filter((x) => Number(x.score) >= Number(quiz.passScore)).length;
+    quizzes.push(quiz);
   }
   const events = await recentEvents({ where: 'WHERE e.class_id=?', params: [classId], limit: 20 });
   res.json({
     cls: { id: cls.id, name: cls.name, term: cls.term, inviteCode: cls.invite_code },
-    members,
+    members: enrichedMembers,
+    analytics: { metrics: analytics.metrics, weights: { task: 40, signin: 30, progress: 30 } },
     courses,
     taskPoints: tps,
+    quizzes,
     signins,
     events,
   });
@@ -694,7 +962,7 @@ app.post('/api/teacher/classes/:id/task-points', auth('teacher'), asyncH(async (
   const courseId = Number(req.body?.courseId);
   const source = String(req.body?.source || 'playedu_hour');
   const sourceId = Number(req.body?.sourceId || 0);
-  if (!['playedu_hour', 'playedu_course'].includes(source)) return res.status(400).json({ error: '不支持的任务点类型' });
+  if (!['playedu_hour', 'playedu_course', 'integration_quiz'].includes(source)) return res.status(400).json({ error: '不支持的任务点类型' });
   const bound = await q1('SELECT 1 AS x FROM integration_class_course WHERE class_id=? AND course_id=?', [classId, courseId]);
   if (!bound) return res.status(400).json({ error: '该课程尚未加入本班级' });
   let title;
@@ -702,6 +970,10 @@ app.post('/api/teacher/classes/:id/task-points', auth('teacher'), asyncH(async (
     const h = await q1('SELECT id, title FROM course_hour WHERE id=? AND course_id=? AND deleted=0', [sourceId, courseId]);
     if (!h) return res.status(404).json({ error: '课时不存在' });
     title = `看完视频：${h.title}`;
+  } else if (source === 'integration_quiz') {
+    const qz = await q1('SELECT id, title FROM integration_quiz WHERE id=? AND class_id=? AND course_id=?', [sourceId, classId, courseId]);
+    if (!qz) return res.status(404).json({ error: '测验不存在或未关联该课程' });
+    title = `测验及格：${qz.title}`;
   } else {
     const c = await q1('SELECT id, title FROM courses WHERE id=?', [courseId]);
     if (!c) return res.status(404).json({ error: '课程不存在' });
@@ -726,6 +998,79 @@ app.delete('/api/teacher/task-points/:id', auth('teacher'), asyncH(async (req, r
   res.json({ ok: true });
 }));
 
+function normalizeQuestions(raw) {
+  if (!Array.isArray(raw) || raw.length < 1) return { error: '至少需要 1 道题' };
+  if (raw.length > 20) return { error: '一次最多 20 道题' };
+  const out = [];
+  for (let i = 0; i < raw.length; i++) {
+    const it = raw[i] || {};
+    const stem = String(it.stem || '').trim().slice(0, 300);
+    if (!stem) return { error: `第 ${i + 1} 题缺少题干` };
+    const options = Array.isArray(it.options) ? it.options.map((o) => String(o == null ? '' : o).trim().slice(0, 160)) : [];
+    while (options.length && !options[options.length - 1]) options.pop();
+    if (options.length < 2 || options.some((o) => !o)) return { error: `第 ${i + 1} 题至少填写 2 个非空选项` };
+    if (options.length > 6) return { error: `第 ${i + 1} 题最多 6 个选项` };
+    const answer = Number(it.answer);
+    if (!Number.isInteger(answer) || answer < 0 || answer >= options.length) return { error: `第 ${i + 1} 题未选择正确答案` };
+    out.push({ stem, options, answer });
+  }
+  return { questions: out };
+}
+
+app.post('/api/teacher/classes/:id/quizzes', auth('teacher'), asyncH(async (req, res) => {
+  const classId = Number(req.params.id);
+  const own = await classOwnedBy(classId, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  const title = String(req.body?.title || '').trim().slice(0, 60);
+  if (!title) return res.status(400).json({ error: '请输入测验标题' });
+  const courseId = Number(req.body?.courseId || 0);
+  const bound = await q1('SELECT 1 AS x FROM integration_class_course WHERE class_id=? AND course_id=?', [classId, courseId]);
+  if (!bound) return res.status(400).json({ error: '请选择本班级已绑定的课程' });
+  const rawPass = Number(req.body?.passScore);
+  const passScore = Number.isFinite(rawPass) ? Math.min(100, Math.max(0, Math.round(rawPass))) : 60;
+  const norm = normalizeQuestions(req.body?.questions);
+  if (norm.error) return res.status(400).json({ error: norm.error });
+  const r = await q(
+    'INSERT INTO integration_quiz (class_id, course_id, teacher_id, title, pass_score, questions) VALUES (?,?,?,?,?,?)',
+    [classId, courseId, req.user.uid, title, passScore, JSON.stringify(norm.questions)]);
+  const quizId = r.insertId;
+  await q(
+    'INSERT IGNORE INTO integration_task_point (class_id, course_id, source, source_id, title) VALUES (?,?,?,?,?)',
+    [classId, courseId, 'integration_quiz', quizId, `测验及格：${title}`]);
+  await addEvent({ userId: req.user.uid, role: 'teacher', classId, courseId, eventType: 'quiz_create', payload: { quizId, title, questionCount: norm.questions.length, passScore } });
+  const row = await q1('SELECT * FROM integration_quiz WHERE id=?', [quizId]);
+  const quiz = mapQuiz(row);
+  delete quiz.questions;
+  res.json({ ok: true, quiz });
+}));
+
+app.post('/api/teacher/quizzes/:id/status', auth('teacher'), asyncH(async (req, res) => {
+  const quizId = Number(req.params.id);
+  const row = await q1('SELECT * FROM integration_quiz WHERE id=?', [quizId]);
+  if (!row) return res.status(404).json({ error: '测验不存在' });
+  const own = await classOwnedBy(row.class_id, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  const status = String(req.body?.status || '');
+  if (!['open', 'closed'].includes(status)) return res.status(400).json({ error: '状态不正确' });
+  await q('UPDATE integration_quiz SET status=? WHERE id=?', [status, quizId]);
+  await addEvent({ userId: req.user.uid, role: 'teacher', classId: row.class_id, courseId: row.course_id || null, eventType: status === 'closed' ? 'quiz_close' : 'quiz_reopen', payload: { quizId, title: row.title } });
+  res.json({ ok: true, status });
+}));
+
+app.delete('/api/teacher/quizzes/:id', auth('teacher'), asyncH(async (req, res) => {
+  const quizId = Number(req.params.id);
+  const row = await q1('SELECT * FROM integration_quiz WHERE id=?', [quizId]);
+  if (!row) return res.status(404).json({ error: '测验不存在' });
+  const own = await classOwnedBy(row.class_id, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  const n = Number((await q1('SELECT COUNT(*) AS n FROM integration_quiz_submission WHERE quiz_id=?', [quizId]))?.n || 0);
+  if (n > 0) return res.status(400).json({ error: '已有学员提交本次测验，不能删除，可选择结束测验' });
+  await q('DELETE FROM integration_quiz WHERE id=?', [quizId]);
+  await q("DELETE FROM integration_task_point WHERE class_id=? AND source='integration_quiz' AND source_id=?", [row.class_id, quizId]);
+  await addEvent({ userId: req.user.uid, role: 'teacher', classId: row.class_id, eventType: 'quiz_delete', payload: { quizId, title: row.title } });
+  res.json({ ok: true });
+}));
+
 app.post('/api/teacher/classes/:id/signins', auth('teacher'), asyncH(async (req, res) => {
   const classId = Number(req.params.id);
   const own = await classOwnedBy(classId, req.user.uid);
@@ -743,7 +1088,8 @@ app.post('/api/teacher/classes/:id/signins', auth('teacher'), asyncH(async (req,
     [classId, req.user.uid, title, code, durationMin, durationMin]);
   await addEvent({ userId: req.user.uid, role: 'teacher', classId, eventType: 'signin_start', payload: { signinId: r.insertId, title, code, durationMin } });
   const s = await q1('SELECT * FROM integration_signin WHERE id=?', [r.insertId]);
-  res.json({ signin: { id: s.id, title: s.title, code: s.code, status: s.status, durationMin: s.duration_min, createdAt: s.created_at, expiresAt: s.expires_at, records: [], signedCount: 0, active: true } });
+  const sUrl = signinUrl(s.code);
+  res.json({ signin: { id: s.id, title: s.title, code: s.code, status: s.status, durationMin: s.duration_min, createdAt: s.created_at, expiresAt: s.expires_at, records: [], signedCount: 0, active: true, signinUrl: sUrl, qrDataUrl: await qrDataUrl(sUrl) } });
 }));
 
 app.post('/api/teacher/signins/:id/close', auth('teacher'), asyncH(async (req, res) => {

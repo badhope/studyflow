@@ -179,6 +179,7 @@ RUN_DIR=$PWD/.local/surveyking-data bash scripts/run-surveyking-local.sh 1991 &
 | SurveyKing 登录报“错误的用户名和密码” | 删除旧 `survey.mv.db`（H2 1.4 格式）后用 `scripts/run-surveyking-local.sh` 重新初始化（init-h2.sql） |
 | 工作台 `portal.study.localhost` 502 / 打不开 | 确认 integration 服务在 9705 运行（`curl http://127.0.0.1:9705/api/health`）；compose 需 `--profile core`（含 `integration`）与 `--profile gateway` 同时启用 |
 | 工作台课程封面不显示 | 检查 S3（本地 9000 / compose 的 `s3`）是否正常；工作台通过 `/api/media/:rid` 代理读取封面 |
+| 学员扫码后没有自动签到 | 确认学员扫到的链接主机名是手机可访问的地址（`PUBLIC_HUB_URL` 不能是 `127.0.0.1`）；确认该签到仍在有效期内、学员属于该班级；未登录学员需先登录，登录后会自动完成签到 |
 | 工作台学员签到提示“签到码无效或已过期” | 签到码区分有效期（默认 5 分钟）且状态须为进行中；教师端「课堂签到」面板可看到剩余时间，过期后重新发起 |
 | 前端上传大文件失败 | 网关已放 `client_max_body_size 500m`；PlayEdu 单文件上限 10MB（`application.yml` multipart 配置），按需在源码调整 |
 
@@ -198,6 +199,7 @@ npm install --omit=dev --registry=https://registry.npmmirror.com
 PORT=9705 SESSION_SECRET=xuexitong-hub-local-secret \
   DB_HOST=127.0.0.1 DB_PORT=3306 DB_NAME=playedu DB_USER=root DB_PASS=playeduxyz \
   PLAYEDU_API=http://127.0.0.1:9898 S3_PUBLIC_ENDPOINT=http://127.0.0.1:9000 \
+  PUBLIC_HUB_URL=http://portal.study.localhost:8088 \
   nohup node src/index.js > ../../.local/logs/integration.log 2>&1 &
 curl -s http://127.0.0.1:9705/api/health
 ```
@@ -208,6 +210,8 @@ curl -s http://127.0.0.1:9705/api/health
 - 学员：`zhangsan@example.com / student123`（李四 `lisi@example.com`、王五 `wangwu@example.com` 同密码）
 - 教师：`admin@playedu.xyz / playedu`
 
-首次启动会在 `playedu` 库自动创建 6 张 `integration_*` 表与 `learn_event`。环境变量见 `deploy/.env.example` 的 `INTEGRATION_*` / `PUBLIC_*_URL`。
+首次启动会在 `playedu` 库自动创建 8 张 `integration_*` 表与 `learn_event`。环境变量见 `deploy/.env.example` 的 `INTEGRATION_*` / `PUBLIC_*_URL`；`PUBLIC_HUB_URL` 用于生成签到二维码链接（学员手机要能访问），部署到其他域名时务必同步修改。
+
+v0.0.4 课堂互动：教师班级页发起签到后，面板右侧出现签到二维码（`${PUBLIC_HUB_URL}/?signin=<签到码>`），学员手机扫码直达并在登录后自动签到；「随堂测验」卡片可新建单选测验（默认 60 分及格，发布后自动生成「测验及格」任务点），学员在工作台或班级页作答提交后立刻出分；「学情预警」卡片按 任务点 40% + 签到 30% + 进度 30% 计算综合分并给出预警名单。
 
 快速路径：教师登录 → 新建班级 → 添加学员 → 添加课程（PlayEdu 课程库）→ 设为任务点（某课时视频 / 整门课）→ 发起课堂签到（4 位签到码）→ 随机选人；学员登录 → 顶部输入签到码 → 进入班级 → 「去学习」跳 PlayEdu PC 看完视频 → 回工作台任务点自动变绿。完整验收记录见 `docs/integration-acceptance.md`，接口一览见 `integration/README.md`。

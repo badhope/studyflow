@@ -138,6 +138,7 @@ services:
       PLAYEDU_ADMIN_URL: ${PUBLIC_ADMIN_URL:-http://admin.study.localhost:8088}
       PLAYEDU_H5_URL: ${PUBLIC_H5_URL:-http://h5.study.localhost:8088}
       EXAM_URL: ${PUBLIC_EXAM_URL:-http://exam.localhost:8088}
+      PUBLIC_HUB_URL: ${PUBLIC_HUB_URL:-http://portal.study.localhost:8088}
     ports:
       - "${INTEGRATION_PORT:-9705}:9705"
     depends_on:

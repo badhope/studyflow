@@ -35,9 +35,9 @@
 | AI 助教知识库 / 文档问答 | RAGFlow | 现成可搭 |
 | 后台权限 / 多租户 / 代码生成 | ruoyi-vue-pro | 可选脚手架 |
 | 班级与学期 | 自研薄层 integration | 已实现（v0.0.3：建班 / 班级码 / 成员 / 课程绑定） |
-| 任务点完成规则 | 自研薄层（读 PlayEdu 学习记录） | 已实现（v0.0.3：视频课时看完 / 整门课完成） |
-| 签到（扫码/数字/手势/定位）、选人、抢答、投屏 | 自研薄层 | 部分实现（v0.0.3：数字签到 + 随机选人；扫码/手势/定位、抢答、投屏待开发） |
-| 统一学情事件表 / 预警 / 成绩合成 | 自研薄层 | 部分实现（v0.0.3：learn_event 与双端动态流；预警 / 成绩合成待开发） |
+| 任务点完成规则 | 自研薄层（读 PlayEdu 学习记录 + 测验成绩） | 已实现（v0.0.3：视频课时看完 / 整门课完成；v0.0.4：随堂测验及格） |
+| 签到（扫码/数字/手势/定位）、选人、抢答、投屏 | 自研薄层 | 部分实现（v0.0.3 数字签到 + 随机选人；v0.0.4 二维码扫码签到 + 随堂测验；手势/定位签到、抢答、投票、投屏待开发） |
+| 统一学情事件表 / 预警 / 成绩合成 | 自研薄层 | 部分实现（v0.0.3：learn_event 与双端动态流；v0.0.4：综合成绩 40/30/30 与三级学情预警；预警推送 / 成绩导出待开发） |
 | 统一账号 / 单点登录 | 自研薄层 | 部分实现（v0.0.3：统一登录入口、复用 PlayEdu 账号与角色分流；SurveyKing 免密单点登录待做） |
 | 通知公告 / 课程群聊 | 自研或接入微信服务号 | 待开发 |
 
@@ -74,7 +74,7 @@
 - 教师在 PlayEdu 课程页点「创建考试」→ 集成服务调用 SurveyKing 项目接口建卷并回填 ID。
 - 学生从课程进入考试；交卷后 SurveyKing 回调集成服务，把成绩写入 `integration_grade`。
 
-### Phase 3 · 任务点与统一学情（v0.0.3 已落地任务点判定与 learn_event）
+### Phase 3 · 任务点与统一学情（v0.0.3 落地任务点判定与 learn_event；v0.0.4 落地综合成绩与学情预警）
 - 任务点规则表 `course_task_point(course_id, source, source_id, rule)`：
   - `source = playedu_hour`：视频看到 90% / 学习时长达标
   - `source = surveyking_exam`：交卷且 ≥ 及格分
@@ -82,7 +82,7 @@
   - `source = classroom`：签到 / 随堂测参与
 - 所有行为写入统一事件表 `learn_event`，学情大盘、预警、成绩合成只读这张表。
 
-### Phase 4 · 课堂互动薄层（v0.0.3 已落地数字签到与随机选人）
+### Phase 4 · 课堂互动薄层（v0.0.3 数字签到 + 随机选人；v0.0.4 二维码签到 + 随堂测验自动判分）
 - 独立模块（建议 Spring Boot + WebSocket 或 Node/Go 轻服务），不侵入 PlayEdu。
 - 能力：4 种签到（二维码/数字/手势/定位）、随机选人、抢答、投票（复用 SurveyKing 问卷）、随堂测（复用 SurveyKing 题库）、分组、投屏端。
 - 每次活动一个 session 状态机；投屏端只是同一 session 的只读视图。
@@ -132,12 +132,13 @@ CREATE TABLE learn_event (
 );
 ```
 
-### 已落地实现（v0.0.3）
+### 已落地实现（v0.0.3 / v0.0.4）
 
-- 服务代码：`integration/server/src/index.js`（Node 22 + Express + MySQL，端口 9705）；前端 `integration/web/`
+- 服务代码：`integration/server/src/index.js`（Node 22 + Express + MySQL + qrcode，端口 9705）；前端 `integration/web/`
 - 网关入口：`portal.study.localhost:8088`（compose 服务名 `integration`）
-- 自动建表：`integration_class`、`integration_class_member`、`integration_class_course`、`integration_task_point`、`integration_signin`、`integration_signin_record`、`learn_event`（均在 `playedu` 库，与 PlayEdu 同库不同表）
-- 接口与验收细节见 `integration/README.md`、`docs/integration-acceptance.md`
+- 自动建表：`integration_class`、`integration_class_member`、`integration_class_course`、`integration_task_point`（source：playedu_hour / playedu_course / integration_quiz）、`integration_quiz`、`integration_quiz_submission`、`integration_signin`、`integration_signin_record`、`learn_event`（均在 `playedu` 库，与 PlayEdu 同库不同表）
+- v0.0.4 新增：签到二维码与自动签到、随堂测验（自动判分 / 任务点 / 状态切换）、综合成绩 40/30/30 与学情预警
+- 接口与验收细节见 `integration/README.md`、`docs/integration-acceptance.md`、`docs/classroom-interaction-acceptance.md`
 
 ## 6. 已知缺口与风险
 

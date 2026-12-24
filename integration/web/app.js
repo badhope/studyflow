@@ -4,7 +4,15 @@
 
   const appEl = document.getElementById('app');
   const toastEl = document.getElementById('toast');
-  const state = { me: null, links: null, timer: null, pickResult: null, modal: null };
+  // 扫码签到：/?signin=CODE 进入时记下签到码，登录后自动签到
+  const bootParams = new URLSearchParams(location.search);
+  const scannedSignin = (bootParams.get('signin') || '').trim().toUpperCase() || null;
+  if (bootParams.has('signin')) {
+    bootParams.delete('signin');
+    const qs = bootParams.toString();
+    history.replaceState(null, '', location.pathname + (qs ? `?${qs}` : '') + location.hash);
+  }
+  const state = { me: null, links: null, timer: null, pickResult: null, modal: null, pendingSignin: scannedSignin };
 
   // ------------------------------------------------------------------ 工具
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -114,6 +122,11 @@
       case 'course_bind': return `${who} 将课程${p.title ? `「${esc(p.title)}」` : ''}加入班级`;
       case 'task_point_create': return `${who} 新建任务点「${esc(p.title || '')}」`;
       case 'random_pick': return `${who} 随机选中了 ${(p.picked || []).map(esc).join('、')}`;
+      case 'quiz_create': return `${who} 发布了随堂测验「${esc(p.title || '')}」，共 ${p.questionCount ?? '-'} 题`;
+      case 'quiz_submit': return `${who} 提交了测验「${esc(p.title || '')}」，得分 ${p.score ?? '-'} 分${p.passed ? '（及格）' : ''}`;
+      case 'quiz_close': return `${who} 结束了测验「${esc(p.title || '')}」`;
+      case 'quiz_reopen': return `${who} 重新开放了测验「${esc(p.title || '')}」`;
+      case 'quiz_delete': return `${who} 删除了测验「${esc(p.title || '')}」`;
       case 'course_click': return `${who} 打开了课程${e.courseTitle ? `《${esc(e.courseTitle)}》` : ''}`;
       default: return `${who} · ${esc(e.eventType)}`;
     }
@@ -150,11 +163,11 @@
             </div>
           </div>
           <h1>把课程、课堂与考试，<br/>收进同一个工作台</h1>
-          <p class="lead">基于 PlayEdu 与 SurveyKing 的可商用开源组合，加上自研的教学薄层：班级、任务点、课堂签到与学情事件，一处登录，处处可用。</p>
+          <p class="lead">基于 PlayEdu 与 SurveyKing 的可商用开源组合，加上自研的教学薄层：班级、任务点、扫码签到、随堂测验与学情预警，一处登录，处处可用。</p>
           <div class="login-points">
             <div class="login-point"><span class="dot">课</span><div><b>统一账号</b><span>沿用 PlayEdu 的学员与管理员账号，一个入口进入全部教学环节</span></div></div>
-            <div class="login-point"><span class="dot">务</span><div><b>任务点驱动</b><span>把视频课时与整课完成情况转成清晰的任务清单</span></div></div>
-            <div class="login-point"><span class="dot">堂</span><div><b>课堂现场</b><span>数字签到、随机选人、出勤与学情动态实时可见</span></div></div>
+            <div class="login-point"><span class="dot">务</span><div><b>任务点驱动</b><span>视频课时、整门课程与随堂测验，完成情况自动转成任务清单</span></div></div>
+            <div class="login-point"><span class="dot">堂</span><div><b>课堂现场</b><span>数字 / 扫码签到、随机选人、随堂测验自动判分、学情预警实时可见</span></div></div>
           </div>
         </section>
         <section class="login-form">
@@ -203,6 +216,14 @@
   // ------------------------------------------------------------------ 学员端
   async function renderStudentHome() {
     clearTimer();
+    if (state.pendingSignin) {
+      const code = state.pendingSignin;
+      state.pendingSignin = null;
+      try {
+        const r = await api('/api/student/signin', { method: 'POST', body: { code } });
+        toast(r.already ? `扫码签到：你已签到过「${r.title}」` : `扫码签到成功：${r.title}`, 'ok');
+      } catch (e) { toast('扫码签到失败：' + e.message, 'error'); }
+    }
     try {
       const [ov, clsData] = await Promise.all([api('/api/student/overview'), api('/api/student/classes')]);
       const s = ov.stats;
@@ -212,11 +233,18 @@
       const activeBanner = (ov.activeSignins || []).map((a) => `
         <div class="signin-banner" data-signin-banner="${a.id}">
           <span class="pulse"></span>
-          <div class="txt"><b>课堂签到进行中 · ${esc(a.className)}</b><span>${esc(a.title)} · 截止 ${fmtClock(a.expiresAt)}${a.signed ? ' · 你已签到 ✓' : ' · 输入老师投屏的签到码'}</span></div>
+          <div class="txt"><b>课堂签到进行中 · ${esc(a.className)}</b><span>${esc(a.title)} · 截止 ${fmtClock(a.expiresAt)}${a.signed ? ' · 你已签到 ✓' : ' · 输入老师投屏的签到码，或直接扫二维码'}</span></div>
           ${a.signed ? '<span class="tag green">已签到</span>' : `
           <input class="input code-input" maxlength="6" placeholder="签到码" aria-label="签到码" />
           <button class="btn warm" data-action="student-signin">立即签到</button>`}
         </div>`).join('');
+      const pendingQuizzes = ov.pendingQuizzes || [];
+      const quizBanner = pendingQuizzes.length ? `
+        <div class="quiz-banner">
+          <span class="qmark">测</span>
+          <div class="txt"><b>随堂测验待完成 · ${pendingQuizzes.length} 个</b><span>${pendingQuizzes.map((z) => `${esc(z.className)}「${esc(z.title)}」`).join(' · ')} · 及格线以试卷为准，答完自动判分</span></div>
+          <a class="btn warm" href="#/student/quiz/${pendingQuizzes[0].id}">去作答 →</a>
+        </div>` : '';
 
       appEl.innerHTML = `
       ${topbar()}
@@ -234,6 +262,7 @@
           </div>
         </div>
         ${activeBanner}
+        ${quizBanner}
         <div class="stat-grid">
           <div class="stat"><div class="k">在学班级</div><div class="v">${s.classCount}</div><div class="note">已加入的教学班</div></div>
           <div class="stat"><div class="k">在学课程</div><div class="v">${s.courseCount}</div><div class="note">平均进度 ${s.avgProgress}%</div></div>
@@ -342,6 +371,22 @@
                   </div>
                 </div>
               </article>`).join('') : `<div class="card"><div class="empty"><div class="big">◌</div>老师还没有为班级添加课程</div></div>`}
+
+            <div class="section-title" style="margin-top:24px">随堂测验 <span class="count">${(d.quizzes || []).length}</span></div>
+            ${(d.quizzes || []).length ? `<div class="card quiz-list">${d.quizzes.map((z) => {
+              const my = z.my || {};
+              return `<div class="quiz-row">
+                <div class="quiz-ic">测</div>
+                <div class="grow">
+                  <div class="flex items-center gap8 wrap"><b>${esc(z.title)}</b>
+                    ${z.status === 'open' ? '<span class="tag amber">进行中</span>' : '<span class="tag grey">已结束</span>'}
+                    ${my.submitted ? (my.passed ? '<span class="tag green">已及格</span>' : '<span class="tag red">未及格</span>') : ''}
+                  </div>
+                  <div class="small muted">${esc(z.courseTitle || '未关联课程')} · ${z.questionCount} 道题 · 及格线 ${z.passScore} 分${my.submitted ? ` · 我的成绩 <b>${my.score}</b> 分（答对 ${my.correctCount}/${my.totalCount}）` : ''}</div>
+                </div>
+                ${my.submitted ? `<button class="btn small" data-quiz-id="${z.id}">查看答卷</button>` : z.status === 'open' ? `<button class="btn small primary" data-quiz-id="${z.id}">开始作答 →</button>` : '<span class="small muted">未参加</span>'}
+              </div>`;
+            }).join('')}</div>` : `<div class="card"><div class="empty"><div class="big">◌</div>老师还没有发布随堂测验</div></div>`}
           </section>
           <aside class="stack">
             <div class="card">
@@ -357,7 +402,7 @@
             </div>
             <div class="card">
               <div class="card-head"><h2>学习提示</h2></div>
-              <p class="small muted" style="line-height:1.9">· 视频课时需要看完（进度 100%）才会被计入任务点；<br/>· 点「去学习」会在学习端打开对应课程；<br/>· 老师发起签到时，输入投屏上的签到码即可完成签到。</p>
+              <p class="small muted" style="line-height:1.9">· 视频课时需要看完（进度 100%）才会被计入任务点；<br/>· 点「去学习」会在学习端打开对应课程；<br/>· 老师发起签到时，输入投屏上的签到码，或用手机扫投屏二维码直达签到；<br/>· 随堂测验提交后立即出分，达到及格线即自动完成对应任务点，不可重复作答。</p>
             </div>
           </aside>
         </div>
@@ -369,6 +414,7 @@
         api('/api/student/events', { method: 'POST', body: { eventType: 'course_click', courseId: cid, classId: Number(id) } }).catch(() => {});
         window.open(b.dataset.href, '_blank', 'noopener');
       }));
+      $$('[data-quiz-id]').forEach((b) => b.addEventListener('click', () => { location.hash = `#/student/quiz/${b.dataset.quizId}`; }));
       $$('[data-action="student-signin"]').forEach((b) => b.addEventListener('click', async () => {
         const input = b.parentElement.querySelector('input');
         const code = (input.value || '').trim();
@@ -384,6 +430,109 @@
       if (state.me) appEl.innerHTML = `${topbar()}<main class="page"><button class="back-link" id="back-home">← 返回工作台</button><div class="card"><div class="empty">${esc(e.message)}</div></div></main>`;
       const b = $('#back-home'); if (b) b.addEventListener('click', () => { location.hash = '#/student'; });
     }
+  }
+
+  async function renderStudentQuiz(id) {
+    clearTimer();
+    const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
+    let d;
+    try {
+      d = await api(`/api/student/quizzes/${id}`);
+    } catch (e) {
+      if (!state.me) return;
+      appEl.innerHTML = `${topbar()}<main class="page"><button class="back-link" id="back-class">← 返回工作台</button><div class="card"><div class="empty"><div class="big">!</div>${esc(e.message)}</div></div></main>`;
+      bindTopbar();
+      const b = $('#back-class'); if (b) b.addEventListener('click', () => { location.hash = '#/student'; });
+      return;
+    }
+    const { quiz, questions, my, canSubmit } = d;
+    const reviewing = !!my;
+    const questionHtml = questions.map((q, i) => {
+      const chosen = reviewing ? Number(my.answers[i]) : null;
+      return `<div class="q-card ${reviewing ? (chosen === Number(q.answer) ? 'right' : 'wrong') : ''}">
+        <div class="q-head"><span class="q-no">${i + 1}</span><span class="q-stem">${esc(q.stem)}</span>${reviewing ? `<span class="tag ${chosen === Number(q.answer) ? 'green' : 'red'}">${chosen === Number(q.answer) ? '答对' : '答错'}</span>` : ''}</div>
+        <div class="q-opts">
+          ${q.options.map((opt, oi) => {
+            if (reviewing) {
+              const isAnswer = oi === Number(q.answer);
+              const isChosen = oi === chosen;
+              return `<div class="q-opt readonly ${isAnswer ? 'correct' : ''} ${isChosen && !isAnswer ? 'wrong' : ''}">
+                <span class="letter">${letters[oi] || oi + 1}</span><span class="grow">${esc(opt)}</span>
+                ${isAnswer ? '<span class="mark">正确答案</span>' : isChosen ? '<span class="mark">你的选择</span>' : ''}
+              </div>`;
+            }
+            return `<label class="q-opt">
+              <input type="radio" name="q${i}" value="${oi}" />
+              <span class="letter">${letters[oi] || oi + 1}</span><span class="grow">${esc(opt)}</span>
+            </label>`;
+          }).join('')}
+        </div>
+      </div>`;
+    }).join('');
+
+    appEl.innerHTML = `
+    ${topbar()}
+    <main class="page quiz-page">
+      <button class="back-link" id="back-class">← 返回班级空间</button>
+      <div class="hero">
+        <div>
+          <div class="eyebrow">随堂测验 · ${esc(quiz.className)}</div>
+          <h1>${esc(quiz.title)}</h1>
+          <p class="sub">${esc(quiz.courseTitle || '未关联课程')} · 共 ${questions.length} 道题 · 及格线 ${quiz.passScore} 分${my ? ` · 提交于 ${fmtDateTime(my.submittedAt)}` : quiz.status === 'open' ? ' · 提交后自动判分，不可重复作答' : ' · 测验已结束'}</p>
+        </div>
+      </div>
+      ${reviewing ? `
+        <div class="quiz-result ${my.passed ? 'pass' : 'fail'}">
+          <div class="big-score">${my.score}<small>分</small></div>
+          <div>
+            <div class="verdict">${my.passed ? '及格通过' : '未达及格线'} · 答对 ${my.correctCount}/${my.totalCount} 题</div>
+            <div class="small muted">及格线 ${quiz.passScore} 分${my.passed ? ' · 已自动完成对应任务点' : ' · 可复习错题后向老师申请重新开放'}</div>
+          </div>
+        </div>
+        <div class="q-list">${questionHtml}</div>
+        <div class="flex justify-between items-center mt16">
+          <span class="small muted">以上为你的答卷与正确答案对照</span>
+          <button class="btn primary" id="back-class-2">返回班级空间 →</button>
+        </div>
+      ` : canSubmit ? `
+        <form id="quiz-form" autocomplete="off">
+          <div class="q-list">${questionHtml}</div>
+          <div class="quiz-submit-bar">
+            <span class="small muted">共 ${questions.length} 道题，提交后立即出分</span>
+            <button class="btn primary" type="submit" style="padding:10px 26px">提交试卷</button>
+          </div>
+        </form>
+      ` : `
+        <div class="card"><div class="empty"><div class="big">◌</div>测验已结束，你未参加本次测验<br/><span class="small">如需补做，请联系任课教师重新开放</span></div></div>
+      `}
+    </main>`;
+
+    bindTopbar();
+    const backToClass = () => { location.hash = quiz.classId ? `#/student/class/${quiz.classId}` : '#/student'; };
+    $('#back-class').addEventListener('click', backToClass);
+    const back2 = $('#back-class-2');
+    if (back2) back2.addEventListener('click', backToClass);
+    const form = $('#quiz-form');
+    if (form) form.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const answers = [];
+      for (let i = 0; i < questions.length; i++) {
+        const sel = form.querySelector(`input[name="q${i}"]:checked`);
+        if (!sel) { toast(`请先完成第 ${i + 1} 题`, 'error'); return; }
+        answers.push(Number(sel.value));
+      }
+      const btn = form.querySelector('button[type=submit]');
+      btn.disabled = true;
+      try {
+        const r = await api(`/api/student/quizzes/${id}/submit`, { method: 'POST', body: { answers } });
+        toast(`交卷成功，得分 ${r.score} 分${r.passed ? ' · 已及格' : ''}`, r.passed ? 'ok' : '');
+        renderStudentQuiz(id);
+      } catch (e) {
+        toast(e.message, 'error');
+        btn.disabled = false;
+        if (String(e.message).includes('已经提交')) renderStudentQuiz(id);
+      }
+    });
   }
 
   // ------------------------------------------------------------------ 教师端
@@ -418,12 +567,13 @@
             <button class="btn primary" type="submit">创建班级</button>
           </form>
         </div>
-        <div class="stat-grid cols-5">
+        <div class="stat-grid cols-6">
           <div class="stat"><div class="k">教学班级</div><div class="v">${s.classCount}</div><div class="note">我创建的班级</div></div>
           <div class="stat"><div class="k">学员人次</div><div class="v">${s.studentCount}</div><div class="note">各班级成员合计</div></div>
           <div class="stat"><div class="k">绑定课程</div><div class="v">${s.courseCount}</div><div class="note">来自 PlayEdu 课程库</div></div>
           <div class="stat"><div class="k">课堂签到</div><div class="v">${s.signinCount}</div><div class="note">今日已签到 ${s.signinToday} 人次</div></div>
-          <div class="stat accent"><div class="k">任务点完成率</div><div class="v">${s.taskCompletionRate}<small>%</small></div><div class="note">全部班级平均</div></div>
+          <div class="stat accent"><div class="k">平均综合分</div><div class="v">${s.avgScore}<small>分</small></div><div class="note">任务点完成率 ${s.taskCompletionRate}%</div></div>
+          <div class="stat ${s.riskCount ? 'warn' : ''}"><div class="k">学情预警</div><div class="v">${s.riskCount}<small>人次</small></div><div class="note">${s.riskCount ? '重点关注 / 需要关注' : '全部学员状态正常'}</div></div>
         </div>
         <div class="grid-2">
           <section>
@@ -433,6 +583,7 @@
                 <div class="flex items-center justify-between"><h3>${esc(c.name)}</h3><span class="tag teal">${esc(c.term || '本学期')}</span></div>
                 <div class="meta"><span>班级码</span><span class="code-chip">${esc(c.inviteCode)}</span></div>
                 <div class="nums"><span><b>${c.member_count}</b>名学员</span><span><b>${c.course_count}</b>门课程</span><span><b>${c.signin_count}</b>次签到</span></div>
+                <div class="meta"><span>综合均分 <b style="color:var(--ink)">${c.avgScore}</b></span><span>·</span>${c.riskTotal ? `<span style="color:var(--red);font-weight:600">学情预警 ${c.riskTotal} 人</span>` : '<span>无学情预警</span>'}</div>
                 <div class="foot"><span class="muted small">创建于 ${fmtDateTime(c.created_at)}</span><button class="btn small primary" data-class-id="${c.id}">进入管理 →</button></div>
               </div>`).join('')}</div>` : `<div class="card"><div class="empty"><div class="big">◌</div>还没有教学班<br/><span class="small">点击右上角「新建班级」开始</span></div></div>`}
           </section>
@@ -519,6 +670,90 @@
     } catch (e) { toast(e.message, 'error'); }
   }
 
+  // ------------------------------------------------------------------ 新建随堂测验弹窗
+  function openQuizBuilder(classId, courses, onDone) {
+    if (!courses.length) { toast('请先为班级绑定课程', 'error'); return; }
+    const letters = ['A', 'B', 'C', 'D'];
+    let qSeq = 0;
+    const mask = document.createElement('div');
+    mask.className = 'modal-mask';
+    mask.innerHTML = `
+      <div class="modal wide" role="dialog" aria-modal="true">
+        <div class="modal-head"><h3>新建随堂测验</h3><button class="link-btn" data-close>关闭</button></div>
+        <div class="modal-body">
+          <div class="inline-form mb12">
+            <input class="input small" id="quiz-title" placeholder="测验标题，例如：Python 基础第 1 次随堂测验" style="flex:1;min-width:220px" maxlength="60" />
+          </div>
+          <div class="inline-form mb12">
+            <select class="input small" id="quiz-course" style="flex:1;min-width:180px">
+              ${courses.map((c) => `<option value="${c.id}">${esc(c.title)}</option>`).join('')}
+            </select>
+            <label class="small muted" for="quiz-pass">及格线</label>
+            <input class="input small" id="quiz-pass" type="number" min="0" max="100" value="60" style="width:72px" />
+            <span class="small muted">分</span>
+            <span class="small muted" style="margin-left:auto">发布后自动生成任务点「测验及格：标题」</span>
+          </div>
+          <div id="quiz-questions"></div>
+          <button class="btn small" type="button" id="add-q-btn" style="margin-top:10px">＋ 再添一题</button>
+        </div>
+        <div class="modal-foot"><button class="btn" data-close>取消</button><button class="btn primary" id="quiz-create-confirm">发布测验</button></div>
+      </div>`;
+    document.body.appendChild(mask);
+    state.modal = mask;
+    mask.querySelector('.modal').addEventListener('click', (ev) => ev.stopPropagation());
+    mask.addEventListener('click', (ev) => { if (ev.target === mask) closeModal(); });
+
+    const qBox = $('#quiz-questions', mask);
+    const addQuestion = () => {
+      qSeq += 1;
+      const no = qSeq;
+      const block = document.createElement('div');
+      block.className = 'q-edit';
+      block.dataset.q = String(no);
+      block.innerHTML = `
+        <div class="q-edit-head"><b>第 ${$$('.q-edit', mask).length + 1} 题</b><button class="link-btn small" type="button" data-del-q style="color:var(--red)">删除</button></div>
+        <input class="input small" data-stem placeholder="题干，例如：Python 中定义函数使用的关键字是？" maxlength="300" />
+        <div class="q-opts-edit">
+          ${letters.map((L, i) => `<div class="q-opt-edit">
+            <span class="letter">${L}</span>
+            <input class="input small" data-opt="${i}" placeholder="选项 ${L}${i === 3 ? '（可留空）' : ''}" maxlength="160" />
+            <label class="correct-pick"><input type="radio" name="ans-${no}" value="${i}" ${i === 0 ? 'checked' : ''} /> 正确答案</label>
+          </div>`).join('')}
+        </div>`;
+      block.querySelector('[data-del-q]').addEventListener('click', () => {
+        block.remove();
+        $$('.q-edit', mask).forEach((el, i) => { const b = el.querySelector('.q-edit-head b'); if (b) b.textContent = `第 ${i + 1} 题`; });
+      });
+      qBox.appendChild(block);
+    };
+    addQuestion();
+    $('#add-q-btn', mask).addEventListener('click', addQuestion);
+    $$('[data-close]', mask).forEach((b) => b.addEventListener('click', closeModal));
+
+    $('#quiz-create-confirm', mask).addEventListener('click', async () => {
+      const title = $('#quiz-title', mask).value.trim();
+      if (!title) { toast('请输入测验标题', 'error'); return; }
+      const blocks = $$('.q-edit', mask);
+      const questions = blocks.map((block) => {
+        const stem = block.querySelector('[data-stem]').value.trim();
+        const options = $$('[data-opt]', block).map((el) => el.value.trim());
+        const checked = block.querySelector('input[type=radio]:checked');
+        return { stem, options, answer: checked ? Number(checked.value) : -1 };
+      });
+      const btn = $('#quiz-create-confirm', mask);
+      btn.disabled = true;
+      try {
+        const r = await api(`/api/teacher/classes/${classId}/quizzes`, {
+          method: 'POST',
+          body: { title, courseId: Number($('#quiz-course', mask).value), passScore: Number($('#quiz-pass', mask).value), questions },
+        });
+        closeModal();
+        toast(`测验「${r.quiz.title}」已发布，任务点已自动加入`, 'ok');
+        onDone();
+      } catch (e) { toast(e.message, 'error'); btn.disabled = false; }
+    });
+  }
+
   async function renderTeacherClass(id) {
     clearTimer();
     let d;
@@ -537,6 +772,8 @@
     const latest = d.signins[0];
     const pickNames = state.pickResult && state.pickResult.classId === Number(id) ? state.pickResult.names : null;
     const memberTotal = d.members.length;
+    const an = d.analytics.metrics;
+    const atRisk = d.members.filter((m) => m.risk && m.risk !== 'ok').sort((a, b) => (a.risk === 'high' ? 0 : 1) - (b.risk === 'high' ? 0 : 1));
 
     appEl.innerHTML = `
     ${topbar()}
@@ -552,19 +789,40 @@
       </div>
       <div class="grid-2">
         <section class="stack">
+          <div class="card analytics-card">
+            <div class="card-head"><h2>学情预警</h2><span class="hint">综合成绩 = 任务点 40% + 签到 30% + 课程进度 30%</span></div>
+            <div class="an-grid">
+              <div><span>班级平均分</span><b>${an.avgScore}<small>分</small></b></div>
+              <div><span>任务点完成率</span><b>${an.avgTaskRate == null ? '—' : `${an.avgTaskRate}<small>%</small>`}</b></div>
+              <div><span>签到出勤率</span><b>${an.avgSigninRate == null ? '—' : `${an.avgSigninRate}<small>%</small>`}</b></div>
+              <div><span>课程平均进度</span><b>${an.avgProgress == null ? '—' : `${an.avgProgress}<small>%</small>`}</b></div>
+            </div>
+            ${atRisk.length ? `<div class="risk-list">${atRisk.map((m) => `
+              <div class="risk-item ${m.risk}">
+                <span class="tag ${m.risk === 'high' ? 'red' : 'amber'}">${m.risk === 'high' ? '重点关注' : '需要关注'}</span>
+                <b>${esc(m.name)}</b>
+                <span class="muted small grow">${(m.riskReasons || []).map(esc).join(' · ')}</span>
+                <span class="small muted">综合分 ${m.score}</span>
+              </div>`).join('')}</div>` : `<div class="risk-ok">✓ 当前没有需要预警的学员</div>`}
+            <div class="small muted mt8">预警规则：任务点 &lt; 50%、签到 &lt; 50%（至少 2 次签到）、课程进度 &lt; 30% 或零学习时长为「重点关注」；任务点 &lt; 80%、签到 &lt; 70%、进度 &lt; 60% 为「需要关注」。</div>
+          </div>
+
           <div class="card">
             <div class="card-head">
               <h2>班级学员 <span class="muted small" style="font-family:var(--sans)">${memberTotal}</span></h2>
               <button class="btn small primary" id="add-member-btn">＋ 添加学员</button>
             </div>
             ${d.members.length ? `<table class="table">
-              <thead><tr><th>学员</th><th>任务点</th><th>签到</th><th style="width:64px"></th></tr></thead>
+              <thead><tr><th>学员</th><th>任务点</th><th>签到</th><th>综合分</th><th>学情</th><th style="width:56px"></th></tr></thead>
               <tbody>${d.members.map((m) => {
                 const pct = m.taskTotal ? Math.round((m.doneCount / m.taskTotal) * 100) : 0;
+                const risk = m.risk || 'ok';
                 return `<tr>
                   <td><div class="person"><span class="av">${esc(initial(m.name))}</span><div><b>${esc(m.name)}</b><span>${esc(m.email)}</span></div></div></td>
-                  <td style="min-width:130px"><div class="bar-row"><div class="bar"><i style="width:${pct}%"></i></div><span class="pct">${m.doneCount}/${m.taskTotal}</span></div></td>
-                  <td>${m.signinCount} 次</td>
+                  <td style="min-width:120px"><div class="bar-row"><div class="bar"><i style="width:${pct}%"></i></div><span class="pct">${m.doneCount}/${m.taskTotal}</span></div></td>
+                  <td>${m.signinCount}${m.signinTotal ? `/${m.signinTotal}` : ''} 次</td>
+                  <td><b style="font-family:var(--serif);font-size:17px">${m.score ?? 0}</b></td>
+                  <td><span class="tag ${risk === 'high' ? 'red' : risk === 'medium' ? 'amber' : 'green'}" title="${esc((m.riskReasons || []).join('；'))}">${risk === 'high' ? '重点关注' : risk === 'medium' ? '需要关注' : '正常'}</span></td>
                   <td><button class="link-btn small" data-action="remove-member" data-uid="${m.id}" data-name="${esc(m.name)}" style="color:var(--red)">移除</button></td>
                 </tr>`;
               }).join('')}</tbody>
@@ -607,6 +865,25 @@
               <button class="btn primary small" id="add-course-btn" ${available.length ? '' : 'disabled'}>＋ 添加课程</button>
             </div>
           </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>随堂测验 <span class="muted small" style="font-family:var(--sans)">${d.quizzes.length}</span></h2>
+              <button class="btn small primary" id="new-quiz-btn" ${d.courses.length ? '' : 'disabled title="请先为班级绑定课程"'}>＋ 新建随堂测验</button>
+            </div>
+            ${d.quizzes.length ? `<div class="quiz-list">${d.quizzes.map((z) => `
+              <div class="quiz-row">
+                <div class="quiz-ic">测</div>
+                <div class="grow">
+                  <div class="flex items-center gap8 wrap"><b>${esc(z.title)}</b>${z.status === 'open' ? '<span class="tag green">进行中</span>' : '<span class="tag grey">已结束</span>'}</div>
+                  <div class="small muted">${esc(z.courseTitle || '未关联课程')} · ${z.questionCount} 题 · 及格线 ${z.passScore} 分 · 已交卷 ${z.submittedCount}/${memberTotal}${z.avgScore != null ? ` · 平均 ${z.avgScore} 分` : ''} · 及格 ${z.passCount}/${memberTotal}</div>
+                </div>
+                <div class="flex gap8 wrap">
+                  <button class="btn small" data-action="toggle-quiz" data-id="${z.id}" data-status="${z.status === 'open' ? 'closed' : 'open'}">${z.status === 'open' ? '结束测验' : '重新开放'}</button>
+                  ${z.submittedCount === 0 ? `<button class="link-btn small" data-action="delete-quiz" data-id="${z.id}" data-title="${esc(z.title)}" style="color:var(--red)">删除</button>` : ''}
+                </div>
+              </div>`).join('')}</div>` : `<div class="empty"><div class="big">◌</div>还没有随堂测验${d.courses.length ? '：点右上角「新建随堂测验」，学员提交后自动判分并计入任务点' : '，请先为班级绑定课程'}</div>`}
+          </div>
         </section>
 
         <aside class="stack">
@@ -615,8 +892,13 @@
             ${active ? `
               <div class="signin-live" id="signin-live" data-signin-id="${active.id}">
                 <div class="top"><span>${esc(active.title)}</span><span>剩余 <b id="signin-countdown">--:--</b></span></div>
-                <div class="code-big" id="signin-code">${esc(active.code)}</div>
-                <div class="code-note">请学员在工作台输入以上签到码</div>
+                <div class="signin-main">
+                  <div class="signin-code-block">
+                    <div class="code-big" id="signin-code">${esc(active.code)}</div>
+                    <div class="code-note">投屏签到码，或让学员用手机扫码直达签到</div>
+                  </div>
+                  ${active.qrDataUrl ? `<div class="signin-qr"><img src="${active.qrDataUrl}" alt="签到二维码" /><span>扫一扫 · 自动签到</span></div>` : ''}
+                </div>
                 <div class="attend">
                   <div class="flex justify-between"><span>已签到 <b id="attend-count">${active.signedCount}</b> / ${memberTotal} 人</span><span class="muted small" style="color:rgba(243,239,227,.6)">每 3 秒自动刷新</span></div>
                   <div class="names mt8" id="attend-names">${active.records.length ? active.records.map((r) => esc(r.name)).join('、') : '还没有人签到'}</div>
@@ -713,6 +995,27 @@
       } catch (e) { toast(e.message, 'error'); }
     }));
 
+    // 随堂测验：新建 / 结束或重新开放 / 删除
+    const newQuizBtn = $('#new-quiz-btn');
+    if (newQuizBtn) newQuizBtn.addEventListener('click', () => openQuizBuilder(Number(id), d.courses, () => renderTeacherClass(id)));
+    $$('[data-action="toggle-quiz"]').forEach((b) => b.addEventListener('click', async () => {
+      const status = b.dataset.status;
+      b.disabled = true;
+      try {
+        await api(`/api/teacher/quizzes/${b.dataset.id}/status`, { method: 'POST', body: { status } });
+        toast(status === 'closed' ? '测验已结束' : '测验已重新开放', 'ok');
+        renderTeacherClass(id);
+      } catch (e) { toast(e.message, 'error'); b.disabled = false; }
+    }));
+    $$('[data-action="delete-quiz"]').forEach((b) => b.addEventListener('click', async () => {
+      if (!confirm(`确定删除测验「${b.dataset.title}」吗？对应任务点也会一并删除。`)) return;
+      try {
+        await api(`/api/teacher/quizzes/${b.dataset.id}`, { method: 'DELETE' });
+        toast('测验已删除', 'ok');
+        renderTeacherClass(id);
+      } catch (e) { toast(e.message, 'error'); }
+    }));
+
     // 发起签到
     const sf = $('#signin-form');
     if (sf) sf.addEventListener('submit', async (ev) => {
@@ -798,6 +1101,8 @@
       if (hash !== '#/teacher') { history.replaceState(null, '', '#/teacher'); }
       return renderTeacherHome();
     }
+    const qm = /^#\/student\/quiz\/(\d+)$/.exec(hash);
+    if (qm) return renderStudentQuiz(Number(qm[1]));
     const m = /^#\/student\/class\/(\d+)$/.exec(hash);
     if (m) return renderStudentClass(Number(m[1]));
     if (hash !== '#/student') { history.replaceState(null, '', '#/student'); }

@@ -24,8 +24,12 @@ xuexitong-platform/
 ├── docs/
 │   ├── architecture.md       # 架构、能力映射、端口、集成路线、数据模型草案
 │   ├── licenses.md           # 许可证台账 + 合规检查清单
-│   └── runbook.md            # 启动、验证、可选组件、FAQ
-├── integration/              # 自研教学薄层（v0.0.3 已落地）：统一登录 / 班级 / 任务点 / 课堂签到 / 随机选人 / 学情事件
+│   ├── runbook.md            # 启动、验证、可选组件、FAQ
+│   ├── local-verification.md # v0.0.2 本地直跑验收报告
+│   ├── integration-acceptance.md # v0.0.3 自研薄层验收记录
+│   ├── classroom-interaction-acceptance.md # v0.0.4 扫码签到 / 随堂测验 / 学情预警验收记录
+│   └── screenshots/          # 验收截图（网关 / 管理后台 / PC / H5 / SurveyKing / 工作台）
+├── integration/              # 自研教学薄层（v0.0.4）：统一登录 / 班级 / 任务点 / 数字扫码签到 / 随机选人 / 随堂测验 / 学情预警 / 学情事件
 │   ├── server/               # Node 22 + Express + MySQL 服务（端口 9705，含 Dockerfile）
 │   └── web/                  # 无构建单页前端「知行课堂 · 教学工作台」
 ├── scripts/
@@ -78,7 +82,13 @@ docker compose --profile core --profile live --profile gateway up -d   # 追加�
   - [x] 统一学情事件表 `learn_event` 与双端动态流、媒体代理、移动端适配
   - [x] 接入 compose（core 服务 `integration`）与网关 `portal.study.localhost`、导航页
   - [x] `scripts/seed-demo.py` 幂等演示数据脚本；截图入库 `docs/screenshots/hub-*.png`
-- [ ] 自研薄层下一步：课程 ↔ 考试绑定（SurveyKing）、考试类任务点、SurveyKing 单点登录、二维码/抢答/投票签到、学情预警
+- [x] **v0.0.4 课堂互动增强：二维码签到、随堂测验、学情预警与综合成绩**（2026-12-24，见 `docs/classroom-interaction-acceptance.md`）：
+  - [x] 二维码签到：服务端生成签到二维码（`qrcode`），学员扫码直达工作台并自动签到，未登录学员登录后自动签到
+  - [x] 随堂测验：教师出题（单选、自动判分、默认 60 分及格）、学员整页作答并即时查看答案解析、测验「结束 / 重新开放 / 删除」保护
+  - [x] 测验任务点：发布测验自动生成「测验及格：标题」任务点，达到及格线自动完成
+  - [x] 学情预警与综合成绩：任务点 40% + 签到 30% + 进度 30%，重点关注 / 需要关注 / 正常三级预警与原因说明；教师首页新增平均综合分与预警人次
+  - [x] 回归验证：PlayEdu 视频播放 → 任务点变 ✓、扫码签到自动完成、测验 100 / 50 分两种结果、移动端 390 宽无溢出；截图入库 `docs/screenshots/hub-v4-*.png`
+- [ ] 自研薄层下一步：课程 ↔ 考试绑定（SurveyKing）与考试类任务点、SurveyKing 单点登录、手势/定位签到与抢答投票、预警通知与成绩导出、Docker 实测
 - [ ] 生产化：MySQL 替代 SurveyKing H2、HTTPS、域名、备份脚本
 - [ ] 在 Docker 环境实测 compose（含 RustFS）与 kkFileView / SRS / LiveKit / RAGFlow / ruoyi-vue-pro
 
