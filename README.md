@@ -1,12 +1,12 @@
 # 学习不通 · AI 学习工作台
 
-一个把课程、课堂、作业考试与 AI 学情助手收进同一入口的教学平台：以全可商用开源组合为底（PlayEdu 课程骨架 + SurveyKing 考试引擎 + 若干能力组件），加上自研教学薄层 `integration/`，再把 SciFlow 改造为懂平台实时数据的「学习不通 AI 助手」。
+一个把课程、课堂、作业考试与 AI 学情助手收进同一入口的教学平台：以全可商用开源组合为底（PlayEdu 课程骨架 + SurveyKing 考试引擎 + 若干能力组件），加上自研教学薄层 `integration/`，再配上轻量的 StudyFlow 学习引擎，做成懂平台实时数据的「学习不通 AI 助手」。
 
 ## 目录结构
 
 ```
 xuexitong-platform/
-├── apps/                 # 8 个上游项目（已合并进本仓库，单一 Git 仓库，保留各自 LICENSE）
+├── apps/                 # 8 个上游项目 + 自研 StudyFlow 引擎（单一 Git 仓库，保留各自 LICENSE）
 │   ├── README.md             # 合并台账：上游地址、合并前 commit、协议
 │   ├── playedu/              # 课程 / 视频 / 学员 / 学习进度        Apache-2.0
 │   ├── surveyking/           # 题库 / 考试 / 问卷 / 投票 / 刷题      MIT
@@ -15,9 +15,9 @@ xuexitong-platform/
 │   ├── livekit/              # 实时音视频 SFU                       Apache-2.0
 │   ├── ragflow/              # AI 知识库 / RAG                      Apache-2.0
 │   ├── ruoyi-vue-pro/        # 后台脚手架 / 多租户 / 代码生成       MIT
-│   └── sciflow/              # 学习不通 AI 助手引擎（SciFlow 改造） MIT
+│   └── ai-engine/            # StudyFlow 学习引擎（轻量 Node，无第三方依赖；基于 SciFlow MIT 重构，保留 LICENSE / NOTICE） MIT
 ├── deploy/                   # 统一组合部署
-│   ├── docker-compose.yml    # core / live / gateway 三组 profile（含 sciflow）
+│   ├── docker-compose.yml    # core / live / gateway 三组 profile（含 ai-engine）
 │   ├── .env.example
 │   ├── livekit.yaml
 │   ├── maven-settings.xml    # 阿里云 Maven 镜像
@@ -39,8 +39,9 @@ xuexitong-platform/
 │   ├── readability-and-interaction-acceptance.md # v0.0.12 舒展阅读 / 班级三栏工作区 / 交互减负验收记录
 │   ├── ai-assistant-acceptance.md # v0.0.13 AI 助手 / 正式更名 / 学情上下文验收记录
 │   ├── teacher-efficiency-acceptance.md # v0.0.14 教师效率与学情闭环验收记录
+│   ├── ai-engine-refactor-acceptance.md # v0.0.15 StudyFlow 引擎重构 / 开源发布验收记录
 │   └── screenshots/          # 验收截图（网关 / 管理后台 / PC / H5 / SurveyKing / 工作台 / AI 助手）
-├── integration/              # 自研教学薄层（v0.0.14）：统一登录 / 班级 / 任务点 / 签到 / 随机分组 / 随堂测验 2.0 / 作业（含附件、批量评分、成绩汇总 CSV）/ 投票（含匿名）/ 讨论 / 抢答 / 正式考试（SurveyKing + 简答人工阅卷 + 题库选题 + 跨考试成绩汇总 CSV）/ 切屏监测 / 学情预警与站内提醒 / 课堂投屏 / 学习不通 AI 助手（会话 + 学情上下文 + SSE 代理）
+├── integration/              # 自研教学薄层（v0.0.15 对接 StudyFlow 引擎）：统一登录 / 班级 / 任务点 / 签到 / 随机分组 / 随堂测验 2.0 / 作业（含附件、批量评分、成绩汇总 CSV）/ 投票（含匿名）/ 讨论 / 抢答 / 正式考试（SurveyKing + 简答人工阅卷 + 题库选题 + 跨考试成绩汇总 CSV）/ 切屏监测 / 学情预警与站内提醒 / 课堂投屏 / 学习不通 AI 助手（会话 + 学情上下文 + SSE 代理）
 │   ├── server/               # Node 22 + Express + MySQL 服务（端口 9705，含 Dockerfile）
 │   └── web/                  # 无构建单页前端「学习不通 · AI 学习工作台」
 ├── scripts/
@@ -54,11 +55,11 @@ xuexitong-platform/
 
 ```bash
 cd deploy && cp .env.example .env
-docker compose --profile core up -d --build     # 核心：mysql + s3 + playedu + sciflow + integration + surveyking + kkfileview
+docker compose --profile core up -d --build     # 核心：mysql + s3 + playedu + ai-engine + integration + surveyking + kkfileview
 docker compose --profile core --profile live --profile gateway up -d   # 追加直播与统一网关
 ```
 
-AI 助手默认以**本地演示模式**（`AI_MOCK=1`）启动，无需模型 Key 即可跑通全链路；在 `deploy/.env` 设置 `AI_MOCK=0` 以及 `AI_BASE_URL` / `AI_API_KEY` / `AI_MODEL` 后自动切换真实模型（推荐国内 OpenAI 兼容接口，默认豆包火山方舟）。本机无 Docker 时，按 `docs/runbook.md` 第 8 节直跑 `integration` 与 `apps/sciflow`。
+AI 助手默认以**本地演示模式**（`AI_MOCK=1`）启动，无需模型 Key 即可跑通全链路；在 `deploy/.env` 设置 `AI_MOCK=0` 以及 `AI_BASE_URL` / `AI_API_KEY` / `AI_MODEL` 后自动切换真实模型（推荐国内 OpenAI 兼容接口，默认豆包火山方舟）。本机无 Docker 时，按 `docs/runbook.md` 第 8 节直跑 `integration` 与 `apps/ai-engine`（引擎无第三方依赖，`node src/server.js` 即可启动，秒级就绪）。
 
 | 入口 | 地址 | 默认账号 |
 |---|---|---|
@@ -151,9 +152,9 @@ AI 助手默认以**本地演示模式**（`AI_MOCK=1`）启动，无需模型 K
   - [x] 学员班级页改为三栏页签：「学习与作业」4 块、「课堂互动」4 块、「签到与提示」2 块；进行中的签到横幅保持在页签上方；页签状态用 `sessionStorage` 记忆（`xt-tab-teacher-<id>` / `xt-tab-student-<id>`），支持 `aria-selected` 与左右方向键切换，切页签自动滚到页签栏下方，路由切换统一回页首
   - [x] 减负细节：教师首页动态 12 → 8 条、班级页 20 → 12 条；作业附件选择器隐藏原生英文控件，改为中文「＋ 选择文件」按钮；随堂测验提交栏由吸底改为文档流，不再遮挡题目，手机端成绩卡改纵向排布；手机端附件文件名完整换行、页签一行三项、概览「其余 N 人」收起、课程封面加载失败回退标题、禁用「添加课程」死控件改为说明、成员表操作列不折字
   - [x] 回归验证：48 项接口 / 静态资源断言 + Playwright 67 项桌面与 390px 检查通过（字号 / 行高 / 按钮与输入高度、页签顺序与持久化、方向键、各卡片弹窗可打开、签到横幅置顶、真实附件下载、测验提交栏无重叠、零 JS 异常、手机端零横向溢出）；截图 19 张入库 `docs/screenshots/hub-v12-*.png`
-- [x] **v0.0.13 正式命名「学习不通」+ SciFlow 改造为 AI 学情助手 + 助手界面人类阅读适配**（2026-12-25，见 `docs/ai-assistant-acceptance.md`）：
+- [x] **v0.0.13 正式命名「学习不通」+ 学习 AI 助手初版（原 SciFlow 改造）+ 助手界面人类阅读适配**（2026-12-25，见 `docs/ai-assistant-acceptance.md`）：
   - [x] 平台正式更名：工作台标题、登录页、顶栏、投屏端、部署导航页、启动日志、compose 与文档统一为「学习不通 / 学习不通 · AI 学习工作台」；登录主标题「把课程、课堂与考试，收进同一个 AI 工作台」
-  - [x] 第 8 个上游项目 `badhope/sciflow`（MIT，HEAD `f6bb6c4`）合入 `apps/sciflow`：移除上游 `.git/docs/.github`，保留 LICENSE；`pnpm --filter @sciflow/server build` 通过
+  - [x] 第 8 个上游项目 SciFlow（MIT，HEAD `f6bb6c4`）合入后改造为学习助手（v0.0.15 已重构为 `apps/ai-engine`，见下）
   - [x] SciFlow 改造：`CHAT_SYSTEM` 重写为学习助手双角色提示词（只以平台实时数据为学情依据、不编造、考试中不替考、教师给教学动作、隐私约束）；`/api/chat` 与 `/api/chat/stream` 支持 `platformContext` 注入（截断 8000 字）；演示网关新增学习场景兜底（只截取平台数据段、按提问关键词筛选事实）；Swagger / 日志更名
   - [x] 助手后端：新增 `integration_ai_conversation` / `integration_ai_message`（集成表共 26 张）与 7 个 `/api/assistant/*` 接口；按当前账号角色现算学生 / 教师实时学情上下文；会话归属按 `(user_role,user_id)` 隔离（跨账号 / 跨角色 404，越权班级 403）；SSE 代理透传 `meta / delta / error`，客户端断开即中止上游并保留已生成内容；首轮以提问前 26 字自动命名
   - [x] 助手前端 `#/assistant`：会话列表 / 新建 / 删除、回答范围切换、4 个快捷提问、流式逐字回答、轻量 Markdown（转义后渲染，脚本不执行）、停止生成、演示 / 在线 / 离线状态与重试；顶栏「AI 助手」、教师 / 学员首页「问 AI 助手 →」与侧栏入口卡
@@ -168,6 +169,13 @@ AI 助手默认以**本地演示模式**（`AI_MOCK=1`）启动，无需模型 K
   - [x] 正式考试从班级题库选题：新建正式考试弹窗新增「从班级题库选题」面板，展示题量、多选 / 清空 / 加入所选；加入后自动预填题型、题干、选项、正确答案与解析（兼容单选 / 多选 / 判断），加入后仍可编辑或删除，保存草稿 / 建卷 / 删卷链路已实测
   - [x] 人类阅读界面延续：提醒正文 16px（手机 15.5px）、「知道了」与提醒按钮保持大点击目标，手机端整宽；批量评分条手机端输入整宽、不横向溢出；演示库保留王五 1 条未读 + 1 条已读提醒
   - [x] 验收：58 项 API 断言 + 64 项 Playwright 桌面 / 移动端检查全通过，v0.0.13 回归 63 项 API + 49 项 E2E + 8 项补充全通过；修复 5 处联调问题（班级详情 `reminders` 误插入学生响应、全部已读 `affectedRows` 解构、DECIMAL 字符串格式、学生侧教师名「超级管理员」、演示网关漏提醒关键词）；截图 10 张入库 `docs/screenshots/hub-v14-*.png`
+- [x] **v0.0.15 深度重构 AI 引擎 + 开源仓库继承迁移**（2026-12-25，见 `docs/ai-engine-refactor-acceptance.md`）：
+  - [x] 引擎瘦身：把 700+ 文件的科研助手 `apps/sciflow`（NestJS + SQLite + sqlite-vec + 桌面端 / Web / 科研 Agent / 沙箱）重构为 `apps/ai-engine`（StudyFlow）：14 个文件、6 个源码文件约 650 行、零第三方依赖、零构建，Node 22 直接运行，启动从约 36 秒降到 1 秒内
+  - [x] 保留并补强能力：`/api/health` 兼容 `status / ai / capabilities`；`/api/chat/stream` 支持 SSE `delta / usage / error / [DONE]`，`/api/chat` 支持非流式；`message` ≤4000 字、上下文截断 8000 字、历史仅允许 `user / assistant` 且最多 20 条；演示网关读取完整学情段（修复旧版遇到空行截断、漏掉后段事实的问题）；真实模型走 OpenAI 兼容 SSE，支持超时、客户端断开即中止上游、错误脱敏，未配置 Key 时明确返回 `AI 模型尚未配置` / 健康检查 `degraded` 而不假装可用
+  - [x] 安全基线：默认仅监听 `127.0.0.1`，非回环必须显式 `ALLOW_INSECURE_BIND=1`；健康检查不暴露 Key；无工具调用、文件读写、代码执行与联网能力；平台仅在服务端代理调用，浏览器不直连
+  - [x] 平台适配与更名：`SCIFLOW_URL` → `AI_ENGINE_URL`，compose 服务 `sciflow` → `ai-engine`（去掉 SQLite 数据卷、`DATABASE_PATH`、`AUTH_MODE`、`AGENT_TOOLS`），健康检查 `start_period` 90s → 10s；工作台登录页 / 首页 / 助手页统一写「StudyFlow 学习引擎」；`/api/assistant/status` 返回 `engine: StudyFlow`，仅在引擎在线且当前模式可用（演示或真实模型已配置）时标记在线
+  - [x] 公开仓库继承：`badhope/sciflow` 更名 `badhope/studyflow`，保留 12 stars / 1 fork（不删仓、不丢星）；清理旧 SciFlow 分支、Release、标签与 Pages，`main` 替换为当前学习不通平台（含 `v0.0.1`–`v0.0.15` 标签与完整提交历史）；刷新仓库简介、主页与 Topics；Gitee / GitCode 同名镜像同步
+  - [x] 验收：引擎 `node --test` 7/7；v0.0.15 专项 `/tmp/api_v15.py` 16/16（含未配置模型降级、SSE、平台真实问答链路）；v0.0.14 回归 58/58 API + 64/64 E2E；v0.0.13 回归 63/63 API；文档与许可证台账同步
 - [ ] 自研薄层下一步：AI 助手接入真实模型与教师写操作（小测草稿 / 批量评语，需二次确认）、正式考试选项乱序 / 多次取最高、Docker 实测
 - [ ] 生产化：MySQL 替代 SurveyKing H2、HTTPS、域名、备份脚本
 - [ ] 在 Docker 环境实测 compose（含 RustFS）与 kkFileView / SRS / LiveKit / RAGFlow / ruoyi-vue-pro

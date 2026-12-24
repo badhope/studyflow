@@ -180,8 +180,8 @@ RUN_DIR=$PWD/.local/surveyking-data bash scripts/run-surveyking-local.sh 1991 &
 | PlayEdu 上传提示“存储配置有问题或存储无法正常访问” | 检查 S3 配置与桶权限：Docker 用 core 的 s3(RustFS)，无 Docker 本地用 s3rver + `scripts/local/s3-adapter.js`，endpoint 在本地填 `http://127.0.0.1:9000` |
 | SurveyKing 登录报“错误的用户名和密码” | 删除旧 `survey.mv.db`（H2 1.4 格式）后用 `scripts/run-surveyking-local.sh` 重新初始化（init-h2.sql） |
 | 工作台 `portal.study.localhost` 502 / 打不开 | 确认 integration 服务在 9705 运行（`curl http://127.0.0.1:9705/api/health`）；compose 需 `--profile core`（含 `integration`）与 `--profile gateway` 同时启用 |
-| AI 助手显示「演示模式」 | 当前引擎以 `AI_MOCK=1` 运行（未接入真实模型）。在 `deploy/.env` 或本地启动环境中设置 `AI_MOCK=0`、`AI_BASE_URL`、`AI_API_KEY`、`AI_MODEL`，重启 SciFlow 后刷新助手页，状态徽标应变为「SciFlow 引擎在线 · 模型名」；可用 `curl -s http://127.0.0.1:3001/api/health` 核对 `ai.mock` 与 `ai.configured` |
-| AI 助手提示「AI 引擎离线」 | 确认 SciFlow 在 3001 运行（本地 `curl http://127.0.0.1:3001/api/health`，Docker 看 `sciflow` 容器）；确认 integration 的 `SCIFLOW_URL` 可达（本地 `http://127.0.0.1:3001`，compose 为 `http://sciflow:3001`）；页面可点「重新检测」。离线时助手不会假装回答，发问会明确提示引擎不可用 |
+| AI 助手显示「演示模式」 | 当前引擎以 `AI_MOCK=1` 运行（未接入真实模型）。在 `deploy/.env` 或本地启动环境中设置 `AI_MOCK=0`、`AI_BASE_URL`、`AI_API_KEY`、`AI_MODEL`，重启 `ai-engine` 后刷新助手页，状态徽标应变为「StudyFlow 引擎在线 · 模型名」；可用 `curl -s http://127.0.0.1:3001/api/health` 核对 `ai.mock` 与 `ai.configured` |
+| AI 助手提示「AI 引擎离线」 | 确认 StudyFlow 引擎在 3001 运行（本地 `curl http://127.0.0.1:3001/api/health`，Docker 看 `ai-engine` 容器）；若返回 `status: degraded` 或 `ai.configured: false`，说明真实模式缺少 Key / 模型，补环境变量或改回 `AI_MOCK=1`；确认 integration 的 `AI_ENGINE_URL` 可达（本地 `http://127.0.0.1:3001`，compose 为 `http://ai-engine:3001`）；页面可点「重新检测」。离线时助手不会假装回答，发问会明确提示引擎不可用 |
 | AI 助手看不到别的班 / 别的同学数据 | 设计使然：助手只读取当前登录账号权限内的实时学情——学员仅自己的课程 / 任务点 / 作业 / 测验 / 考试 / 成绩，教师仅自己创建班级的概览、预警学员与待批改；会话按 `(角色, 用户 ID)` 归属，跨账号或跨角色访问返回 404，越权指定班级返回 403 |
 | AI 助手回答缺少数据 / 像模板 | 演示模式只按平台实时事实做汇总，不替代真实模型讲解；接入真实模型后会结合同一份学情上下文生成更完整的建议。若数据刚更新，助手会实时读取数据库，无需额外同步；请确认提问时选择了正确的「回答范围」班级 |
 | 工作台课程封面不显示 | 检查 S3（本地 9000 / compose 的 `s3`）是否正常；工作台通过 `/api/media/:rid` 代理读取封面 |
@@ -211,34 +211,26 @@ RUN_DIR=$PWD/.local/surveyking-data bash scripts/run-surveyking-local.sh 1991 &
 
 ## 8. 学习不通工作台与 AI 助手（本地直跑）
 
-前置：按第 6 节启动 MySQL / PlayEdu API(9898) / 本地 S3(9000) / nginx(8088)，再写入演示数据。**AI 助手只依赖 MySQL、integration 与 SciFlow，不依赖 SurveyKing**；要跑正式考试时再启动 SurveyKing(1991)：
+前置：按第 6 节启动 MySQL / PlayEdu API(9898) / 本地 S3(9000) / nginx(8088)，再写入演示数据。**AI 助手只依赖 MySQL、integration 与 StudyFlow 引擎，不依赖 SurveyKing**；要跑正式考试时再启动 SurveyKing(1991)：
 
 ```bash
 python3 scripts/seed-demo.py   # 幂等：部门 / 分类 / 图片 / 视频 / 学员 / 课程（需要 requests、Pillow、ffmpeg）
 ```
 
-### 8.1 启动 AI 助手引擎 SciFlow（v0.0.13 新增，端口 3001）
+### 8.1 启动 StudyFlow 学习引擎（v0.0.15 重构，端口 3001）
 
-源码位于 `apps/sciflow`（由 `badhope/sciflow` 改造）。首次需要安装依赖并构建服务端（本机已完成，耗时约 11 分钟；仅构建约 30 秒）：
-
-```bash
-cd apps/sciflow
-pnpm install --frozen-lockfile
-pnpm --filter @sciflow/server build
-```
-
-以本地演示模式启动（不需要模型 Key；首次启动会迁移 SQLite，约 30–60 秒）：
+源码位于 `apps/ai-engine`（由原 SciFlow 学习助手改造思路重构为轻量实现，保留 MIT LICENSE 与 NOTICE）。**无第三方依赖、无构建步骤、无 SQLite 数据卷**，Node 22 直接运行：
 
 ```bash
-cd apps/sciflow
-PORT=3001 HOST=127.0.0.1 AUTH_MODE=none \
-  DATABASE_PATH=../../.local/sciflow/assistant.db \
-  AI_MOCK=1 AGENT_TOOLS=off LOG_LEVEL=warn \
-  nohup node apps/server/dist/apps/server/src/main.js > ../../.local/logs/sciflow.log 2>&1 &
+cd apps/ai-engine
+AI_MOCK=1 HOST=127.0.0.1 PORT=3001 \
+  nohup /opt/nodejs/22/bin/node src/server.js > /tmp/ai_engine.log 2>&1 &
 curl -s http://127.0.0.1:3001/api/health
 ```
 
-接入真实模型时把 `AI_MOCK=1` 换成 `AI_MOCK=0`，并设置 `AI_BASE_URL`、`AI_API_KEY`、`AI_MODEL`（国内 OpenAI 兼容接口均可，默认豆包火山方舟 `https://ark.cn-beijing.volces.com/api/v3`）。引擎只监听 `127.0.0.1:3001`，由 integration 内网调用，浏览器不直连；Docker compose 的 `sciflow` 服务同样不映射宿主端口。
+启动日志出现 `[学习不通 AI] 引擎已启动: http://127.0.0.1:3001 （本地演示模式）` 即可，通常 1 秒内就绪。引擎只监听 `127.0.0.1:3001`，由 integration 内网调用，浏览器不直连；Docker compose 的 `ai-engine` 服务同样不映射宿主端口（容器内通过 `ALLOW_INSECURE_BIND=1` 监听 0.0.0.0）。
+
+接入真实模型时把 `AI_MOCK=1` 换成 `AI_MOCK=0`，并设置 `AI_BASE_URL`、`AI_API_KEY`、`AI_MODEL`（国内 OpenAI 兼容接口均可，默认豆包火山方舟 `https://ark.cn-beijing.volces.com/api/v3`）。未配置 Key / 模型时 `/api/health` 返回 `status: degraded` 与 `ai.configured: false`，平台会显示「AI 引擎离线」，提问明确返回「AI 模型尚未配置」，不会假装回答。修改代码后运行 `node --test` 跑引擎自测（7 项：配置、输入规整、演示网关、消息组装、真实模型 SSE、HTTP 接口、未配置报错）。
 
 ### 8.2 启动 integration 服务（Node 22 + MySQL，默认端口 9705）
 
@@ -250,7 +242,7 @@ PORT=9705 SESSION_SECRET=xuexitong-hub-local-secret \
   PLAYEDU_API=http://127.0.0.1:9898 S3_PUBLIC_ENDPOINT=http://127.0.0.1:9000 \
   PUBLIC_HUB_URL=http://portal.study.localhost:8088 \
   SURVEYKING_URL=http://127.0.0.1:1991 SURVEYKING_ADMIN_USER=admin SURVEYKING_ADMIN_PASSWORD=123456 \
-  SCIFLOW_URL=http://127.0.0.1:3001 \
+  AI_ENGINE_URL=http://127.0.0.1:3001 \
   nohup node src/index.js > ../../.local/logs/integration.log 2>&1 &
 curl -s http://127.0.0.1:9705/api/health
 ```
@@ -262,7 +254,7 @@ curl -s http://127.0.0.1:9705/api/health
 - 学员：`zhangsan@example.com / student123`（李四 `lisi@example.com`、王五 `wangwu@example.com` 同密码）
 - 教师：`admin@playedu.xyz / playedu`
 
-首次启动会在 `playedu` 库自动创建 27 张 `integration_*` 表与 `learn_event`（v0.0.8 新增 `integration_discussion_like`、`integration_rush`、`integration_rush_response`，并幂等补 `integration_poll.anonymous`、`integration_discussion.pinned / essence` 列；v0.0.9 新增 `integration_group_set`，并幂等补 `integration_signin.mode / gesture / radius_m / place_lat / place_lng / place_name` 与 `integration_signin_record.method / lat / lng / distance_m` 列；v0.0.10 新增 `integration_question` 班级题库与 `integration_quiz_attempt` 作答明细，并幂等补 `integration_quiz.max_attempts / shuffle_options` 列、把旧 `integration_quiz_submission` 回填为第 1 次作答；v0.0.11 新增 `integration_file` 作业附件元数据表，并在启动时创建 `UPLOAD_DIR` 目录；v0.0.13 新增 `integration_ai_conversation` 与 `integration_ai_message` 两张 AI 助手会话 / 消息表；v0.0.14 新增 `integration_reminder` 学情提醒表）。环境变量见 `deploy/.env.example` 的 `INTEGRATION_*` / `PUBLIC_*_URL` / `SURVEYKING_ADMIN_*` / `SCIFLOW_URL` / `AI_*`；`PUBLIC_HUB_URL` 用于生成签到二维码链接（学员手机要能访问）；`SURVEYKING_URL` 为 integration 访问 SurveyKing 的地址（本地 `http://127.0.0.1:1991`，Docker compose 已内置 `http://surveyking:1991`），`SURVEYKING_ADMIN_USER` / `SURVEYKING_ADMIN_PASSWORD` 必须与 SurveyKing 实际管理员账号密码一致（本地 `admin` / `123456`，首次登录若在卷王改过密码需同步修改），否则建卷 / 发布返回 502；`UPLOAD_DIR` 为作业附件落盘目录（本地默认 `integration/server/uploads`，Docker compose 固定 `/data/uploads` 并用 `integration-uploads` 命名卷持久化）；`SCIFLOW_URL` 为 AI 助手引擎地址（本地 `http://127.0.0.1:3001`，Docker compose 为 `http://sciflow:3001`）。
+首次启动会在 `playedu` 库自动创建 27 张 `integration_*` 表与 `learn_event`（v0.0.8 新增 `integration_discussion_like`、`integration_rush`、`integration_rush_response`，并幂等补 `integration_poll.anonymous`、`integration_discussion.pinned / essence` 列；v0.0.9 新增 `integration_group_set`，并幂等补 `integration_signin.mode / gesture / radius_m / place_lat / place_lng / place_name` 与 `integration_signin_record.method / lat / lng / distance_m` 列；v0.0.10 新增 `integration_question` 班级题库与 `integration_quiz_attempt` 作答明细，并幂等补 `integration_quiz.max_attempts / shuffle_options` 列、把旧 `integration_quiz_submission` 回填为第 1 次作答；v0.0.11 新增 `integration_file` 作业附件元数据表，并在启动时创建 `UPLOAD_DIR` 目录；v0.0.13 新增 `integration_ai_conversation` 与 `integration_ai_message` 两张 AI 助手会话 / 消息表；v0.0.14 新增 `integration_reminder` 学情提醒表）。环境变量见 `deploy/.env.example` 的 `INTEGRATION_*` / `PUBLIC_*_URL` / `SURVEYKING_ADMIN_*` / `AI_ENGINE_URL` / `AI_*`；`PUBLIC_HUB_URL` 用于生成签到二维码链接（学员手机要能访问）；`SURVEYKING_URL` 为 integration 访问 SurveyKing 的地址（本地 `http://127.0.0.1:1991`，Docker compose 已内置 `http://surveyking:1991`），`SURVEYKING_ADMIN_USER` / `SURVEYKING_ADMIN_PASSWORD` 必须与 SurveyKing 实际管理员账号密码一致（本地 `admin` / `123456`，首次登录若在卷王改过密码需同步修改），否则建卷 / 发布返回 502；`UPLOAD_DIR` 为作业附件落盘目录（本地默认 `integration/server/uploads`，Docker compose 固定 `/data/uploads` 并用 `integration-uploads` 命名卷持久化）；`AI_ENGINE_URL` 为 StudyFlow 学习引擎地址（本地 `http://127.0.0.1:3001`，Docker compose 为 `http://ai-engine:3001`）。
 
 v0.0.4 课堂互动：教师班级页发起签到后，面板右侧出现签到二维码（`${PUBLIC_HUB_URL}/?signin=<签到码>`），学员手机扫码直达并在登录后自动签到；「随堂测验」卡片可新建单选测验（默认 60 分及格，发布后自动生成「测验及格」任务点），学员在工作台或班级页作答提交后立刻出分；「学情预警」卡片按 任务点 40% + 签到 30% + 进度 30% 计算综合分并给出预警名单。
 
@@ -286,5 +278,7 @@ v0.0.12 舒展阅读与班级工作区：工作台默认正文字号放大到 16
 v0.0.13 正式更名与 AI 助手：平台正式命名为「学习不通」，工作台标题为「学习不通 · AI 学习工作台」；SciFlow 合入 `apps/sciflow` 并改造为学习助手引擎（双角色学习提示词、`platformContext` 注入、学习场景演示兜底、品牌更名）；integration 新增 `integration_ai_conversation` / `integration_ai_message`、会话 CRUD、按当前账号权限聚合的实时学情上下文（学生只读自己，教师只读自己班级）、SSE 流式代理与会话落库，新增 `SCIFLOW_URL`；前端新增 `#/assistant` 页（对话列表 / 新建 / 删除、回答范围班级切换、4 个快捷提问、流式逐字回答、轻量 Markdown、停止生成、演示 / 离线状态）并在顶栏与学员 / 教师首页加入口，桌面端助手掌满视口剩余高度、输入区完整可见，手机 390px 无横向溢出。默认 `AI_MOCK=1` 本地演示，配置 `AI_BASE_URL / AI_API_KEY / AI_MODEL` 切换真实模型；验收见 `docs/ai-assistant-acceptance.md`。
 
 v0.0.14 教师效率与学情闭环：教师班级页「学情预警」卡新增「提醒预警学员（N）」与每行「提醒」按钮，发送弹窗可自定义 ≤300 字提醒（留空按该学员预警原因自动生成）；学员首页新增「老师提醒」卡（未读优先、单条「知道了」与「全部已读」），教师端显示最近提醒的已读 / 未读状态；未读提醒注入学生 AI 助手上下文（最多 5 条），演示网关可直接回答「老师有什么提醒？」。作业批改弹窗新增勾选列（默认仅勾未批改）、统一分数与评语批量批改；作业卡与正式考试卡各新增「成绩汇总 CSV」导出（UTF-8 BOM + CRLF，中文附件名）；新建正式考试弹窗可从班级题库多选加入并自动预填题干 / 选项 / 答案 / 解析。无新增环境变量，启动自动建 `integration_reminder`（第 27 张集成表）；验收见 `docs/teacher-efficiency-acceptance.md`。
+
+v0.0.15 深度重构 StudyFlow 引擎与开源仓库继承：`apps/sciflow`（700+ 文件、NestJS + SQLite + 科研 Agent / 沙箱 / 桌面与 Web 端）重构为 `apps/ai-engine`（14 个文件、6 个源码文件约 650 行、零第三方依赖、无构建），启动从约 36 秒降到 1 秒内；保留 `/api/health`、`/api/chat`、`/api/chat/stream` 协议并补强输入规整、真实模型超时 / 中断、健康检查不暴露 Key、未配置模型降级；演示网关改为读取完整学情段（修复旧版空行截断漏事实）；平台环境变量 `SCIFLOW_URL` 改为 `AI_ENGINE_URL`，compose 服务改为 `ai-engine` 并移除 SQLite 卷；工作台文案统一为「StudyFlow 学习引擎」；`badhope/sciflow` 更名 `badhope/studyflow`，完整继承星标 / Fork，`main` 与标签替换为学习不通平台；验收：`node --test` 7/7、`/tmp/api_v15.py` 16/16、v0.0.14 API 58/58 + E2E 64/64、v0.0.13 API 63/63 全部通过。
 
 快速路径：教师登录 → 新建班级 → 添加学员 → 添加课程（PlayEdu 课程库）→ 设为任务点（某课时视频 / 整门课）→ 发起课堂签到（数字签到码 / 手势 / 定位）→ 随机选人 / 随机分组 → 在「班级题库」添加单选 / 多选 / 判断题 → 发布随堂测验（手动出题或题库随机抽题，可设作答次数与选项乱序）→ 发布作业（可带参考附件）/ 发起投票（可匿名）与讨论（可点赞、置顶、精华）/ 发起抢答 / 点击「课堂投屏 ↗」投屏 / 新建并发布正式考试（含简答时阅卷并导出 CSV）；学员登录 → 按横幅输入签到码 / 到班级页绘制手势 / 点击定位签到 → 看到抢答横幅立即抢答 → 进入班级查看「我的分组」→ 完成随堂测验（可多次作答取最高，次数用尽查看解析）→ 「去学习」跳 PlayEdu PC 看完视频 → 回工作台完成作业（文字 + 附件提交、可重交换附件）、投票、讨论与正式考试 → 任务点自动变绿。完整验收记录见 `docs/integration-acceptance.md`、`docs/classroom-interaction-acceptance.md`、`docs/assignment-poll-discussion-acceptance.md`、`docs/surveyking-exam-acceptance.md`、`docs/exam-subjective-integrity-acceptance.md`、`docs/classroom-interaction-ii-acceptance.md`、`docs/classroom-organization-acceptance.md`、`docs/quiz-bank-and-retake-acceptance.md`、`docs/homework-attachments-acceptance.md` 与 `docs/readability-and-interaction-acceptance.md`，验收截图含 `docs/screenshots/hub-v11-*.png` 与 `docs/screenshots/hub-v12-*.png`；接口一览见 `integration/README.md`。

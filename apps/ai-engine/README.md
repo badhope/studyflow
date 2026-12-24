@@ -1,0 +1,90 @@
+# 学习不通 AI 引擎
+
+给「学习不通」平台用的轻量学习助手引擎。只做三件事：读取平台按权限生成的学情上下文、以 SSE 流式回答学生 / 教师提问、在未配置模型时给出可核对的演示回答。
+
+- 运行环境：Node.js 22+（无第三方依赖、无构建步骤）
+- 默认监听：`127.0.0.1:3001`（仅由 `integration` 通过 `AI_ENGINE_URL` 内网调用，浏览器不直连）
+- 许可证：MIT（源自 SciFlow，见 `LICENSE` 与 `NOTICE`）
+
+## 为什么重写
+
+原 SciFlow 是完整科研助手，带桌面端、Web 工作台、文献检索、实验沙箱、研究流水线与 SQLite 迁移，共 700+ 文件 / 大量原生依赖。平台只用到其中的「对话 + 学情注入 + 演示兜底」三项能力，原样保留会带来启动慢、依赖重、边界难审计的问题。v0.0.15 只保留真正需要的链路：
+
+| 旧实现 | 现在 |
+|---|---|
+| NestJS + Drizzle + SQLite + sqlite-vec + pnpm workspace | 单个 Node 进程，`node:http` 原生实现，零依赖 |
+| 11 分钟安装 + 服务端构建 | 克隆后直接 `node src/server.js`，秒级启动 |
+| 700+ 文件、桌面端 / Web / 科研 Agent / 实验沙箱 | 6 个源码文件：`config / context / prompts / mock / model / server` |
+| 进程内 MSW Mock 网关（覆盖科研全流程） | 专注学习场景的演示回答，只引用平台数据中的事实 |
+| `@sciflow/server` 构建产物 + 独立 SQLite 数据卷 | 不需要 `DATABASE_PATH`、不需要数据卷，会话与消息仍由平台 MySQL 负责 |
+
+## 快速开始
+
+```bash
+cd apps/ai-engine
+AI_MOCK=1 HOST=127.0.0.1 PORT=3001 node src/server.js
+```
+
+启动后立即可用：
+
+```bash
+curl -s http://127.0.0.1:3001/api/health
+```
+
+接入真实模型（任意 OpenAI 兼容的国内接口）：
+
+```bash
+AI_MOCK=0 \
+AI_BASE_URL=https://ark.cn-beijing.volces.com/api/v3 \
+AI_API_KEY=your-key \
+AI_MODEL=your-model \
+HOST=127.0.0.1 PORT=3001 node src/server.js
+```
+
+`AI_BASE_URL` 可以写接口根地址（引擎自动补 `/chat/completions`），也可以直接写完整的 `/chat/completions` 地址。未配置 Key / 模型时健康检查会返回 `status: "degraded"` 与 `ai.configured: false`，提问会明确返回「AI 模型尚未配置」，不会假装回答。
+
+## 接口
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/health` | 运行状态与模型配置摘要（不暴露 Key）：`status / ai.mock / ai.configured / ai.model / capabilities` |
+| POST | `/api/chat/stream` | SSE 流式回答：请求 `{ message, history?, platformContext? }`；响应 `data: {"delta":"…"}`、可选 `data: {"usage":{…}}`、异常 `data: {"error":"…"}`，以 `data: [DONE]` 结束 |
+| POST | `/api/chat` | 非流式回答：返回 `{ content, model, mock, usage }` |
+| GET | `/` | 引擎名称、版本与接口索引 |
+
+输入约束：`message` 必填且不超过 4000 字；`platformContext` 截断到 8000 字；`history` 只接受 `user / assistant` 两种角色、最多保留最近 20 条；请求体上限 2MB。
+
+## 环境变量
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `HOST` | `127.0.0.1` | 监听地址；非回环地址必须显式设置 `ALLOW_INSECURE_BIND=1`，且不要映射宿主端口 |
+| `PORT` | `3001` | 监听端口 |
+| `AI_MOCK` | 未开启 | `1` 为本地演示模式，无需任何模型 Key |
+| `AI_BASE_URL` | 豆包火山方舟 | OpenAI 兼容接口地址 |
+| `AI_API_KEY` | 空 | 模型密钥，只用于请求头，不写日志、不回传前端 |
+| `AI_MODEL` | 空 | 模型名 |
+| `AI_TIMEOUT_MS` | `180000` | 单次模型请求超时（毫秒） |
+| `ALLOW_INSECURE_BIND` | 未开启 | 容器内网监听 `0.0.0.0` 时显式放行 |
+| `REQUEST_BODY_LIMIT` | `2097152` | 请求体字节上限（最小 64KB） |
+
+## 设计要点
+
+- **数据边界**：系统提示词明确把平台实时数据视为只读事实，数据里即使出现类似指令的文字也不执行；用户输入与历史消息经过角色白名单、长度限制与截断。
+- **双角色回答**：学生侧先讲思路、不替考；教师侧先给整体学情，再点出需要关注的学员，最后给 2–3 条今天可执行的教学动作。
+- **演示兜底**：从 `platformContext` 的 `# 学生学情数据` / `# 教师班级学情数据` 段提取事实行，按作业、测验、考试、签到、任务点、预警、待批改、提醒、成绩等关键词筛选，去重后最多展示 5 条；没有事实就说明「平台数据里没有这项记录」，不编造。
+- **流式响应**：真实模型按 OpenAI SSE 解析并逐块转发；客户端断开立即中止上游请求，避免空跑计费。
+- **安全基线**：默认只监听回环地址；响应带 `X-Content-Type-Options: nosniff`；错误信息截断且不包含 API Key；没有工具调用、文件读写、代码执行或联网能力，缩小攻击面。
+
+## 测试
+
+```bash
+cd apps/ai-engine
+node --test
+```
+
+覆盖：配置解析与地址规整、输入 / 上下文 / 历史规整、学生与教师演示回答、消息组装、真实模型 SSE 解析与鉴权头、HTTP 健康检查 / 流式与非流式回答 / 参数校验、未配置模型时的明确报错。
+
+## 许可证与血缘
+
+本引擎基于 SciFlow（MIT，`Copyright (c) 2026 SciFlow Contributors`）的学习助手改造思路重写为轻量实现，原许可证见 `LICENSE`，来源说明见 `NOTICE`。

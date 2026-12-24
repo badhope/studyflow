@@ -13,7 +13,7 @@
 | LiveKit | `apps/livekit` | github.com/livekit/livekit | `98929e9`（2026-12-23） | Apache-2.0 | 可闭源商用，保留 LICENSE 与 NOTICE |
 | RAGFlow | `apps/ragflow` | gitee.com/infiniflow/ragflow | `149f743`（2026-12-23） | Apache-2.0 | 可闭源商用，保留版权与许可声明 |
 | ruoyi-vue-pro（芋道） | `apps/ruoyi-vue-pro` | gitee.com/zhijiantianya/ruoyi-vue-pro | `a7aa39b`（2026-12-24） | MIT | 可闭源商用，保留版权与许可声明即可 |
-| SciFlow（学习不通 AI 助手引擎） | `apps/sciflow` | gitcode.com/badhope/sciflow（GitHub 镜像 github.com/badhope/sciflow） | `f6bb6c4`（2026-12-17） | MIT | 可闭源商用，保留 LICENSE 与版权声明；已移除上游 `.git` / `docs` / `.github` 并完成学习场景改造，改造文件保留原版权与来源说明 |
+| SciFlow（StudyFlow 学习引擎来源） | `apps/ai-engine` | 原 SciFlow 项目（MIT，`Copyright (c) 2026 SciFlow Contributors`） | `f6bb6c4`（2026-12-17） | MIT | 可闭源商用，保留 LICENSE 与版权声明；v0.0.15 已将 700+ 文件科研助手重写为无第三方依赖的轻量学习助手，`LICENSE` 与 `NOTICE` 随源码保留，其他 SciFlow 源码不再随仓库分发 |
 
 ## 已排除（GPL / AGPL / 需商业授权，未克隆）
 
@@ -37,4 +37,4 @@
 - [ ] kkFileView 未启用 CAD 预览（或已自购 aspose-cad 授权）
 - [ ] 所有上游仓库的 LICENSE 文件随源码一起保留
 - [ ] 对外产品未移除 SurveyKing / PlayEdu 的版权与许可声明
-- [ ] `apps/sciflow/LICENSE` 随源码保留；改造文件保留原版权与来源说明
+- [ ] `apps/ai-engine/LICENSE` 与 `NOTICE` 随源码保留；重构实现保留 SciFlow 原版权与来源说明

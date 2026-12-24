@@ -4,7 +4,7 @@
  *
  * 定位：把 PlayEdu（课程/视频/进度）与 SurveyKing（考试/题库）粘成「学习不通 · AI 学习工作台」。
  * 覆盖：统一登录（复用 PlayEdu 学员/管理员账号）、班级与选课、任务点、课堂互动（签到 / 测验 / 作业 / 投票 / 讨论 / 抢答 / 投屏）、
- *          正式考试（SurveyKing + 简答阅卷）、学情预警、AI 助手（v0.0.13 会话 / 学情上下文 / SciFlow SSE 代理）。
+ *          正式考试（SurveyKing + 简答阅卷）、学情预警、AI 助手（v0.0.13 会话 / 学情上下文；v0.0.15 对接轻量 StudyFlow 引擎 SSE 代理）。
  *
  * 本轮落地（v0.0.5）：作业（提交 / 批改 / 任务点）、课堂投票（实时结果）、主题讨论（发帖 / 回复）。
  * v0.0.4：二维码签到、随堂测验（自动判分 + 测验及格任务点）、学情预警与综合成绩。
@@ -31,8 +31,8 @@ const PUBLIC_HUB_URL = (process.env.PUBLIC_HUB_URL || 'http://portal.study.local
 const SURVEYKING_URL = (process.env.SURVEYKING_URL || 'http://127.0.0.1:1991').replace(/\/$/, '');
 const SURVEYKING_ADMIN_USER = process.env.SURVEYKING_ADMIN_USER || 'admin';
 const SURVEYKING_ADMIN_PASSWORD = process.env.SURVEYKING_ADMIN_PASSWORD || '123456';
-// v0.0.13：SciFlow 改造成「学习不通」的 AI 助手引擎（默认本机 3001，只经服务端调用）
-const SCIFLOW_URL = (process.env.SCIFLOW_URL || 'http://127.0.0.1:3001').replace(/\/$/, '');
+// v0.0.15：学习不通 AI 引擎 StudyFlow（轻量 Node 服务，默认本机 3001，只经服务端调用）
+const AI_ENGINE_URL = (process.env.AI_ENGINE_URL || 'http://127.0.0.1:3001').replace(/\/$/, '');
 const ASSISTANT_NAME = '学习不通 AI 助手';
 const displayTeacher = (name) => (!name || name === '超级管理员') ? '任课老师' : name;
 const UPLOAD_DIR = path.resolve(process.env.UPLOAD_DIR || path.join(__dirname, '..', 'uploads'));
@@ -3818,25 +3818,26 @@ app.get('/api/screen/:classId', asyncH(async (req, res) => {
 }));
 
 // ---------------------------------------------------------------------------
-// v0.0.13 学习不通 AI 助手（SciFlow 引擎 + 平台实时学情）
+// v0.0.13 学习不通 AI 助手（v0.0.15 对接 StudyFlow 轻量学习引擎 + 平台实时学情）
 // ---------------------------------------------------------------------------
 let assistantStatusCache = { at: 0, data: null };
 
-async function getSciFlowStatus(force = false) {
+async function getAiEngineStatus(force = false) {
   if (!force && assistantStatusCache.data && Date.now() - assistantStatusCache.at < 5000) {
     return assistantStatusCache.data;
   }
   let data = { online: false, mock: false, configured: false, model: '' };
   try {
-    const r = await fetch(`${SCIFLOW_URL}/api/health`, { signal: AbortSignal.timeout(1800) });
+    const r = await fetch(`${AI_ENGINE_URL}/api/health`, { signal: AbortSignal.timeout(1800) });
     if (r.ok) {
       const h = await r.json();
       const ai = h && h.ai ? h.ai : {};
       data = {
-        online: h && (h.status === 'ok' || h.status === 'degraded'),
+        // 引擎在线且当前模式可用（演示模式，或真实模型已配置）才算可用；未配置模型时不假装在线。
+        online: Boolean(h && (h.status === 'ok' || h.status === 'degraded') && (ai.mock || ai.configured)),
         mock: !!ai.mock,
         configured: !!ai.configured,
-        model: String(ai.model || ai.strongModel || ''),
+        model: String(ai.model || ''),
       };
     }
   } catch { /* 引擎离线：前端展示离线提示 */ }
@@ -4159,8 +4160,8 @@ async function getAiConversationOut(id, user) {
 }
 
 app.get('/api/assistant/status', auth(), asyncH(async (req, res) => {
-  const st = await getSciFlowStatus(true);
-  res.json({ assistant: { name: ASSISTANT_NAME, engine: 'SciFlow', ...st } });
+  const st = await getAiEngineStatus(true);
+  res.json({ assistant: { name: ASSISTANT_NAME, engine: 'StudyFlow', ...st } });
 }));
 
 app.get('/api/assistant/conversations', auth(), asyncH(async (req, res) => {
@@ -4221,7 +4222,7 @@ app.delete('/api/assistant/conversations/:id', auth(), asyncH(async (req, res) =
   res.json({ ok: true });
 }));
 
-// 发送消息：SSE 流式代理到 SciFlow，并把助手回复落库。
+// 发送消息：SSE 流式代理到 StudyFlow 引擎，并把助手回复落库。
 app.post('/api/assistant/conversations/:id/messages', auth(), asyncH(async (req, res) => {
   const user = req.user;
   const conv = await getOwnedAiConversation(req.params.id, user);
@@ -4246,7 +4247,7 @@ app.post('/api/assistant/conversations/:id/messages', auth(), asyncH(async (req,
     'UPDATE integration_ai_conversation SET title=?, class_id=?, updated_at=NOW() WHERE id=?',
     [title, built.classId, conv.id]);
 
-  const st = await getSciFlowStatus();
+  const st = await getAiEngineStatus();
   res.status(200);
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -4260,7 +4261,7 @@ app.post('/api/assistant/conversations/:id/messages', auth(), asyncH(async (req,
     conversationTitle: title,
   } });
   if (!st.online) {
-    send({ error: 'AI 引擎（SciFlow）暂不可用，请稍后再试' });
+    send({ error: 'AI 引擎暂不可用，请稍后再试' });
     res.write('data: [DONE]\n\n');
     return res.end();
   }
@@ -4276,7 +4277,7 @@ app.post('/api/assistant/conversations/:id/messages', auth(), asyncH(async (req,
   let fullText = '';
   let upstreamErr = '';
   try {
-    const upstream = await fetch(`${SCIFLOW_URL}/api/chat/stream`, {
+    const upstream = await fetch(`${AI_ENGINE_URL}/api/chat/stream`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
       body: JSON.stringify({ message, history, platformContext: built.context }),

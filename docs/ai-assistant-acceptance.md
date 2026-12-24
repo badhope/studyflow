@@ -1,6 +1,7 @@
 # v0.0.13 验收记录 · 学习不通 AI 助手：把学情交给能看懂数据的人
 
 - 日期：2026-12-25
+- 历史说明：本文记录 v0.0.13 初版；v0.0.15 已将 `apps/sciflow` 重构为 `apps/ai-engine`（StudyFlow 轻量引擎），环境变量改为 `AI_ENGINE_URL`，当前实现与验收以 `docs/ai-engine-refactor-acceptance.md`、`apps/ai-engine/README.md` 与 `docs/runbook.md` 为准。文中 SciFlow 相关描述仅作历史记录。
 - 基线：`v0.0.12`（舒展阅读与班级三栏工作区）
 - 范围：`apps/sciflow`（SciFlow 合入并改造）、`integration/server/src/index.js`、`integration/web/{app.js,app.css,index.html}`、`deploy/`、根 README 与配套文档
 - 触发：① 用记忆里的仓库密钥拉取 `badhope/sciflow`，改造为平台 AI 助手；② 平台正式命名「学习不通」；③ 继续推进平台完善与建设，界面延续「大字、留白、低密度」的人类阅读习惯

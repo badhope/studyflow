@@ -475,12 +475,12 @@
             </div>
           </div>
           <h1>把课程、课堂与考试，<br/>收进同一个 AI 工作台</h1>
-          <p class="lead">由 PlayEdu、SurveyKing 与自研教学薄层拼成课堂骨架，再接入改造后的 SciFlow 作为 AI 助手：学情看得懂，问题问得清，一处登录，处处可用。</p>
+          <p class="lead">由 PlayEdu、SurveyKing 与自研教学薄层拼成课堂骨架，再接入自研 StudyFlow 学习引擎作为 AI 助手：学情看得懂，问题问得清，一处登录，处处可用。</p>
           <div class="login-points">
             <div class="login-point"><span class="dot">课</span><div><b>统一账号</b><span>沿用 PlayEdu 学员与管理员账号，一处登录进入全部教学环节</span></div></div>
             <div class="login-point"><span class="dot">务</span><div><b>任务与作业</b><span>视频课时、课程、作业与考试自动汇总为任务清单，完成进度一眼看清</span></div></div>
             <div class="login-point"><span class="dot">堂</span><div><b>课堂现场</b><span>数字 / 手势 / 定位签到、抢答投票、讨论与课堂投屏，现场组织更从容</span></div></div>
-            <div class="login-point"><span class="dot">问</span><div><b>AI 助手</b><span>由改造后的 SciFlow 驱动，结合课程进度、作业、出勤与学情回答问题、梳理待办</span></div></div>
+            <div class="login-point"><span class="dot">问</span><div><b>AI 助手</b><span>由 StudyFlow 学习引擎驱动，结合课程进度、作业、出勤与学情回答问题、梳理待办</span></div></div>
           </div>
         </section>
         <section class="login-form">
@@ -652,7 +652,7 @@
           </section>
           <aside class="stack">
             <div class="card ai-entry-card">
-              <div class="card-head"><h2>AI 助手</h2><span class="hint">SciFlow 驱动</span></div>
+              <div class="card-head"><h2>AI 助手</h2><span class="hint">StudyFlow 驱动</span></div>
               <p class="small muted">排待办、看任务点、讲错题，回答会结合你的学习数据。</p>
               <a class="btn primary" style="width:100%;justify-content:space-between;margin-top:16px" href="#/assistant"><span>问问学习不通 AI</span><span>→</span></a>
             </div>
@@ -1659,7 +1659,7 @@
           </section>
           <aside class="stack">
             <div class="card ai-entry-card">
-              <div class="card-head"><h2>AI 助教</h2><span class="hint">SciFlow 驱动</span></div>
+              <div class="card-head"><h2>AI 助教</h2><span class="hint">StudyFlow 驱动</span></div>
               <p class="small muted">看一眼班级学情、待批改清单，或者让它帮你拟一份课堂小测。</p>
               <a class="btn primary" style="width:100%;justify-content:space-between;margin-top:16px" href="#/assistant"><span>问问学习不通 AI</span><span>→</span></a>
             </div>
@@ -3812,7 +3812,7 @@
     }, 1000);
   }
 
-  // ------------------------------------------------------------------ v0.0.13 AI 助手（SciFlow 引擎）
+  // ------------------------------------------------------------------ AI 助手（StudyFlow 学习引擎）
   const aiState = {
     roleKey: null, status: null, conversations: [], activeId: null, messages: [],
     classes: [], classId: null, streaming: false, abort: null, meta: null,
@@ -4019,7 +4019,7 @@
     if (badge) {
       if (st.online === false) { badge.className = 'ai-status offline'; badge.textContent = 'AI 引擎离线'; }
       else if (st.mock) { badge.className = 'ai-status mock'; badge.textContent = '演示模式'; }
-      else { badge.className = 'ai-status online'; badge.textContent = `SciFlow 引擎在线${st.model ? ` · ${st.model}` : ''}`; }
+      else { badge.className = 'ai-status online'; badge.textContent = `StudyFlow 引擎在线${st.model ? ` · ${st.model}` : ''}`; }
     }
     paintAiScopeNote();
   }
@@ -4030,11 +4030,11 @@
     const offline = aiState.status && aiState.status.online === false;
     if (note) {
       if (offline) {
-        note.innerHTML = '<span>AI 引擎（SciFlow）暂时没有连上。</span><button type="button" class="link-btn ai-retry-link" id="ai-retry-btn">重新检测</button>';
+        note.innerHTML = '<span>AI 引擎暂时没有连上。</span><button type="button" class="link-btn ai-retry-link" id="ai-retry-btn">重新检测</button>';
       } else if (aiState.status && aiState.status.mock) {
         note.innerHTML = '<span>本地演示模式：回答来自演示网关，接入真实模型后自动切换。</span>';
       } else {
-        note.innerHTML = '<span>回答由 SciFlow 引擎生成，并已结合平台实时数据。</span>';
+        note.innerHTML = '<span>回答由 StudyFlow 学习引擎生成，并已结合平台实时数据。</span>';
       }
       const retry = $('#ai-retry-btn');
       if (retry) retry.addEventListener('click', refreshAiStatus);
@@ -4246,7 +4246,7 @@
     <main class="page assistant-page">
       <div class="assistant-head">
         <div>
-          <div class="eyebrow">AI 助手 · SciFlow 引擎</div>
+          <div class="eyebrow">AI 助手 · StudyFlow 引擎</div>
           <h1>学习不通 AI 助手</h1>
           <p class="sub">课程、作业、测验和学情，都可以从这里问起。回答会结合你当前能看到的数据。</p>
         </div>
