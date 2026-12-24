@@ -1,0 +1,39 @@
+<script lang="ts" setup>
+import type { StudentTeacher } from '#/api/infra/demo';
+
+import { useVbenForm } from '#/adapter/form';
+import { useStudentTeacherFormSchema } from '../data';
+import { getStudentTeacherByStudentId } from '#/api/infra/demo';
+
+const [Form, formApi] = useVbenForm<StudentTeacher>({
+  commonConfig: {
+    componentProps: {
+      class: 'w-full',
+    },
+    formItemClass: 'col-span-2',
+    labelWidth: 120,
+  },
+  layout: 'horizontal',
+  schema: useStudentTeacherFormSchema(),
+  showDefaultActions: false
+});
+
+/** 加载学生班主任，不存在时保留空表单 */
+async function load(studentId: number) {
+  const data = await getStudentTeacherByStudentId(studentId);
+  if (!data) return;
+  await formApi.setValues(data);
+}
+
+/** 校验学生班主任 */
+async function validate() {
+  const { valid } = await formApi.validate();
+  return valid;
+}
+
+defineExpose({ getValues: formApi.getValues, load, validate });
+</script>
+
+<template>
+  <Form class="mx-4" />
+</template>

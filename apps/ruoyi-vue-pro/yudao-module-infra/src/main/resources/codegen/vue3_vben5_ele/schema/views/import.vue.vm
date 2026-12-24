@@ -1,0 +1,34 @@
+## Vben5 三个应用的 schema、general 共用本导入模板：弹窗、选择文件和模板下载由应用的 ExcelImportForm 公共组件提供
+#parse("codegen/vue3_vben5_ele/schema/api/types.vm")
+<!-- ${table.classComment}导入表单 -->
+<script lang="ts" setup>
+import type { ${importRespVOType} } from '#/api/${frontModuleName}/${frontBusinessName}';
+
+import { import${simpleClassName}, import${simpleClassName}Template } from '#/api/${frontModuleName}/${frontBusinessName}';
+import { ExcelImportForm } from '#/components/excel-import-form';
+
+const emit = defineEmits<{ success: [] }>();
+
+/** 拼接${table.classComment}导入结果：成功、失败的数量和失败行 */
+function formatResult(result: ${importRespVOType}) {
+  const failures = Object.entries(result.failureRows)
+    .map(([rowNo, reason]) => `第 ${rowNo} 行：${reason}`)
+    .join('；');
+  return [
+    `导入成功数量：${result.successCount}`,
+    `导入失败数量：${result.failureCount}；${failures}`,
+  ].join('\n');
+}
+</script>
+
+<template>
+  <ExcelImportForm
+    title="导入${table.classComment}"
+    file-label="${table.classComment}数据"
+    :import-api="import${simpleClassName}"
+    :template-api="import${simpleClassName}Template"
+    template-file-name="${table.classComment}导入模板.xls"
+    :format-result="formatResult"
+    @success="emit('success')"
+  />
+</template>

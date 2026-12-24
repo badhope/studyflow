@@ -1,0 +1,165 @@
+<script lang="ts" setup>
+  import type { FormRules } from 'element-plus';
+
+  import type { StudentContact } from '#/api/infra/demo';
+
+  import { computed, ref, reactive } from 'vue';
+
+  import { useVbenModal } from '@vben/common-ui';
+  import { DICT_TYPE } from '@vben/constants';
+  import { getBoolDictOptions, getIntDictOptions } from '@vben/hooks';
+  import { Tinymce as RichTextarea } from '#/components/tinymce';
+  import { ImageUpload, FileUpload } from "#/components/upload";
+  import { ElMessage, ElForm, ElFormItem, ElInput, ElSelect, ElOption, ElRadioGroup, ElRadio, ElDatePicker } from 'element-plus';
+
+  import { $t } from '#/locales';
+
+  import { getStudentContact, createStudentContact, updateStudentContact } from '#/api/infra/demo';
+
+  const emit = defineEmits<{ success: [] }>();
+
+  const title = computed(() => `${formData.value?.id ? '编辑' : '新增'}学生联系人`);
+  const formRef = ref();
+  const formData = ref<Partial<StudentContact>>({
+            id: undefined,
+            studentId: undefined,
+            name: undefined,
+            description: undefined,
+            birthday: undefined,
+            sex: undefined,
+            enabled: undefined,
+            avatar: undefined,
+            video: undefined,
+            memo: undefined,
+  });
+  const rules = reactive<FormRules>({
+          name: [{ required: true, message: '名字不能为空', trigger: 'blur' }],
+          description: [{ required: true, message: '简介不能为空', trigger: 'blur' }],
+          birthday: [{ required: true, message: '出生日期不能为空', trigger: 'blur' }],
+          sex: [{ required: true, message: '性别不能为空', trigger: 'change' }],
+          enabled: [{ required: true, message: '是否有效不能为空', trigger: 'blur' }],
+          avatar: [{ required: true, message: '头像不能为空', trigger: 'blur' }],
+          memo: [{ required: true, message: '备注不能为空', trigger: 'blur' }],
+  });
+
+  const [Modal, modalApi] = useVbenModal<{ id?: number; studentId: number }>({
+    async onConfirm() {
+      // 校验表单
+      const valid = await formRef.value!.validate(() => undefined);
+      if (!valid) return;
+      modalApi.lock();
+      try {
+        // 提交请求
+        const data = formData.value as StudentContact;
+        await (formData.value?.id ? updateStudentContact(data) : createStudentContact(data));
+        await modalApi.close();
+        // 发送操作成功的事件
+        emit('success');
+        ElMessage.success($t('ui.actionMessage.operationSuccess'));
+      } finally {
+        modalApi.unlock();
+      }
+    },
+    async onOpenChange(isOpen: boolean) {
+      if (!isOpen) {
+        resetForm()
+        return;
+      }
+      const data = modalApi.getData();
+      if (!data) return;
+      let studentContact: Partial<StudentContact> = { studentId: data.studentId };
+      if (data.id) {
+        formData.value = { id: data.id, studentId: data.studentId };
+        modalApi.lock();
+        try {
+          const detail = await getStudentContact(data.id);
+          if (!detail) {
+            ElMessage.warning('记录不存在或已删除');
+            await modalApi.close();
+            return;
+          }
+          studentContact = detail;
+        } catch (error) {
+          await modalApi.close();
+          throw error;
+        } finally {
+          modalApi.unlock();
+        }
+      }
+      formData.value = studentContact;
+    },
+  });
+
+  /** 重置表单 */
+  function resetForm() {
+    formData.value = {
+              id: undefined,
+              studentId: undefined,
+              name: undefined,
+              description: undefined,
+              birthday: undefined,
+              sex: undefined,
+              enabled: undefined,
+              avatar: undefined,
+              video: undefined,
+              memo: undefined,
+    };
+    formRef.value?.resetFields();
+  }
+</script>
+
+<template>
+  <Modal :title="title">
+    <ElForm
+      ref="formRef"
+      :model="formData"
+      :rules="rules"
+      label-width="120px"
+      label-position="right"
+    >
+            <ElFormItem label="名字" prop="name">
+              <ElInput v-model="formData.name" placeholder="请输入名字" />
+            </ElFormItem>
+            <ElFormItem label="简介" prop="description">
+              <ElInput v-model="formData.description" type="textarea" placeholder="请输入简介" />
+            </ElFormItem>
+            <ElFormItem label="出生日期" prop="birthday">
+              <ElDatePicker
+                      v-model="formData.birthday"
+                      value-format="x"
+                      placeholder="选择出生日期"
+              />
+            </ElFormItem>
+            <ElFormItem label="性别" prop="sex">
+              <ElSelect v-model="formData.sex" placeholder="请选择性别">
+                  <ElOption
+                          v-for="dict in getIntDictOptions(DICT_TYPE.SYSTEM_USER_SEX)"
+                          :key="dict.value"
+                          :value="dict.value"
+                          :label="dict.label"
+                  />
+              </ElSelect>
+            </ElFormItem>
+            <ElFormItem label="是否有效" prop="enabled">
+              <ElRadioGroup v-model="formData.enabled">
+                  <ElRadio
+                          v-for="dict in getBoolDictOptions(DICT_TYPE.INFRA_BOOLEAN_STRING)"
+                          :key="String(dict.value)"
+                          :value="dict.value"
+                  >
+                    {{ dict.label }}
+                  </ElRadio>
+              </ElRadioGroup>
+            </ElFormItem>
+            <ElFormItem label="头像" prop="avatar">
+              <ImageUpload v-model="formData.avatar" />
+            </ElFormItem>
+            <ElFormItem label="附件" prop="video">
+              <FileUpload v-model="formData.video" />
+            </ElFormItem>
+            <ElFormItem label="备注" prop="memo">
+              <RichTextarea v-model="formData.memo" height="500px" />
+            </ElFormItem>
+    </ElForm>
+  </Modal>
+</template>

@@ -1,0 +1,40 @@
+#set ($importRespVOType = "${sceneEnum.prefixClass}${table.className}ImportRespVO")
+<!-- ${table.classComment}导入表单 -->
+<script setup lang="ts">
+import type { ${importRespVOType} } from '@/api/${frontModuleName}/${frontBusinessName}'
+
+import { import${simpleClassName}, import${simpleClassName}Template } from '@/api/${frontModuleName}/${frontBusinessName}'
+import { ExcelImportForm } from '@/components/excel-import-form'
+
+defineOptions({ name: '${simpleClassName}ImportForm' })
+const emit = defineEmits<{ success: [] }>()
+
+const importFormRef = ref<InstanceType<typeof ExcelImportForm>>()
+
+/** 打开弹窗 */
+function open() {
+  importFormRef.value?.open()
+}
+
+/** 拼接${table.classComment}导入结果：成功、失败的数量和失败行 */
+function formatResult(result: ${importRespVOType}) {
+  const failures = Object.entries(result.failureRows)
+    .map(([rowNo, reason]) => `< 第 ${rowNo} 行: ${reason} >`)
+    .join('')
+  return `导入成功数量：${result.successCount}；导入失败数量：${result.failureCount}；${failures}`
+}
+
+defineExpose({ open })
+</script>
+
+<template>
+  <ExcelImportForm
+    ref="importFormRef"
+    title="${table.classComment}导入"
+    :import-api="import${simpleClassName}"
+    :template-api="import${simpleClassName}Template"
+    template-file-name="${table.classComment}导入模板.xls"
+    :format-result="formatResult"
+    @success="emit('success')"
+  />
+</template>

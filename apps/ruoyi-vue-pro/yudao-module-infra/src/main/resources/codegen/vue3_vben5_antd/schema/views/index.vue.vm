@@ -1,0 +1,376 @@
+#parse("codegen/vue3_vben5_ele/schema/api/types.vm")
+<!-- ${table.classComment}#if ($table.templateType == 2)树表页#{else}列表页#end -->
+<script lang="ts" setup>
+import type { VxeTableGridOptions } from '#/adapter/vxe-table';
+import type { ${respVOType} } from '#/api/${frontModuleName}/${frontBusinessName}';
+
+import { ref } from 'vue';
+
+import {#if ($table.templateType != 2 && $deleteBatchEnable) confirm,#end Page, useVbenModal } from '@vben/common-ui';
+#if ($exportEnable && $table.templateType != 2 && $deleteBatchEnable)
+import { download, isEmpty } from '@vben/utils';
+#elseif ($exportEnable)
+import { download } from '@vben/utils';
+#elseif ($table.templateType != 2 && $deleteBatchEnable)
+import { isEmpty } from '@vben/utils';
+#end
+
+import { message#if ($table.templateType == 11 || $table.templateType == 12), Tabs#end } from 'ant-design-vue';
+
+import { ACTION_ICON, TableAction, useVbenVxeGrid } from '#/adapter/vxe-table';
+#if (${table.templateType} == 2)## 树表接口
+import {
+  delete${simpleClassName},
+#if ($exportEnable)
+  export${simpleClassName},
+#end
+  get${simpleClassName}List,
+} from '#/api/${frontModuleName}/${frontBusinessName}';
+#else## 标准表接口
+import {
+  delete${simpleClassName},#if ($deleteBatchEnable)
+
+  delete${simpleClassName}List,#end
+#if ($exportEnable)
+  export${simpleClassName},
+#end
+  get${simpleClassName}Page,
+} from '#/api/${frontModuleName}/${frontBusinessName}';
+#end
+#if ($importEnable)
+import ${simpleClassName}Import from './modules/import-form.vue';
+#end
+import { $t } from '#/locales';
+
+import { useGridColumns, useGridFormSchema } from './data';
+import Form from './modules/form.vue';
+## 特殊：主子表专属逻辑
+#if ( $table.templateType == 11 || $table.templateType == 12 )
+    #foreach ($subSimpleClassName in $subSimpleClassNames)
+    #set ($index = $foreach.count - 1)
+    #set ($subSimpleClassName_strikeCase = $subSimpleClassName_strikeCases.get($index))
+import ${subSimpleClassName}List from './modules/${subSimpleClassName_strikeCase}-list.vue';
+    #end
+#end
+
+#if ($table.templateType == 12 || $table.templateType == 11)## 内嵌和erp情况
+const subTabsName = ref('$subClassNameVars.get(0)');
+#if ($table.templateType == 11)
+const select${simpleClassName} = ref<${respVOType}>();
+#end
+#end
+const [FormModal, formModalApi] = useVbenModal({
+  connectedComponent: Form,
+  destroyOnClose: true,
+});
+#if ($importEnable)
+const [ImportFormModal, importFormModalApi] = useVbenModal({
+  connectedComponent: ${simpleClassName}Import,
+  destroyOnClose: true,
+});
+#end
+#if (${table.templateType} == 2)## 树表特有：控制表格展开收缩
+const isExpanded = ref(true);
+#end
+#if ($table.templateType != 2 && $deleteBatchEnable)
+const checkedIds = ref<number[]>([]);
+#end
+
+/** 刷新列表 */
+function handleRefresh() {
+#if ($table.templateType == 12)## 内嵌情况：重新加载，收起已展开的子表
+  return gridApi.reload();
+#else
+  return gridApi.query();
+#end
+}
+
+#if (${table.templateType} == 2)## 树表：支持新增下级
+/** 新增或编辑${table.classComment} */
+function handleForm(id?: number, ${treeParentColumn.javaField}?: number) {
+  formModalApi.setData({ id, ${treeParentColumn.javaField} }).open();
+}
+#else
+/** 新增或编辑${table.classComment} */
+function handleForm(id?: number) {
+  formModalApi.setData({ id }).open();
+}
+#end
+
+/** 删除${table.classComment} */
+async function handleDelete(row: ${respVOType}) {
+  const hideLoading = message.loading({
+    content: $t('ui.actionMessage.deleting', [row.id]),
+    duration: 0,
+  });
+  try {
+    // 发起删除
+    await delete${simpleClassName}(row.id#if ($voType == 20)!#end);
+#if ($table.templateType == 11)## erp：删除选中的主表记录后，清空子表关联
+    if (select${simpleClassName}.value?.id === row.id) {
+      select${simpleClassName}.value = undefined;
+    }
+#end
+    message.success($t('ui.actionMessage.deleteSuccess', [row.id]));
+    // 刷新列表
+    handleRefresh();
+  } finally {
+    hideLoading();
+  }
+}
+#if ($table.templateType != 2 && $deleteBatchEnable)
+
+/** 批量删除${table.classComment} */
+async function handleDeleteBatch() {
+  await confirm($t('ui.actionMessage.deleteBatchConfirm'));
+  const hideLoading = message.loading({
+    content: $t('ui.actionMessage.deletingBatch'),
+    duration: 0,
+  });
+  try {
+    // 发起批量删除
+    await delete${simpleClassName}List(checkedIds.value);
+#if ($table.templateType == 11)## erp：删除选中的主表记录后，清空子表关联
+    if (select${simpleClassName}.value?.id && checkedIds.value.includes(select${simpleClassName}.value.id)) {
+      select${simpleClassName}.value = undefined;
+    }
+#end
+    checkedIds.value = [];
+    message.success($t('ui.actionMessage.deleteSuccess'));
+    // 刷新列表
+    handleRefresh();
+  } finally {
+    hideLoading();
+  }
+}
+
+/** 记录勾选的${table.classComment}编号 */
+function handleRowCheckboxChange({
+  records,
+}: {
+  records: ${respVOType}[];
+}) {
+  checkedIds.value = records.map((item) => item.id#if ($voType == 20)!#end);
+}
+#end
+#if ($exportEnable)
+
+/** 导出${table.classComment} */
+async function handleExport() {
+  const data = await export${simpleClassName}(await gridApi.formApi.getValues());
+  download.excel(data, '${table.classComment}.xls');
+}
+#end
+#if ($importEnable)
+
+/** 导入${table.classComment} */
+function handleImport() {
+  importFormModalApi.open();
+}
+#end
+#if (${table.templateType} == 2)## 树表特有：控制表格展开收缩
+
+/** 展开或折叠全部${table.classComment} */
+function handleToggleExpandAll() {
+  isExpanded.value = !isExpanded.value;
+  gridApi.grid.setAllTreeExpand(isExpanded.value);
+}
+#end
+
+const [Grid, gridApi] = useVbenVxeGrid({
+  formOptions: {
+    schema: useGridFormSchema(),
+  },
+  gridOptions: {
+    columns: useGridColumns(),
+#if (${table.templateType} == 11)
+    height: '600px',
+#else
+    height: 'auto',
+#end
+#if (${table.templateType} == 2)## 树表设置
+    pagerConfig: {
+      enabled: false,
+    },
+#else## 标准表设置
+    keepSource: true,
+#end
+    proxyConfig: {
+      ajax: {
+#if (${table.templateType} == 2)## 树表数据加载
+        query: async (_, formValues) => {
+          return await get${simpleClassName}List(formValues);
+        },
+#else## 标准表数据加载
+        query: async ({ page }, formValues) => {
+          return await get${simpleClassName}Page({
+            pageNo: page.currentPage,
+            pageSize: page.pageSize,
+            ...formValues,
+          });
+        },
+#end
+      },
+    },
+    rowConfig: {
+      keyField: 'id',
+      isHover: true,
+#if (${table.templateType} == 11)
+      isCurrent: true,
+#end
+    },
+    toolbarConfig: {
+      refresh: true,
+      search: true,
+    },
+#if (${table.templateType} == 2)## 树表设置
+    treeConfig: {
+      parentField: '${treeParentColumn.javaField}',
+      rowField: 'id',
+      transform: true,
+      expandAll: true,
+      reserve: true,
+    },
+#end
+  } as VxeTableGridOptions<${respVOType}>,
+#if (${table.templateType} == 11 || (${table.templateType} != 2 && $deleteBatchEnable))
+  gridEvents: {
+  #if(${table.templateType} == 11)
+    cellClick: ({ row }: { row: ${respVOType} }) => {
+      select${simpleClassName}.value = row;
+    },
+  #end
+  #if (${table.templateType} != 2 && $deleteBatchEnable)
+    checkboxAll: handleRowCheckboxChange,
+    checkboxChange: handleRowCheckboxChange,
+  #end
+  },
+#end
+});
+</script>
+
+<template>
+  <Page auto-content-height>
+    <FormModal @success="handleRefresh" />
+#if ($importEnable)
+    <ImportFormModal @success="handleRefresh" />
+#end
+#if ($table.templateType == 11)## erp情况
+  <div>
+#end
+    <Grid table-title="${table.classComment}列表">
+        #if ($table.templateType == 12)## 内嵌情况
+          <template #expand_content="{ row }">
+            <!-- 子表的列表 -->
+            <Tabs v-model:active-key="subTabsName" class="mx-8">
+                #foreach ($subTable in $subTables)
+                    #set ($index = $foreach.count - 1)
+                    #set ($subClassNameVar = $subClassNameVars.get($index))
+                    #set ($subSimpleClassName = $subSimpleClassNames.get($index))
+                    #set ($subJoinColumn_strikeCase = $subJoinColumn_strikeCases.get($index))
+                  <Tabs.TabPane key="$subClassNameVar" tab="${subTable.classComment}" force-render>
+                    <${subSimpleClassName}List :${subJoinColumn_strikeCase}="row?.id" />
+                  </Tabs.TabPane>
+                #end
+            </Tabs>
+          </template>
+        #end
+      <template #toolbar-tools>
+        <TableAction
+          :actions="[
+            {
+              label: $t('ui.actionTitle.create', ['${table.classComment}']),
+              type: 'primary',
+              icon: ACTION_ICON.ADD,
+              auth: ['${table.moduleName}:${simpleClassName_strikeCase}:create'],
+              onClick: () => handleForm(),
+            },
+            #if (${table.templateType} == 2)## 树表特有：展开/收缩按钮
+            {
+              label: isExpanded ? '收缩' : '展开',
+              type: 'primary',
+              onClick: handleToggleExpandAll,
+            },
+            #end
+#if ($importEnable)
+            {
+              label: '导入',
+              type: 'primary',
+              auth: ['${table.moduleName}:${simpleClassName_strikeCase}:import'],
+              onClick: handleImport,
+            },
+#end
+#if ($exportEnable)
+            {
+              label: $t('ui.actionTitle.export'),
+              type: 'primary',
+              icon: ACTION_ICON.DOWNLOAD,
+              auth: ['${table.moduleName}:${simpleClassName_strikeCase}:export'],
+              onClick: handleExport,
+            },
+#end
+            #if ($table.templateType != 2 && $deleteBatchEnable)
+            {
+              label: $t('ui.actionTitle.deleteBatch'),
+              type: 'primary',
+              danger: true,
+              icon: ACTION_ICON.DELETE,
+              auth: ['${table.moduleName}:${simpleClassName_strikeCase}:delete'],
+              disabled: isEmpty(checkedIds),
+              onClick: handleDeleteBatch,
+            },
+            #end
+          ]"
+        />
+      </template>
+      <template #actions="{ row }">
+        <TableAction
+          :actions="[
+            #if (${table.templateType} == 2)## 树表特有：新增下级
+            {
+              label: '新增下级',
+              type: 'link',
+              icon: ACTION_ICON.ADD,
+              auth: ['${table.moduleName}:${simpleClassName_strikeCase}:create'],
+              onClick: () => handleForm(undefined, row.id),
+            },
+            #end
+            {
+              label: $t('common.edit'),
+              type: 'link',
+              icon: ACTION_ICON.EDIT,
+              auth: ['${table.moduleName}:${simpleClassName_strikeCase}:update'],
+              onClick: () => handleForm(row.id),
+            },
+            {
+              label: $t('common.delete'),
+              type: 'link',
+              danger: true,
+              icon: ACTION_ICON.DELETE,
+              auth: ['${table.moduleName}:${simpleClassName_strikeCase}:delete'],
+              popConfirm: {
+                title: $t('ui.actionMessage.deleteConfirm', [row.id]),
+                confirm: handleDelete.bind(null, row),
+              },
+            },
+          ]"
+        />
+      </template>
+    </Grid>
+#if ($table.templateType == 11)## erp情况
+    <!-- 子表的列表 -->
+    <Tabs v-model:active-key="subTabsName" class="mt-2">
+        #foreach ($subTable in $subTables)
+            #set ($index = $foreach.count - 1)
+            #set ($subClassNameVar = $subClassNameVars.get($index))
+            #set ($subSimpleClassName = $subSimpleClassNames.get($index))
+            #set ($subJoinColumn_strikeCase = $subJoinColumn_strikeCases.get($index))
+          <Tabs.TabPane key="$subClassNameVar" tab="${subTable.classComment}" force-render>
+            <${subSimpleClassName}List :${subJoinColumn_strikeCase}="select${simpleClassName}?.id" />
+          </Tabs.TabPane>
+        #end
+    </Tabs>
+    </div>
+#end
+  </Page>
+</template>

@@ -1,0 +1,10 @@
+DELETE FROM "report_go_view_project";
+DELETE FROM "report_ureport_file";
+
+-- AJ-Report
+DELETE FROM "report_aj_report";
+DELETE FROM "report_aj_data_set";
+DELETE FROM "report_aj_data_set_param";
+DELETE FROM "report_aj_data_set_transform";
+DELETE FROM "report_aj_data_source";
+DELETE FROM "report_aj_share";

@@ -1,0 +1,115 @@
+package cn.iocoder.yudao.module.infra.service.demo;
+
+import org.junit.jupiter.api.Test;
+
+import cn.iocoder.yudao.framework.test.core.ut.BaseDbUnitTest;
+
+import cn.iocoder.yudao.module.infra.controller.admin.demo.vo.*;
+import cn.iocoder.yudao.module.infra.dal.dataobject.demo.InfraCategoryDO;
+import cn.iocoder.yudao.module.infra.dal.mysql.demo.InfraCategoryMapper;
+
+import jakarta.annotation.Resource;
+import org.springframework.context.annotation.Import;
+import java.util.List;
+
+import static cn.iocoder.yudao.module.infra.enums.ErrorCodeConstants.*;
+import static cn.iocoder.yudao.framework.test.core.util.AssertUtils.*;
+import static cn.iocoder.yudao.framework.test.core.util.RandomUtils.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * {@link InfraCategoryServiceImpl} 的单元测试类
+ *
+ * @author 芋道源码
+ */
+@Import(InfraCategoryServiceImpl.class)
+public class InfraCategoryServiceImplTest extends BaseDbUnitTest {
+
+    @Resource
+    private InfraCategoryServiceImpl categoryService;
+
+    @Resource
+    private InfraCategoryMapper categoryMapper;
+
+    @Test
+    public void testCreateCategory_success() {
+        // 准备参数
+        InfraCategorySaveReqVO createReqVO = randomPojo(InfraCategorySaveReqVO.class).setId(null);
+        createReqVO.setParentId(InfraCategoryDO.PARENT_ID_ROOT); // 父节点使用根节点
+
+        // 调用
+        Long categoryId = categoryService.createCategory(createReqVO);
+        // 断言
+        assertNotNull(categoryId);
+        // 断言：落库的属性与请求一致
+        InfraCategoryDO category = categoryMapper.selectById(categoryId);
+        assertPojoEquals(createReqVO, category, "id");
+    }
+
+    @Test
+    public void testUpdateCategory_success() {
+        // mock 数据
+        InfraCategoryDO dbCategory = randomPojo(InfraCategoryDO.class);
+        categoryMapper.insert(dbCategory);
+        // 准备参数
+        InfraCategorySaveReqVO updateReqVO = randomPojo(InfraCategorySaveReqVO.class, o -> {
+            o.setId(dbCategory.getId()); // 设置更新的 ID
+            o.setParentId(InfraCategoryDO.PARENT_ID_ROOT); // 父节点使用根节点
+        });
+
+        // 调用
+        categoryService.updateCategory(updateReqVO);
+        // 断言
+        InfraCategoryDO category = categoryMapper.selectById(updateReqVO.getId());
+        assertPojoEquals(updateReqVO, category);
+    }
+
+    @Test
+    public void testUpdateCategory_notExists() {
+        // 准备参数
+        InfraCategorySaveReqVO updateReqVO = randomPojo(InfraCategorySaveReqVO.class);
+
+        // 调用，并断言异常
+        assertServiceException(() -> categoryService.updateCategory(updateReqVO), CATEGORY_NOT_EXISTS);
+    }
+
+    @Test
+    public void testDeleteCategory_success() {
+        // mock 数据
+        InfraCategoryDO dbCategory = randomPojo(InfraCategoryDO.class);
+        categoryMapper.insert(dbCategory);
+        // 准备参数
+        Long id = dbCategory.getId();
+
+        // 调用
+        categoryService.deleteCategory(id);
+        // 断言
+        assertNull(categoryMapper.selectById(id));
+    }
+
+    @Test
+    public void testDeleteCategory_notExists() {
+        // 准备参数
+        Long id = randomLongId();
+
+        // 调用，并断言异常
+        assertServiceException(() -> categoryService.deleteCategory(id), CATEGORY_NOT_EXISTS);
+    }
+
+    @Test
+    public void testGetCategoryList() {
+        // mock 数据
+        InfraCategoryDO dbCategory = randomPojo(InfraCategoryDO.class,
+                o -> o.setParentId(InfraCategoryDO.PARENT_ID_ROOT)); // 父节点使用根节点
+        categoryMapper.insert(dbCategory);
+        // 准备参数（不设置查询条件）
+        InfraCategoryListReqVO reqVO = new InfraCategoryListReqVO();
+
+        // 调用
+        List<InfraCategoryDO> list = categoryService.getCategoryList(reqVO);
+        // 断言
+        assertEquals(1, list.size());
+        assertEquals(dbCategory.getId(), list.get(0).getId());
+    }
+
+}

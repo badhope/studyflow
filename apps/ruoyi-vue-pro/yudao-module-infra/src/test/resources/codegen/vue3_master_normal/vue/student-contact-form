@@ -1,0 +1,161 @@
+<script setup lang="ts">
+import type { FormInstance, FormRules } from 'element-plus'
+import { DICT_TYPE } from '@/utils/constants'
+import { getIntDictOptions, getBoolDictOptions } from '@/utils/dict'
+import { getStudentContactListByStudentId } from '@/api/infra/demo'
+
+const formLoading = ref(false)
+const formData = ref<any[]>([])
+const formRules = reactive<FormRules>({
+  studentId: [{ required: true, message: '学生编号不能为空', trigger: 'blur' }],
+  name: [{ required: true, message: '名字不能为空', trigger: 'blur' }],
+  description: [{ required: true, message: '简介不能为空', trigger: 'blur' }],
+  birthday: [{ required: true, message: '出生日期不能为空', trigger: 'blur' }],
+  sex: [{ required: true, message: '性别不能为空', trigger: 'change' }],
+  enabled: [{ required: true, message: '是否有效不能为空', trigger: 'blur' }],
+  avatar: [{ required: true, message: '头像不能为空', trigger: 'blur' }],
+  memo: [{ required: true, message: '备注不能为空', trigger: 'blur' }]
+})
+const formRef = ref<FormInstance>()
+
+/** 加载学生联系人，由主表编辑时和主表一起加载 */
+async function load(studentId: number) {
+  formLoading.value = true
+  try {
+    formData.value = await getStudentContactListByStudentId(studentId)
+  } finally {
+    formLoading.value = false
+  }
+}
+
+/** 添加学生联系人 */
+function handleAdd() {
+  formData.value.push({
+    id: undefined,
+    name: undefined,
+    description: undefined,
+    birthday: undefined,
+    sex: undefined,
+    enabled: undefined,
+    avatar: undefined,
+    video: undefined,
+    memo: undefined
+  })
+}
+
+/** 移除学生联系人 */
+function handleRemove(index: number) {
+  formData.value.splice(index, 1)
+}
+
+/** 校验学生联系人，字段校验不通过或表单未挂载时返回 false */
+async function validate() {
+  return (await formRef.value?.validate(() => undefined)) ?? false
+}
+
+/** 获取学生联系人 */
+function getData() {
+  return formData.value
+}
+
+defineExpose({ load, validate, getData })
+</script>
+
+<template>
+  <ElForm
+    ref="formRef"
+    :model="formData"
+    :rules="formRules"
+    v-loading="formLoading"
+    label-width="0px"
+    :inline-message="true"
+  >
+    <ElTable :data="formData" class="-mt-10px">
+      <ElTableColumn label="序号" type="index" width="100" />
+       <ElTableColumn label="名字" min-width="150">
+        <template #default="{ row, $index }">
+          <ElFormItem :prop="`${$index}.name`" :rules="formRules.name" class="mb-0px!">
+            <ElInput v-model="row.name" placeholder="请输入名字" />
+          </ElFormItem>
+        </template>
+      </ElTableColumn>
+      <ElTableColumn label="简介" min-width="200">
+        <template #default="{ row, $index }">
+          <ElFormItem :prop="`${$index}.description`" :rules="formRules.description" class="mb-0px!">
+            <ElInput v-model="row.description" type="textarea" placeholder="请输入简介" />
+          </ElFormItem>
+        </template>
+      </ElTableColumn>
+      <ElTableColumn label="出生日期" min-width="150">
+        <template #default="{ row, $index }">
+          <ElFormItem :prop="`${$index}.birthday`" :rules="formRules.birthday" class="mb-0px!">
+            <ElDatePicker
+              v-model="row.birthday"
+              type="date"
+              value-format="x"
+              placeholder="选择出生日期"
+            />
+          </ElFormItem>
+        </template>
+      </ElTableColumn>
+      <ElTableColumn label="性别" min-width="150">
+        <template #default="{ row, $index }">
+          <ElFormItem :prop="`${$index}.sex`" :rules="formRules.sex" class="mb-0px!">
+            <ElSelect v-model="row.sex" placeholder="请选择性别">
+                <ElOption
+                  v-for="dict in getIntDictOptions(DICT_TYPE.SYSTEM_USER_SEX)"
+                  :key="dict.value"
+                  :label="dict.label"
+                  :value="dict.value"
+                />
+            </ElSelect>
+          </ElFormItem>
+        </template>
+      </ElTableColumn>
+      <ElTableColumn label="是否有效" min-width="150">
+        <template #default="{ row, $index }">
+          <ElFormItem :prop="`${$index}.enabled`" :rules="formRules.enabled" class="mb-0px!">
+            <ElRadioGroup v-model="row.enabled">
+                <ElRadio
+                  v-for="dict in getBoolDictOptions(DICT_TYPE.INFRA_BOOLEAN_STRING)"
+                  :key="String(dict.value)"
+                  :value="dict.value"
+                >
+                  {{ dict.label }}
+                </ElRadio>
+            </ElRadioGroup>
+          </ElFormItem>
+        </template>
+      </ElTableColumn>
+      <ElTableColumn label="头像" min-width="200">
+        <template #default="{ row, $index }">
+          <ElFormItem :prop="`${$index}.avatar`" :rules="formRules.avatar" class="mb-0px!">
+            <ImageUpload v-model="row.avatar" />
+          </ElFormItem>
+        </template>
+      </ElTableColumn>
+      <ElTableColumn label="附件" min-width="200">
+        <template #default="{ row, $index }">
+          <ElFormItem :prop="`${$index}.video`" :rules="formRules.video" class="mb-0px!">
+            <FileUpload v-model="row.video" />
+          </ElFormItem>
+        </template>
+      </ElTableColumn>
+      <ElTableColumn label="备注" min-width="400">
+        <template #default="{ row, $index }">
+          <ElFormItem :prop="`${$index}.memo`" :rules="formRules.memo" class="mb-0px!">
+            <Editor v-model="row.memo" height="150px" />
+          </ElFormItem>
+        </template>
+      </ElTableColumn>
+      <ElTableColumn align="center" fixed="right" label="操作" width="60">
+        <template #default="{ $index }">
+          <ElButton @click="handleRemove($index)" link>—</ElButton>
+        </template>
+      </ElTableColumn>
+    </ElTable>
+  </ElForm>
+  <ElRow justify="center" class="mt-3">
+    <ElButton @click="handleAdd" round>+ 添加学生联系人</ElButton>
+  </ElRow>
+</template>

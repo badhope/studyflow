@@ -1,0 +1,104 @@
+#set ($subTable = $subTables.get($subIndex))##当前表
+#set ($subColumns = $subColumnsList.get($subIndex))##当前字段数组
+#set ($subJoinColumn = $subJoinColumns.get($subIndex))##当前 join 字段
+#if (${subJoinColumn.javaType.toLowerCase()} == "string")#set ($subJoinTsType = "string")#else#set ($subJoinTsType = "number")#end##关联字段的 TS 类型
+#set ($subSimpleClassName = $subSimpleClassNames.get($subIndex))
+#set ($subClassNameVar = $subClassNameVars.get($subIndex))
+<script lang="ts" setup>
+import type { ${subSimpleClassName} } from '#/api/${frontModuleName}/${frontBusinessName}';
+
+import { computed, ref } from 'vue';
+
+import { useVbenModal } from '@vben/common-ui';
+
+import { ElMessage } from 'element-plus';
+
+import { useVbenForm } from '#/adapter/form';
+import { create${subSimpleClassName}, get${subSimpleClassName}, update${subSimpleClassName} } from '#/api/${frontModuleName}/${frontBusinessName}';
+import { $t } from '#/locales';
+
+import { use${subSimpleClassName}FormSchema } from '../data';
+
+const emit = defineEmits<{ success: [] }>();
+
+const title = computed(() => `#[[${formData.value?.id ? '编辑' : '新增'}]]#${subTable.classComment}`);
+const formData = ref<Partial<${subSimpleClassName}>>();
+
+const [Form, formApi] = useVbenForm<${subSimpleClassName}>({
+  commonConfig: {
+    componentProps: {
+      class: 'w-full',
+    },
+    formItemClass: 'col-span-2',
+    labelWidth: 120,
+  },
+  layout: 'horizontal',
+  schema: use${subSimpleClassName}FormSchema(),
+  showDefaultActions: false,
+});
+
+const [Modal, modalApi] = useVbenModal<{ id?: number; ${subJoinColumn.javaField}: ${subJoinTsType} }>({
+  async onConfirm() {
+    // 校验表单
+    const { valid } = await formApi.validate();
+    if (!valid) return;
+    modalApi.lock();
+    try {
+      // 提交请求
+      const data: ${subSimpleClassName} = {
+        ...(await formApi.getValues()),
+        ${subJoinColumn.javaField}: formData.value!.${subJoinColumn.javaField}!,
+      };
+      await (formData.value?.id ? update${subSimpleClassName}(data) : create${subSimpleClassName}(data));
+      await modalApi.close();
+      // 发送操作成功的事件
+      emit('success');
+      ElMessage.success($t('ui.actionMessage.operationSuccess'));
+    } finally {
+      modalApi.unlock();
+    }
+  },
+  async onOpenChange(isOpen: boolean) {
+    if (!isOpen) {
+      formData.value = undefined;
+      return;
+    }
+    const data = modalApi.getData();
+    if (!data) return;
+    let ${subClassNameVar}: Partial<${subSimpleClassName}> = { ${subJoinColumn.javaField}: data.${subJoinColumn.javaField} };
+    if (data.id) {
+      formData.value = { id: data.id, ${subJoinColumn.javaField}: data.${subJoinColumn.javaField} };
+      modalApi.lock();
+      try {
+        const detail = await get${subSimpleClassName}(data.id);
+        if (!detail) {
+          ElMessage.warning('记录不存在或已删除');
+          await modalApi.close();
+          return;
+        }
+        ${subClassNameVar} = detail;
+      } catch (error) {
+        await modalApi.close();
+        throw error;
+      } finally {
+        modalApi.unlock();
+      }
+    }
+#foreach ($column in $codegenHelper.getCollectionFormColumns($subColumns))
+#if ($codegenHelper.isLongCollection($column))## Long 集合：转换为字符串，与字符串的字典值一致，避免精度丢失
+    ${subClassNameVar}.${column.javaField} = (${subClassNameVar}.${column.javaField} ?? []).map(String); // 多选字段：历史数据可能为 null
+#else
+    ${subClassNameVar}.${column.javaField} ??= []; // 多选字段：历史数据可能为 null
+#end
+#end
+    formData.value = ${subClassNameVar};
+    await formApi.setValues(${subClassNameVar});
+  },
+});
+</script>
+
+<template>
+  <Modal :title="title">
+    <Form class="mx-4" />
+  </Modal>
+</template>

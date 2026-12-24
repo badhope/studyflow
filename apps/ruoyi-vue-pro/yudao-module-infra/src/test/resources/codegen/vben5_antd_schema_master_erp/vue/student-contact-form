@@ -1,0 +1,91 @@
+<script lang="ts" setup>
+import type { StudentContact } from '#/api/infra/demo';
+
+import { computed, ref } from 'vue';
+
+import { useVbenModal } from '@vben/common-ui';
+
+import { message } from 'ant-design-vue';
+
+import { useVbenForm } from '#/adapter/form';
+import { createStudentContact, getStudentContact, updateStudentContact } from '#/api/infra/demo';
+import { $t } from '#/locales';
+
+import { useStudentContactFormSchema } from '../data';
+
+const emit = defineEmits<{ success: [] }>();
+
+const title = computed(() => `${formData.value?.id ? '编辑' : '新增'}学生联系人`);
+const formData = ref<Partial<StudentContact>>();
+
+const [Form, formApi] = useVbenForm<StudentContact>({
+  commonConfig: {
+    componentProps: {
+      class: 'w-full',
+    },
+    formItemClass: 'col-span-2',
+    labelWidth: 120,
+  },
+  layout: 'horizontal',
+  schema: useStudentContactFormSchema(),
+  showDefaultActions: false,
+});
+
+const [Modal, modalApi] = useVbenModal<{ id?: number; studentId: number }>({
+  async onConfirm() {
+    // 校验表单
+    const { valid } = await formApi.validate();
+    if (!valid) return;
+    modalApi.lock();
+    try {
+      // 提交请求
+      const data: StudentContact = {
+        ...(await formApi.getValues()),
+        studentId: formData.value!.studentId!,
+      };
+      await (formData.value?.id ? updateStudentContact(data) : createStudentContact(data));
+      await modalApi.close();
+      // 发送操作成功的事件
+      emit('success');
+      message.success($t('ui.actionMessage.operationSuccess'));
+    } finally {
+      modalApi.unlock();
+    }
+  },
+  async onOpenChange(isOpen: boolean) {
+    if (!isOpen) {
+      formData.value = undefined;
+      return;
+    }
+    const data = modalApi.getData();
+    if (!data) return;
+    let studentContact: Partial<StudentContact> = { studentId: data.studentId };
+    if (data.id) {
+      formData.value = { id: data.id, studentId: data.studentId };
+      modalApi.lock();
+      try {
+        const detail = await getStudentContact(data.id);
+        if (!detail) {
+          message.warning('记录不存在或已删除');
+          await modalApi.close();
+          return;
+        }
+        studentContact = detail;
+      } catch (error) {
+        await modalApi.close();
+        throw error;
+      } finally {
+        modalApi.unlock();
+      }
+    }
+    formData.value = studentContact;
+    await formApi.setValues(studentContact);
+  },
+});
+</script>
+
+<template>
+  <Modal :title="title">
+    <Form class="mx-4" />
+  </Modal>
+</template>

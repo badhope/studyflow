@@ -1,0 +1,133 @@
+<!-- 分类新增和编辑表单 -->
+<script setup lang="ts">
+import type { FormInstance, FormRules } from 'element-plus'
+import type { InfraCategorySaveReqVO } from '@/api/infra/demo'
+import {
+  createCategory,
+  getCategory,
+  getCategoryList,
+  updateCategory
+} from '@/api/infra/demo'
+import { defaultProps, handleTree } from '@/utils/tree'
+
+defineOptions({ name: 'CategoryForm' })
+const emit = defineEmits<{ success: [] }>()
+
+const message = useMessage()
+
+const dialogVisible = ref(false)
+const title = computed(() => `${formData.value.id ? '编辑' : '新增'}分类`)
+const formLoading = ref(false)
+const defaultData: Partial<InfraCategorySaveReqVO> = {
+  id: undefined,
+  name: undefined,
+  parentId: undefined
+}
+const formData = ref<Partial<InfraCategorySaveReqVO>>({ ...defaultData })
+const formRules = reactive<FormRules>({
+  name: [{ required: true, message: '名字不能为空', trigger: 'blur' }],
+  parentId: [{ required: true, message: '父编号不能为空', trigger: 'blur' }]
+})
+const formRef = ref<FormInstance>()
+const categoryTree = ref<Tree[]>([]) // 上级分类的选项
+
+/** 打开表单 */
+async function open(id?: number, parentId?: number) {
+  resetForm()
+  dialogVisible.value = true
+  if (id) {
+    formData.value.id = id
+    formLoading.value = true
+    try {
+      const data = await getCategory(id)
+      if (!data) {
+        message.warning('记录不存在或已删除')
+        dialogVisible.value = false
+        return
+      }
+      formData.value = data
+    } catch (error) {
+      dialogVisible.value = false
+      throw error
+    } finally {
+      formLoading.value = false
+    }
+  } else if (parentId !== undefined) {
+    // 新增下级时，预设上级分类
+    formData.value.parentId = parentId
+  }
+  await getCategoryTree()
+}
+
+/** 提交表单 */
+async function submitForm() {
+  // 校验表单
+  const valid = await formRef.value?.validate(() => undefined)
+  if (!valid) {
+    return
+  }
+  formLoading.value = true
+  try {
+    // 提交请求
+    const data = formData.value as InfraCategorySaveReqVO
+    if (data.id) {
+      await updateCategory(data)
+    } else {
+      await createCategory(data)
+    }
+    message.success('操作成功')
+    dialogVisible.value = false
+    // 发送操作成功的事件
+    emit('success')
+  } finally {
+    formLoading.value = false
+  }
+}
+
+/** 重置表单 */
+function resetForm() {
+  formData.value = { ...defaultData }
+  formRef.value?.clearValidate()
+}
+
+/** 加载分类树 */
+async function getCategoryTree() {
+  categoryTree.value = []
+  const data = await getCategoryList()
+  const root: Tree = { id: 0, name: '顶级分类', children: [] }
+  root.children = handleTree(data, 'id', 'parentId')
+  categoryTree.value.push(root)
+}
+
+defineExpose({ open })
+</script>
+
+<template>
+  <Dialog :title="title" v-model="dialogVisible">
+    <ElForm
+      ref="formRef"
+      :model="formData"
+      :rules="formRules"
+      label-width="100px"
+      v-loading="formLoading"
+    >
+      <ElFormItem label="名字" prop="name">
+        <ElInput v-model="formData.name" placeholder="请输入名字" />
+      </ElFormItem>
+      <ElFormItem label="父编号" prop="parentId">
+        <ElTreeSelect
+          v-model="formData.parentId"
+          :data="categoryTree"
+          :props="defaultProps"
+          check-strictly
+          default-expand-all
+          placeholder="请选择父编号"
+        />
+      </ElFormItem>
+    </ElForm>
+    <template #footer>
+      <ElButton @click="submitForm" type="primary" :disabled="formLoading">确 定</ElButton>
+      <ElButton @click="dialogVisible = false">取 消</ElButton>
+    </template>
+  </Dialog>
+</template>

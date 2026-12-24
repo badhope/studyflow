@@ -1,0 +1,91 @@
+<script lang="ts" setup>
+import type { StudentTeacher } from '#/api/infra/demo';
+
+import { computed, ref } from 'vue';
+
+import { useVbenModal } from '@vben/common-ui';
+
+import { ElMessage } from 'element-plus';
+
+import { useVbenForm } from '#/adapter/form';
+import { createStudentTeacher, getStudentTeacher, updateStudentTeacher } from '#/api/infra/demo';
+import { $t } from '#/locales';
+
+import { useStudentTeacherFormSchema } from '../data';
+
+const emit = defineEmits<{ success: [] }>();
+
+const title = computed(() => `${formData.value?.id ? '编辑' : '新增'}学生班主任`);
+const formData = ref<Partial<StudentTeacher>>();
+
+const [Form, formApi] = useVbenForm<StudentTeacher>({
+  commonConfig: {
+    componentProps: {
+      class: 'w-full',
+    },
+    formItemClass: 'col-span-2',
+    labelWidth: 120,
+  },
+  layout: 'horizontal',
+  schema: useStudentTeacherFormSchema(),
+  showDefaultActions: false,
+});
+
+const [Modal, modalApi] = useVbenModal<{ id?: number; studentId: number }>({
+  async onConfirm() {
+    // 校验表单
+    const { valid } = await formApi.validate();
+    if (!valid) return;
+    modalApi.lock();
+    try {
+      // 提交请求
+      const data: StudentTeacher = {
+        ...(await formApi.getValues()),
+        studentId: formData.value!.studentId!,
+      };
+      await (formData.value?.id ? updateStudentTeacher(data) : createStudentTeacher(data));
+      await modalApi.close();
+      // 发送操作成功的事件
+      emit('success');
+      ElMessage.success($t('ui.actionMessage.operationSuccess'));
+    } finally {
+      modalApi.unlock();
+    }
+  },
+  async onOpenChange(isOpen: boolean) {
+    if (!isOpen) {
+      formData.value = undefined;
+      return;
+    }
+    const data = modalApi.getData();
+    if (!data) return;
+    let studentTeacher: Partial<StudentTeacher> = { studentId: data.studentId };
+    if (data.id) {
+      formData.value = { id: data.id, studentId: data.studentId };
+      modalApi.lock();
+      try {
+        const detail = await getStudentTeacher(data.id);
+        if (!detail) {
+          ElMessage.warning('记录不存在或已删除');
+          await modalApi.close();
+          return;
+        }
+        studentTeacher = detail;
+      } catch (error) {
+        await modalApi.close();
+        throw error;
+      } finally {
+        modalApi.unlock();
+      }
+    }
+    formData.value = studentTeacher;
+    await formApi.setValues(studentTeacher);
+  },
+});
+</script>
+
+<template>
+  <Modal :title="title">
+    <Form class="mx-4" />
+  </Modal>
+</template>

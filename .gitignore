@@ -1,0 +1,20 @@
+# 本地环境与密钥（只锚定仓库根目录，避免误伤 apps/ 下源码目录）
+/deploy/.env
+/.env
+/.env.local
+
+# 构建产物（仅 Java 构建目录）
+**/target/
+integration/node_modules/
+*.class
+
+# 运行数据与日志（仅仓库根目录）
+/logs/
+/files/
+/*.log
+
+# IDE / 系统
+.idea/
+.vscode/
+*.iml
+.DS_Store

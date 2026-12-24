@@ -1,0 +1,240 @@
+<script lang="ts" setup>
+  import type { StudentTeacher } from '#/api/infra/demo';
+
+  import { reactive, ref, h, nextTick, watch, onMounted } from 'vue';
+
+  import { DICT_TYPE } from '@vben/constants';
+import { formatDateTime } from '@vben/utils';
+
+  import { DictTag } from '#/components/dict-tag';
+  import { VxeColumn, VxeTable } from '#/adapter/vxe-table';
+
+    import { confirm, ContentWrap, useVbenModal } from '@vben/common-ui';
+    import { useTableToolbar, VbenVxeTableToolbar } from '@vben/plugins/vxe-table';
+    import StudentTeacherForm from './student-teacher-form.vue'
+    import { ElMessage, ElLoading, ElButton, ElPagination } from 'element-plus';
+    import { Plus, Trash2 } from '@vben/icons';
+    import { $t } from '#/locales';
+
+    import { deleteStudentTeacher, deleteStudentTeacherList, getStudentTeacherPage } from '#/api/infra/demo';
+    import { isEmpty } from '@vben/utils';
+
+const props = defineProps<{
+      studentId?: number // 学生编号（主表的关联字段）
+}>()
+
+  const loading = ref(true) // 列表的加载中
+  const list = ref<StudentTeacher[]>([]) // 列表的数据
+  const total = ref(0) // 列表的总页数
+  const queryParams = reactive({
+      pageNo: 1,
+      pageSize: 10,
+  })
+/** 刷新子表 */
+async function handleRefresh() {
+  loading.value = true
+  try {
+    if (!props.studentId) {
+      // 主表为空时，清空旧数据
+      list.value = [];
+      total.value = 0;
+      return;
+    }
+              const data = await getStudentTeacherPage({
+          ...queryParams,
+          studentId: props.studentId,
+        })
+        list.value = data.list
+        total.value = data.total
+  } finally {
+    loading.value = false
+  }
+}
+
+  const [FormModal, formModalApi] = useVbenModal({
+    connectedComponent: StudentTeacherForm,
+    destroyOnClose: true,
+  });
+  const checkedIds = ref<number[]>([])
+
+/** 新增或编辑学生班主任 */
+function handleForm(id?: number) {
+  if (!props.studentId){
+    ElMessage.warning("请先选择一个学生!")
+    return
+  }
+  formModalApi.setData({ id, studentId: props.studentId }).open();
+}
+
+/** 删除学生班主任 */
+async function handleDelete(row: StudentTeacher) {
+  await confirm($t('ui.actionMessage.deleteConfirm', [row.id]));
+  const loadingInstance = ElLoading.service({
+    text: $t('ui.actionMessage.deleting', [row.id]),
+  });
+  try {
+    // 发起删除
+    await deleteStudentTeacher(row.id as number);
+    ElMessage.success($t('ui.actionMessage.deleteSuccess', [row.id]));
+    // 刷新子表
+    await handleRefresh();
+  } finally {
+    loadingInstance.close();
+  }
+}
+
+/** 批量删除学生班主任 */
+async function handleDeleteBatch() {
+  await confirm($t('ui.actionMessage.deleteBatchConfirm'));
+  const loadingInstance = ElLoading.service({
+    text: $t('ui.actionMessage.deleting'),
+  });
+  try {
+    // 发起批量删除
+    await deleteStudentTeacherList(checkedIds.value);
+    checkedIds.value = [];
+    ElMessage.success($t('ui.actionMessage.deleteSuccess'));
+    // 刷新子表
+    await handleRefresh();
+  } finally {
+    loadingInstance.close();
+  }
+}
+
+/** 记录勾选的学生班主任编号 */
+function handleRowCheckboxChange({
+  records,
+}: {
+  records: StudentTeacher[];
+}) {
+  checkedIds.value = records.map((item) => item.id!);
+}
+
+/** 随主表的关联字段加载学生班主任，主表为空时清空旧数据 */
+watch(
+    () => props.studentId,
+    async () => {
+      checkedIds.value = [];
+      queryParams.pageNo = 1;
+      await nextTick();
+      await handleRefresh()
+    },
+);
+
+/** 初始化 */
+const { tableToolbarRef, tableRef } = useTableToolbar();
+function setTableToolbarRef(el: any) {
+  tableToolbarRef.value = el;
+}
+function setTableRef(el: any) {
+  tableRef.value = el;
+}
+onMounted(handleRefresh);
+</script>
+
+<template>
+      <FormModal @success="handleRefresh" />
+      <div class="h-[600px]">
+        <!-- 列表 -->
+        <ContentWrap title="学生">
+          <template #extra>
+            <VbenVxeTableToolbar
+                :ref="setTableToolbarRef"
+                :search="false"
+            >
+              <ElButton
+                  class="ml-2"
+                  :icon="h(Plus)"
+                  type="primary"
+                  @click="handleForm()"
+                  v-access:code="['infra:student:create']"
+              >
+                {{ $t('ui.actionTitle.create', ['学生班主任']) }}
+              </ElButton>
+                  <ElButton
+                      :icon="h(Trash2)"
+                      type="danger"
+                      class="ml-2"
+                      :disabled="isEmpty(checkedIds)"
+                      @click="handleDeleteBatch"
+                      v-access:code="['infra:student:delete']"
+                  >
+                    批量删除
+                  </ElButton>
+            </VbenVxeTableToolbar>
+          </template>
+          <VxeTable
+              :ref="setTableRef"
+              :data="list"
+              show-overflow
+              :loading="loading"
+              @checkboxAll="handleRowCheckboxChange"
+              @checkboxChange="handleRowCheckboxChange"
+          >
+                <VxeColumn type="checkbox" width="40"></VxeColumn>
+                        <VxeColumn field="id" title="编号" align="center" />
+                        <VxeColumn field="studentId" title="学生编号" align="center" />
+                        <VxeColumn field="name" title="名字" align="center" />
+                        <VxeColumn field="description" title="简介" align="center" />
+                        <VxeColumn field="birthday" title="出生日期" align="center">
+                          <template #default="{row}">
+                            {{formatDateTime(row.birthday)}}
+                          </template>
+                        </VxeColumn>
+                        <VxeColumn field="sex" title="性别" align="center">
+                          <template #default="{row}">
+                            <dict-tag :type="DICT_TYPE.SYSTEM_USER_SEX" :value="row.sex" />
+                          </template>
+                        </VxeColumn>
+                        <VxeColumn field="enabled" title="是否有效" align="center">
+                          <template #default="{row}">
+                            <dict-tag :type="DICT_TYPE.INFRA_BOOLEAN_STRING" :value="row.enabled" />
+                          </template>
+                        </VxeColumn>
+                        <VxeColumn field="avatar" title="头像" align="center" />
+                        <VxeColumn field="video" title="附件" align="center" />
+                        <VxeColumn field="memo" title="备注" align="center" />
+                        <VxeColumn field="createTime" title="创建时间" align="center">
+                          <template #default="{row}">
+                            {{formatDateTime(row.createTime)}}
+                          </template>
+                        </VxeColumn>
+            <VxeColumn field="operation" title="操作" align="center">
+              <template #default="{row}">
+                <ElButton
+                    size="small"
+                    type="primary"
+                    link
+                    @click="handleForm(row.id)"
+                    v-access:code="['infra:student:update']"
+                >
+                  {{ $t('ui.actionTitle.edit') }}
+                </ElButton>
+                <ElButton
+                    size="small"
+                    type="danger"
+                    link
+                    class="ml-2"
+                    @click="handleDelete(row as any)"
+                    v-access:code="['infra:student:delete']"
+                >
+                  {{ $t('ui.actionTitle.delete') }}
+                </ElButton>
+              </template>
+            </VxeColumn>
+          </VxeTable>
+          <!-- 分页 -->
+          <div class="mt-2 flex justify-end">
+            <ElPagination
+                :total="total"
+                v-model:current-page="queryParams.pageNo"
+                v-model:page-size="queryParams.pageSize"
+                :page-sizes="[10, 20, 50, 100]"
+                layout="total, sizes, prev, pager, next, jumper"
+                @size-change="handleRefresh"
+                @current-change="handleRefresh"
+            />
+          </div>
+        </ContentWrap>
+      </div>
+</template>

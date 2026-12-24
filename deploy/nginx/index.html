@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>学习通对标平台 · 服务导航</title>
+  <style>
+    :root { color-scheme: light dark; }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 40px 20px; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; background: #f5f7fb; color: #1f2937; }
+    h1 { font-size: 24px; margin: 0 0 6px; }
+    p.sub { color: #6b7280; margin: 0 0 28px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; max-width: 1080px; }
+    .card { background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; padding: 18px; text-decoration: none; color: inherit; transition: .15s; display: block; }
+    .card:hover { box-shadow: 0 8px 24px rgba(15, 23, 42, .08); transform: translateY(-2px); }
+    .tag { display: inline-block; font-size: 12px; padding: 2px 8px; border-radius: 999px; background: #eef2ff; color: #4338ca; margin-bottom: 10px; }
+    .tag.live { background: #ecfdf5; color: #047857; }
+    .name { font-size: 17px; font-weight: 600; margin-bottom: 4px; }
+    .desc { font-size: 13px; color: #6b7280; line-height: 1.6; }
+    .url { font-size: 12px; color: #2563eb; margin-top: 10px; word-break: break-all; }
+    footer { margin-top: 28px; font-size: 12px; color: #9ca3af; }
+  </style>
+</head>
+<body>
+  <h1>学习通对标平台 · 服务导航</h1>
+  <p class="sub">统一网关按服务暴露的端口生成链接；没启用的 profile 打不开属正常。</p>
+  <div class="grid" id="grid"></div>
+  <footer>若使用子域名网关：study.localhost / h5.study.localhost / admin.study.localhost / exam.localhost / preview.localhost / livekit.localhost / srs.localhost（端口 8088）</footer>
+  <script>
+    const h = location.hostname;
+    const items = [
+      { tag: "核心", name: "PlayEdu 学员端", desc: "课程、章节视频、学习进度", port: 9800 },
+      { tag: "核心", name: "PlayEdu H5", desc: "手机端学习入口", port: 9801 },
+      { tag: "核心", name: "PlayEdu 管理后台", desc: "默认 admin@playedu.xyz / playedu", port: 9900 },
+      { tag: "核心", name: "SurveyKing 卷王", desc: "题库、考试、问卷、投票 · admin / 123456", port: 1991 },
+      { tag: "核心", name: "kkFileView", desc: "文档在线预览服务", port: 8012 },
+      { tag: "直播", name: "SRS", desc: "RTMP / HLS / WebRTC 流媒体", port: 8080 },
+      { tag: "直播", name: "LiveKit", desc: "WebRTC 信令 7880，TCP 7881，UDP 7882", port: 7880 },
+    ];
+    document.getElementById("grid").innerHTML = items.map(it => `
+      <a class="card" href="http://${h}:${it.port}" target="_blank" rel="noopener">
+        <span class="tag ${it.tag === '直播' ? 'live' : ''}">${it.tag}</span>
+        <div class="name">${it.name}</div>
+        <div class="desc">${it.desc}</div>
+        <div class="url">http://${h}:${it.port}</div>
+      </a>`).join("");
+  </script>
+</body>
+</html>

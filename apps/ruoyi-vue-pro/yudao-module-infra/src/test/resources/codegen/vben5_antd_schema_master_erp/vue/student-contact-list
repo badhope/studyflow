@@ -1,0 +1,185 @@
+<script lang="ts" setup>
+import type { VxeTableGridOptions } from '#/adapter/vxe-table';
+import type { StudentContact } from '#/api/infra/demo';
+
+import StudentContactForm from './student-contact-form.vue'
+import { confirm, useVbenModal } from '@vben/common-ui';
+import { message } from 'ant-design-vue';
+import { ref, watch } from 'vue';
+import { $t } from '#/locales';
+import { ACTION_ICON, TableAction, useVbenVxeGrid } from '#/adapter/vxe-table';
+
+import { deleteStudentContact, deleteStudentContactList, getStudentContactPage } from '#/api/infra/demo';
+import { useStudentContactGridFormSchema, useStudentContactGridColumns } from '../data';
+import { isEmpty } from '@vben/utils';
+
+const props = defineProps<{
+  studentId?: number // 学生编号（主表的关联字段）
+}>()
+
+/** 刷新子表 */
+function handleRefresh() {
+  return gridApi.query();
+}
+
+const [FormModal, formModalApi] = useVbenModal({
+  connectedComponent: StudentContactForm,
+  destroyOnClose: true,
+});
+const checkedIds = ref<number[]>([]);
+
+/** 新增或编辑学生联系人 */
+function handleForm(id?: number) {
+  if (!props.studentId){
+    message.warning("请先选择一个学生!")
+    return
+  }
+  formModalApi.setData({ id, studentId: props.studentId }).open();
+}
+
+/** 删除学生联系人 */
+async function handleDelete(row: StudentContact) {
+  const hideLoading = message.loading({
+    content: $t('ui.actionMessage.deleting', [row.id]),
+    duration: 0,
+  });
+  try {
+    // 发起删除
+    await deleteStudentContact(row.id!);
+    message.success($t('ui.actionMessage.deleteSuccess', [row.id]));
+    // 刷新子表
+    handleRefresh();
+  } finally {
+    hideLoading();
+  }
+}
+
+/** 批量删除学生联系人 */
+async function handleDeleteBatch() {
+  await confirm($t('ui.actionMessage.deleteBatchConfirm'));
+  const hideLoading = message.loading({
+    content: $t('ui.actionMessage.deletingBatch'),
+    duration: 0,
+  });
+  try {
+    // 发起批量删除
+    await deleteStudentContactList(checkedIds.value);
+    checkedIds.value = [];
+    message.success($t('ui.actionMessage.deleteSuccess'));
+    // 刷新子表
+    handleRefresh();
+  } finally {
+    hideLoading();
+  }
+}
+
+/** 记录勾选的学生联系人编号 */
+function handleRowCheckboxChange({
+  records,
+}: {
+  records: StudentContact[];
+}) {
+  checkedIds.value = records.map((item) => item.id!);
+}
+
+const [Grid, gridApi] = useVbenVxeGrid({
+  formOptions: {
+    schema: useStudentContactGridFormSchema(),
+  },
+  gridOptions: {
+  columns: useStudentContactGridColumns(),
+    proxyConfig: {
+      ajax: {
+        query: async ({ page }, formValues) => {
+          if (!props.studentId) {
+            return { list: [], total: 0 };
+          }
+          return await getStudentContactPage({
+            pageNo: page.currentPage,
+            pageSize: page.pageSize,
+            studentId: props.studentId,
+            ...formValues,
+          });
+        },
+      },
+    },
+  pagerConfig: {
+    enabled: true,
+  },
+  toolbarConfig: {
+    refresh: true,
+    search: true,
+  },
+  height: '600px',
+  rowConfig: {
+    keyField: 'id',
+    isHover: true,
+  },
+  } as VxeTableGridOptions<StudentContact>,
+  gridEvents:{
+    checkboxAll: handleRowCheckboxChange,
+    checkboxChange: handleRowCheckboxChange,
+  }
+});
+
+/** 随选中的主表更新学生联系人，主表为空时清空旧数据 */
+watch(
+  () => props.studentId,
+  () => {
+    checkedIds.value = [];
+    gridApi.reload();
+  },
+);
+</script>
+
+<template>
+      <FormModal @success="handleRefresh" />
+      <Grid table-title="学生联系人列表">
+        <template #toolbar-tools>
+          <TableAction
+            :actions="[
+              {
+                label: $t('ui.actionTitle.create', ['学生联系人']),
+                type: 'primary',
+                icon: ACTION_ICON.ADD,
+                auth: ['infra:student:create'],
+                onClick: () => handleForm(),
+              },
+              {
+                label: $t('ui.actionTitle.deleteBatch'),
+                type: 'primary',
+                danger: true,
+                icon: ACTION_ICON.DELETE,
+                disabled: isEmpty(checkedIds),
+                auth: ['infra:student:delete'],
+                onClick: handleDeleteBatch,
+              },
+            ]"
+          />
+        </template>
+        <template #actions="{ row }">
+          <TableAction
+            :actions="[
+              {
+                label: $t('common.edit'),
+                type: 'link',
+                icon: ACTION_ICON.EDIT,
+                auth: ['infra:student:update'],
+                onClick: () => handleForm(row.id),
+              },
+              {
+                label: $t('common.delete'),
+                type: 'link',
+                danger: true,
+                icon: ACTION_ICON.DELETE,
+                auth: ['infra:student:delete'],
+                popConfirm: {
+                  title: $t('ui.actionMessage.deleteConfirm', [row.id]),
+                  confirm: handleDelete.bind(null, row),
+                },
+              },
+            ]"
+          />
+        </template>
+      </Grid>
+</template>

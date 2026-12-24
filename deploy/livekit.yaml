@@ -1,0 +1,23 @@
+# LiveKit Server 单机开发配置（由 apps/ruoyi-vue-pro/script/livekit-poc/livekit.yaml 改写）
+# 生产部署注意：
+#   1. 修改 keys 里的 api key / secret（至少 32 位），并在业务后端保持一致；
+#   2. 公网部署把 rtc.use_external_ip 改为 true 或显式设置 node_ip 为公网 IP；
+#   3. 关闭 development，并配置 TLS（7880 前挂负载均衡/网关）。
+keys:
+  devkey: secret-poc-key-min-32-chars-required-here
+
+port: 7880
+
+rtc:
+  tcp_port: 7881
+  udp_port: 7882
+  use_external_ip: false
+  # 仅本机/单机演示可用；服务器部署请改成公网 IP 或打开 use_external_ip
+  node_ip: 127.0.0.1
+
+room:
+  empty_timeout: 300
+  departure_timeout: 20
+
+development: true
+log_level: info

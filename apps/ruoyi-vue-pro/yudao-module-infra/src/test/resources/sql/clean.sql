@@ -1,0 +1,17 @@
+DELETE FROM "infra_config";
+DELETE FROM "infra_file_config";
+DELETE FROM "infra_file";
+DELETE FROM "infra_job";
+DELETE FROM "infra_job_log";
+DELETE FROM "infra_api_access_log";
+DELETE FROM "infra_api_error_log";
+DELETE FROM "infra_file_config";
+DELETE FROM "infra_data_source_config";
+DELETE FROM "infra_codegen_table";
+DELETE FROM "infra_codegen_column";
+DELETE FROM "yudao_demo01_contact";
+DELETE FROM "yudao_demo02_category";
+DELETE FROM "yudao_demo03_course";
+DELETE FROM "yudao_demo03_grade";
+DELETE FROM "yudao_demo03_student";
+DELETE FROM "infra_file_content";

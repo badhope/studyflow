@@ -1,0 +1,141 @@
+# 架构与组合方案
+
+## 1. 总体思路
+
+用「1 个课程骨架 + 1 个考试引擎 + 若干能力组件」组合出对标学习通的核心闭环，自研只做开源补不上的薄层（班级学期、任务点、课堂互动、学情埋点、AI 编排）。
+
+```
+                          ┌──────────────────────────────┐
+                          │   网关 Nginx :8088 (子域名)    │
+                          └──────────────┬───────────────┘
+        ┌──────────────┬───────────────┼────────────────┬──────────────┐
+        ▼              ▼               ▼                ▼              ▼
+ ┌─────────────┐ ┌─────────────┐ ┌────────────┐  ┌────────────┐  ┌───────────┐
+ │  PlayEdu    │ │ SurveyKing  │ │ kkFileView │  │ SRS/LiveKit│  │  RAGFlow  │
+ │ 课程/章节/  │ │ 题库/组卷/  │ │ 文档预览   │  │ 直播/连麦  │  │ AI 知识库 │
+ │ 视频/学员/  │ │ 考试/问卷/  │ │            │  │            │  │ (可选)    │
+ │ 学习进度    │ │ 投票/刷题   │ │            │  │            │  │           │
+ └──────┬──────┘ └──────┬──────┘ └────────────┘  └────────────┘  └─────┬─────┘
+        │               │                                             │
+        └───────────────┴──────────── 自研薄层 integration/ ───────────┘
+        班级与学期 · 任务点 · 课堂互动(签到/选人/抢答/投屏) · 统一埋点 · 账号映射 · AI 编排
+        │
+   MySQL(playedu) · SurveyKing 存储 · 对象存储/文件 · RAGFlow 自带栈
+```
+
+## 2. 学习通能力 → 组合模块映射
+
+| 学习通能力 | 现在由谁承接 | 状态 |
+|---|---|---|
+| 课程、章节、视频、资料、学习进度 | PlayEdu | 现成可用 |
+| 题库、组卷、考试、自动/人工评分、成绩单、证书 | SurveyKing | 现成可用 |
+| 问卷、投票、刷题 | SurveyKing | 现成可用（课堂投票可直接复用） |
+| 文档在线预览（doc/xls/ppt/pdf/ofd…） | kkFileView | 现成可用 |
+| 直播推流 / 录播 / 连麦 | SRS + LiveKit | 现成可搭 |
+| AI 助教知识库 / 文档问答 | RAGFlow | 现成可搭 |
+| 后台权限 / 多租户 / 代码生成 | ruoyi-vue-pro | 可选脚手架 |
+| 班级与学期 | 自研薄层 | 待开发 |
+| 任务点完成规则 | 自研薄层（读 PlayEdu 学习记录） | 待开发 |
+| 签到（扫码/数字/手势/定位）、选人、抢答、投屏 | 自研薄层 | 待开发 |
+| 统一学情事件表 / 预警 / 成绩合成 | 自研薄层 | 待开发 |
+| 统一账号 / 单点登录 | 自研薄层 | 待开发 |
+| 通知公告 / 课程群聊 | 自研或接入微信服务号 | 待开发 |
+
+## 3. 端口规划
+
+| 服务 | 宿主机端口 | 容器端口 | 说明 |
+|---|---|---|---|
+| PlayEdu API | 9700 | 9898 | 后端接口 |
+| PlayEdu PC | 9800 | 9800 | 学员 PC 端（内置 Nginx，`/api/` 反代到 9898） |
+| PlayEdu H5 | 9801 | 9801 | 学员手机端 |
+| PlayEdu Admin | 9900 | 9900 | 管理后台，默认 `admin@playedu.xyz / playedu` |
+| SurveyKing | 1991 | 1991 | 默认 `admin / 123456`，首次登录强制改强密码 |
+| kkFileView | 8012 | 8012 | 文档预览 REST |
+| SRS | 1935 / 1985 / 8080 / 8000udp / 10080udp | 同左 | RTMP / API / HLS-HTTP-FLV / WebRTC |
+| LiveKit | 7880 / 7881 / 7882udp | 同左 | 信令 / WebRTC TCP / WebRTC UDP |
+| 网关 Nginx | 8088 | 80 | 子域名路由，见 `deploy/nginx/nginx.conf` |
+| RAGFlow（单独 compose） | 9080 / 9380 / 9381 | 80 / 9380 / 9381 | 需改 `apps/ragflow/docker/.env` 避开 80 与 9380 冲突 |
+| ruoyi-vue-pro（单独 compose） | 48080 + 前端端口 | — | 其官方 compose 用 48080，前端 Nginx 默认 80，注意与 RAGFlow 冲突 |
+
+## 4. 集成路线（由浅入深）
+
+### Phase 0 · 各自可跑（本次已完成）
+- 七个上游代码克隆到 `apps/`
+- 统一 `deploy/docker-compose.yml`（core / live / gateway 三个 profile）
+- 统一网关 + 服务导航页 + 许可证台账 + 运行手册
+
+### Phase 1 · 统一账号
+- 主账号用 PlayEdu 的 `user` 表；自研 `integration` 服务维护映射表 `integration_user_link`。
+- 登录态：PlayEdu 用 sa-token JWT；SurveyKing 用 `sk.security.jwt`。集成服务用两套密钥双边签发，或做 OAuth2 授权码代理登录。
+- 入口统一走网关子域名，登录后写共享 Cookie（同父域 `.study.localhost`）。
+
+### Phase 2 · 课程 ↔ 考试绑定
+- 表 `integration_course_exam(course_id, exam_project_id, publish_at, due_at)`。
+- 教师在 PlayEdu 课程页点「创建考试」→ 集成服务调用 SurveyKing 项目接口建卷并回填 ID。
+- 学生从课程进入考试；交卷后 SurveyKing 回调集成服务，把成绩写入 `integration_grade`。
+
+### Phase 3 · 任务点与统一学情
+- 任务点规则表 `course_task_point(course_id, source, source_id, rule)`：
+  - `source = playedu_hour`：视频看到 90% / 学习时长达标
+  - `source = surveyking_exam`：交卷且 ≥ 及格分
+  - `source = doc`：文档预览翻到末页
+  - `source = classroom`：签到 / 随堂测参与
+- 所有行为写入统一事件表 `learn_event`，学情大盘、预警、成绩合成只读这张表。
+
+### Phase 4 · 课堂互动薄层
+- 独立模块（建议 Spring Boot + WebSocket 或 Node/Go 轻服务），不侵入 PlayEdu。
+- 能力：4 种签到（二维码/数字/手势/定位）、随机选人、抢答、投票（复用 SurveyKing 问卷）、随堂测（复用 SurveyKing 题库）、分组、投屏端。
+- 每次活动一个 session 状态机；投屏端只是同一 session 的只读视图。
+
+### Phase 5 · AI 编排
+- 每门课在 RAGFlow 建一个知识库（课件/讲义入库），AI 助教只答本课内容并带引用。
+- AI 出题：优先用 SurveyKing 自带 OpenAI 兼容接口（接 DeepSeek / Qwen）。
+- AI 批改：主观题给「建议分 + 理由」，教师确认后生效。
+
+## 5. 自研薄层数据模型（草案，放 `integration/`）
+
+```sql
+-- 统一账号映射
+CREATE TABLE integration_user_link (
+  id              BIGINT PRIMARY KEY AUTO_INCREMENT,
+  platform_user_id BIGINT NOT NULL COMMENT 'PlayEdu user.id',
+  system          VARCHAR(32) NOT NULL COMMENT 'surveyking / ragflow / ...',
+  external_user_id VARCHAR(64) NOT NULL,
+  created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uk_user_system (platform_user_id, system),
+  UNIQUE KEY uk_system_external (system, external_user_id)
+);
+
+-- 课程与考试绑定
+CREATE TABLE integration_course_exam (
+  id              BIGINT PRIMARY KEY AUTO_INCREMENT,
+  course_id       BIGINT NOT NULL,
+  exam_project_id VARCHAR(64) NOT NULL,
+  publish_at      DATETIME NULL,
+  due_at          DATETIME NULL,
+  created_by      BIGINT NOT NULL,
+  created_at      DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uk_course_exam (course_id, exam_project_id)
+);
+
+-- 统一学情事件
+CREATE TABLE learn_event (
+  id          BIGINT PRIMARY KEY AUTO_INCREMENT,
+  tenant_id   BIGINT NOT NULL DEFAULT 1,
+  course_id   BIGINT NOT NULL,
+  user_id     BIGINT NOT NULL,
+  event_type  VARCHAR(32) NOT NULL COMMENT 'video_progress / doc_view / exam_submit / sign_in / answer ...',
+  payload     JSON NULL,
+  occurred_at DATETIME(3) NOT NULL,
+  KEY idx_course_user_time (course_id, user_id, occurred_at),
+  KEY idx_event_type_time (event_type, occurred_at)
+);
+```
+
+## 6. 已知缺口与风险
+
+- 课堂互动（签到/选人/抢答/投屏）没有任何可商用开源现成件，必须自研，是差异化也是最大工作量。
+- PlayEdu 开源版没有考试、没有文档预览，正好由 SurveyKing 与 kkFileView 补，但「课程页嵌入」需要自己写前端插件或走网关跳转。
+- SurveyKing 官方 Docker 镜像默认内置 H2（单机演示够用），多实例/备份请按官方文档切 MySQL。
+- RAGFlow 栈重（ES / MySQL / MinIO / ClickHouse，4C16G 起步），建议单独一台机器或至少独立 compose，不要和核心栈挤在 8G 机器上。
+- 网关子域名本地用 `*.localhost` 可直接解析；生产环境换成 `study.example.com` 等正式域名并配 HTTPS。

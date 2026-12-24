@@ -1,0 +1,66 @@
+package cn.iocoder.yudao.module.member.service.address;
+
+import cn.iocoder.yudao.module.member.controller.app.address.vo.AppAddressSaveReqVO;
+import cn.iocoder.yudao.module.member.dal.dataobject.address.MemberAddressDO;
+
+import javax.validation.Valid;
+import java.util.List;
+
+/**
+ * 用户收件地址 Service 接口
+ *
+ * @author 芋道源码
+ */
+public interface AddressService {
+
+    /**
+     * 新增用户收件地址
+     *
+     * @param userId 用户编号
+     * @param createReqVO 新增信息
+     * @return 编号
+     */
+    Long createAddress(Long userId, @Valid AppAddressSaveReqVO createReqVO);
+
+    /**
+     * 更新用户收件地址
+     *
+     * @param userId 用户编号
+     * @param updateReqVO 更新信息
+     */
+    void updateAddress(Long userId, @Valid AppAddressSaveReqVO updateReqVO);
+
+    /**
+     * 删除用户收件地址
+     *
+     * @param userId 用户编号
+     * @param id 编号
+     */
+    void deleteAddress(Long userId, Long id);
+
+    /**
+     * 查询用户收件地址
+     *
+     * @param userId 用户编号
+     * @param id 编号
+     * @return 用户收件地址
+     */
+    MemberAddressDO getAddress(Long userId, Long id);
+
+    /**
+     * 查询用户收件地址列表
+     *
+     * @param userId 用户编号
+     * @return 用户收件地址列表
+     */
+    List<MemberAddressDO> getAddressList(Long userId);
+
+    /**
+     * 查询用户默认的收件地址
+     *
+     * @param userId 用户编号
+     * @return 用户收件地址
+     */
+    MemberAddressDO getDefaultUserAddress(Long userId);
+
+}

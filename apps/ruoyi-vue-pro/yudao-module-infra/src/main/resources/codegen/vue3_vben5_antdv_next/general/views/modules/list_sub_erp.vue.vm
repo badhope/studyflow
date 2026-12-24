@@ -1,0 +1,341 @@
+#set ($subTable = $subTables.get($subIndex))##当前表
+#set ($subColumns = $subColumnsList.get($subIndex))##当前字段数组
+#set ($subJoinColumn = $subJoinColumns.get($subIndex))##当前 join 字段
+#set ($subSimpleClassName = $subSimpleClassNames.get($subIndex))
+#set ($subJoinColumn = $subJoinColumns.get($subIndex))##当前 join 字段
+#set ($subSimpleClassName_strikeCase = $subSimpleClassName_strikeCases.get($subIndex))
+#set ($SubJoinColumnName = $subJoinColumn.javaField.substring(0,1).toUpperCase() + ${subJoinColumn.javaField.substring(1)})##首字母大写
+#if (${subJoinColumn.javaType.toLowerCase()} == "string")#set ($subJoinTsType = "string")#else#set ($subJoinTsType = "number")#end##关联字段的 TS 类型
+## ERP 子表分页只按主表编号查询（后端为 PageParam + 关联字段），所以不生成搜索栏
+<script lang="ts" setup>
+import type { ${subSimpleClassName} } from '#/api/${frontModuleName}/${frontBusinessName}';
+
+#if ($table.templateType == 11)## erp
+import { reactive, ref, h, nextTick, watch, onMounted } from 'vue';
+#else
+import { ref, nextTick, watch } from 'vue';
+#end
+
+import { DICT_TYPE } from '@vben/constants';
+
+import { DictTag } from '#/components/dict-tag';
+import { VxeColumn, VxeTable } from '#/adapter/vxe-table';
+import { formatDateTime } from '@vben/utils';
+
+#if ($table.templateType == 11)## erp
+import { confirm, useVbenModal } from '@vben/common-ui';
+import { useTableToolbar, VbenVxeTableToolbar } from '@vben/plugins/vxe-table';
+import ${subSimpleClassName}Form from './${subSimpleClassName_strikeCase}-form.vue';
+import { Button, Card, message, Pagination } from 'antdv-next';
+import { Plus#if ($deleteBatchEnable), Trash2#end } from '@vben/icons';
+import { $t } from '#/locales';
+#else
+import { Card } from 'antdv-next';
+#end
+
+#if ($table.templateType == 11)## erp
+import { delete${subSimpleClassName},#if ($deleteBatchEnable) delete${subSimpleClassName}List,#end get${subSimpleClassName}Page } from '#/api/${frontModuleName}/${frontBusinessName}';
+#if ($deleteBatchEnable)
+import { isEmpty } from '@vben/utils';
+#end
+#else
+#if ($subTable.subJoinMany)## 一对多
+import { get${subSimpleClassName}ListBy${SubJoinColumnName} } from '#/api/${frontModuleName}/${frontBusinessName}';
+#else
+import { get${subSimpleClassName}By${SubJoinColumnName} } from '#/api/${frontModuleName}/${frontBusinessName}';
+#end
+#end
+
+const props = defineProps<{
+  ${subJoinColumn.javaField}?: ${subJoinTsType} // ${subJoinColumn.columnComment}（主表的关联字段）
+}>()
+
+const loading = ref(true) // 列表的加载中
+const list = ref<${subSimpleClassName}[]>([]) // 列表的数据
+#if ($table.templateType == 11)## erp
+const total = ref(0) // 列表的总页数
+#end
+#if ($table.templateType == 11)## erp
+const queryParams = reactive({
+  pageNo: 1,
+  pageSize: 10,
+})
+#end
+/** 刷新子表 */
+async function handleRefresh() {
+  loading.value = true
+  try {
+    if (!props.${subJoinColumn.javaField}) {
+      // 主表为空时，清空旧数据
+      list.value = [];
+#if ($table.templateType == 11)## erp
+      total.value = 0;
+#end
+      return;
+    }
+## 特殊：树表专属逻辑（树不需要分页接口）
+      #if ($table.templateType == 11)## erp
+        const data = await get${subSimpleClassName}Page({
+          ...queryParams,
+          ${subJoinColumn.javaField}: props.${subJoinColumn.javaField},
+        })
+        list.value = data.list
+        total.value = data.total
+      #else
+          #if ($subTable.subJoinMany)## 一对多
+           list.value = await get${subSimpleClassName}ListBy${SubJoinColumnName}(props.${subJoinColumn.javaField}!);
+          #else
+           const data = await get${subSimpleClassName}By${SubJoinColumnName}(props.${subJoinColumn.javaField}!);
+           list.value = data ? [data] : [];
+          #end
+      #end
+  } finally {
+    loading.value = false
+  }
+}
+
+#if ($table.templateType == 11)## erp
+const [FormModal, formModalApi] = useVbenModal({
+  connectedComponent: ${subSimpleClassName}Form,
+  destroyOnClose: true,
+});
+
+/** 新增或编辑${subTable.classComment} */
+function handleForm(id?: number) {
+  if (!props.${subJoinColumn.javaField}){
+    message.warning("请先选择一个${table.classComment}!")
+    return
+  }
+  formModalApi.setData({ id, ${subJoinColumn.javaField}: props.${subJoinColumn.javaField} }).open();
+}
+
+/** 删除${subTable.classComment} */
+async function handleDelete(row: ${subSimpleClassName}) {
+  await confirm($t('ui.actionMessage.deleteConfirm', [row.id]));
+  const hideLoading = message.loading({
+    content: $t('ui.actionMessage.deleting', [row.id]),
+    duration: 0,
+  });
+  try {
+    // 发起删除
+    await delete${subSimpleClassName}(row.id!);
+    message.success($t('ui.actionMessage.deleteSuccess', [row.id]));
+    // 刷新子表
+    await handleRefresh();
+  } finally {
+    hideLoading();
+  }
+}
+
+#if ($deleteBatchEnable)
+/** 批量删除${subTable.classComment} */
+async function handleDeleteBatch() {
+  await confirm($t('ui.actionMessage.deleteBatchConfirm'));
+  const hideLoading = message.loading({
+    content: $t('ui.actionMessage.deleting'),
+    duration: 0,
+  });
+  try {
+    // 发起批量删除
+    await delete${subSimpleClassName}List(checkedIds.value);
+    checkedIds.value = [];
+    message.success($t('ui.actionMessage.deleteSuccess'));
+    // 刷新子表
+    await handleRefresh();
+  } finally {
+    hideLoading();
+  }
+}
+
+const checkedIds = ref<number[]>([]); // 勾选的${subTable.classComment}编号
+
+/** 记录勾选的${subTable.classComment}编号 */
+function handleRowCheckboxChange({
+  records,
+}: {
+  records: ${subSimpleClassName}[];
+}) {
+  checkedIds.value = records.map((item) => item.id!);
+}
+#end
+#end
+
+/** 随主表的关联字段加载${subTable.classComment}，主表为空时清空旧数据 */
+watch(
+  () => props.${subJoinColumn.javaField},
+  async () => {
+#if ($table.templateType == 11 && $deleteBatchEnable)## erp
+    checkedIds.value = [];
+#end
+#if ($table.templateType == 11)## erp
+    queryParams.pageNo = 1;
+#end
+    await nextTick();
+    await handleRefresh()
+  },
+#if ($table.templateType != 11)## erp 由 onMounted 首次加载
+  { immediate: true },
+#end
+);
+
+#if ($table.templateType == 11)## erp
+/** 初始化 */
+const { tableToolbarRef, tableRef } = useTableToolbar();
+function setTableToolbarRef(el: any) {
+  tableToolbarRef.value = el;
+}
+function setTableRef(el: any) {
+  tableRef.value = el;
+}
+onMounted(handleRefresh);
+#end
+</script>
+
+<template>
+    #if ($table.templateType == 11)## erp
+      <FormModal @success="handleRefresh" />
+      <div class="h-[600px]">
+        <!-- 列表 -->
+        <Card title="${subTable.classComment}列表">
+          <template #extra>
+            <VbenVxeTableToolbar
+                :ref="setTableToolbarRef"
+                :search="false"
+            >
+              <Button
+                  class="ml-2"
+                  :icon="h(Plus)"
+                  type="primary"
+                  @click="handleForm()"
+                  v-access:code="['${permissionPrefix}:create']"
+              >
+                {{ $t('ui.actionTitle.create', ['${subTable.classComment}']) }}
+              </Button>
+                #if ($deleteBatchEnable)
+                  <Button
+                      :icon="h(Trash2)"
+                      type="primary"
+                      danger
+                      class="ml-2"
+                      :disabled="isEmpty(checkedIds)"
+                      @click="handleDeleteBatch"
+                      v-access:code="['${table.moduleName}:${simpleClassName_strikeCase}:delete']"
+                  >
+                    批量删除
+                  </Button>
+                #end
+            </VbenVxeTableToolbar>
+          </template>
+          <VxeTable
+              :ref="setTableRef"
+              :data="list"
+              show-overflow
+              :loading="loading"
+              #if ($deleteBatchEnable)
+              @checkboxAll="handleRowCheckboxChange"
+              @checkboxChange="handleRowCheckboxChange"
+              #end
+          >
+              #if ($deleteBatchEnable)
+                <VxeColumn type="checkbox" width="40" />
+              #end
+              #foreach($column in $subColumns)
+                  #if ($column.listOperationResult)
+                      #set ($dictType=$column.dictType)
+                      #set ($javaField = $column.javaField)
+                      #set ($comment=$column.columnComment)
+                      #if ($column.javaType == "LocalDateTime")## 时间类型
+                        <VxeColumn field="${javaField}" title="${comment}" align="center">
+                          <template #default="{row}">
+                            {{formatDateTime(row.${javaField})}}
+                          </template>
+                        </VxeColumn>
+                      #elseif($column.dictType && "" != $column.dictType)## 数据字典
+                        <VxeColumn field="${javaField}" title="${comment}" align="center">
+                          <template #default="{row}">
+                            #if ($codegenHelper.isCollection($column))## 集合字段：逐个展示字典标签
+                            <dict-tag v-for="item in row.${javaField} || []" :key="item" :type="DICT_TYPE.$dictType.toUpperCase()" :value="item" />
+                            #else
+                            <dict-tag :type="DICT_TYPE.$dictType.toUpperCase()" :value="row.${javaField}" />
+                            #end
+                          </template>
+                        </VxeColumn>
+                      #elseif ($table.templateType == 2 && $javaField == $treeNameColumn.javaField)
+                        <VxeColumn field="${javaField}" title="${comment}" align="center"  tree-node/>
+                      #else
+                        <VxeColumn field="${javaField}" title="${comment}" align="center" />
+                      #end
+                  #end
+              #end
+            <VxeColumn field="operation" title="操作" align="center">
+              <template #default="{row}">
+                <Button
+                    size="small"
+                    type="link"
+                    @click="handleForm(row.id)"
+                    v-access:code="['${permissionPrefix}:update']"
+                >
+                  {{ $t('ui.actionTitle.edit') }}
+                </Button>
+                <Button
+                    size="small"
+                    type="link"
+                    danger
+                    class="ml-2"
+                    @click="handleDelete(row)"
+                    v-access:code="['${permissionPrefix}:delete']"
+                >
+                  {{ $t('ui.actionTitle.delete') }}
+                </Button>
+              </template>
+            </VxeColumn>
+          </VxeTable>
+          <!-- 分页 -->
+          <div class="mt-2 flex justify-end">
+            <Pagination
+                :total="total"
+                v-model:current="queryParams.pageNo"
+                v-model:page-size="queryParams.pageSize"
+                show-size-changer
+                @change="handleRefresh"
+            />
+          </div>
+        </Card>
+      </div>
+    #else
+    <Card title="${subTable.classComment}列表">
+      <VxeTable
+          :data="list"
+          show-overflow
+          :loading="loading"
+      >
+          #foreach($column in $subColumns)
+              #if ($column.listOperationResult)
+                  #set ($dictType=$column.dictType)
+                  #set ($javaField = $column.javaField)
+                  #set ($comment=$column.columnComment)
+                  #if ($column.javaType == "LocalDateTime")## 时间类型
+                    <VxeColumn field="${javaField}" title="${comment}" align="center">
+                      <template #default="{row}">
+                        {{formatDateTime(row.${javaField})}}
+                      </template>
+                    </VxeColumn>
+                  #elseif($column.dictType && "" != $column.dictType)## 数据字典
+                    <VxeColumn field="${javaField}" title="${comment}" align="center">
+                      <template #default="{row}">
+                        #if ($codegenHelper.isCollection($column))## 集合字段：逐个展示字典标签
+                        <dict-tag v-for="item in row.${javaField} || []" :key="item" :type="DICT_TYPE.$dictType.toUpperCase()" :value="item" />
+                        #else
+                        <dict-tag :type="DICT_TYPE.$dictType.toUpperCase()" :value="row.${javaField}" />
+                        #end
+                      </template>
+                    </VxeColumn>
+                  #else
+                    <VxeColumn field="${javaField}" title="${comment}" align="center" />
+                  #end
+              #end
+          #end
+      </VxeTable>
+    </Card>
+    #end
+</template>

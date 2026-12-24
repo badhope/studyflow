@@ -1,0 +1,38 @@
+# 许可证台账（逐个核对仓库内 LICENSE 文件）
+
+> 核验时间：2026-12-24。以下结论基于克隆下来的上游源码原始 LICENSE 文件与 README 附加条款，仅作工程记录，不构成法律意见；正式对外商用前建议法务复核。
+
+## 可闭源商用（宽松许可）
+
+| 项目 | 目录 | 上游 | Commit | LICENSE 协议 | 商用结论与附加义务 |
+|---|---|---|---|---|---|
+| PlayEdu | `apps/playedu` | gitee.com/playeduxyz/playedu | `1d4b22d`（2026-10-11） | Apache-2.0 | 可闭源商用。README「使用须知」额外要求：① 保留版权与开源说明文件；② 页面与代码中必须保留 “Designed By PlayEdu” 版权标识和官网链接；③ 每次修改需在代码中加备注记录改了什么 |
+| SurveyKing 卷王 | `apps/surveyking` | gitee.com/surveyking/surveyking | `d7f3b00`（2026-08-26） | MIT | 可闭源商用，保留版权与许可声明即可 |
+| kkFileView | `apps/kkfileview` | gitee.com/kekingcn/file-online-preview | `3b82689`（2026-10-08） | Apache-2.0 | 可闭源商用。注意：CAD 预览依赖 `aspose-cad` 测试版，商用需自行购买授权或关闭 CAD 预览；bpmn 预览组件保留水印 |
+| SRS | `apps/srs` | gitee.com/ossrs/srs | `846bc13`（2025-09-18） | MIT | 可闭源商用；部分第三方依赖按各自协议 |
+| LiveKit | `apps/livekit` | github.com/livekit/livekit | `98929e9`（2026-12-23） | Apache-2.0 | 可闭源商用，保留 LICENSE 与 NOTICE |
+| RAGFlow | `apps/ragflow` | gitee.com/infiniflow/ragflow | `149f743`（2026-12-23） | Apache-2.0 | 可闭源商用，保留版权与许可声明 |
+| ruoyi-vue-pro（芋道） | `apps/ruoyi-vue-pro` | gitee.com/zhijiantianya/ruoyi-vue-pro | `a7aa39b`（2026-12-24） | MIT | 可闭源商用，保留版权与许可声明即可 |
+
+## 已排除（GPL / AGPL / 需商业授权，未克隆）
+
+| 项目 | 原因 |
+|---|---|
+| Moodle | GPL-3.0，强传染，闭源分发改造版需开源 |
+| Canvas LMS | AGPL-3.0，网络服务也触发开源义务 |
+| Open edX | AGPL-3.0，且多服务运维重 |
+| Frappe LMS | AGPL-3.0 |
+| ClassroomIO | AGPL-3.0 |
+| DWSurvey | 新版仓库标注 AGPL-3.0 |
+| SmartKBS | AGPL-3.0 |
+| 学之思 xzs | AGPL-3.0，且 README 写明「仅个人学习，商用需购买授权」 |
+| EduSoho | 自定义《EduSoho 授权协议 V1.0》，商用须取得授权 |
+
+## 合规检查清单（交付前逐项过）
+
+- [ ] `apps/playedu` 未删除 / 未篡改任何版权标识、官网链接与 LICENSE
+- [ ] 对 `apps/playedu` 的每处改动都在代码中写了修改备注（可在文件头加 `// MODIFIED: 原因`）
+- [ ] `apps/livekit` 的 `NOTICE` 文件保留
+- [ ] kkFileView 未启用 CAD 预览（或已自购 aspose-cad 授权）
+- [ ] 所有上游仓库的 LICENSE 文件随源码一起保留
+- [ ] 对外产品未移除 SurveyKing / PlayEdu 的版权与许可声明
