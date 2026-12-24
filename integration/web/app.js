@@ -127,6 +127,13 @@
       case 'quiz_close': return `${who} 结束了测验「${esc(p.title || '')}」`;
       case 'quiz_reopen': return `${who} 重新开放了测验「${esc(p.title || '')}」`;
       case 'quiz_delete': return `${who} 删除了测验「${esc(p.title || '')}」`;
+      case 'exam_create': return `${who} 创建了正式考试「${esc(p.title || '')}」，共 ${p.questionCount ?? '-'} 题${p.publish ? '（已发布）' : '（草稿）'}`;
+      case 'exam_publish': return `${who} 发布了正式考试「${esc(p.title || '')}」`;
+      case 'exam_close': return `${who} 结束了正式考试「${esc(p.title || '')}」`;
+      case 'exam_start': return `${who} 开始作答正式考试「${esc(p.title || '')}」`;
+      case 'exam_submit': return `${who} 交卷「${esc(p.title || '')}」，得分 ${p.score ?? '-'} / ${p.totalScore ?? '-'} 分${p.passed ? '（及格）' : ''}`;
+      case 'exam_reset': return `${who} 重置了${p.userName ? ` ${esc(p.userName)} ` : '学员'}的考试「${esc(p.title || '')}」，可重新作答`;
+      case 'exam_delete': return `${who} 删除了正式考试「${esc(p.title || '')}」`;
       case 'homework_create': return `${who} 发布了作业「${esc(p.title || '')}」`;
       case 'homework_submit': return `${who} ${p.resubmit ? '重新提交' : '提交'}了作业「${esc(p.title || '')}」`;
       case 'homework_grade': return `${who} 批改了作业「${esc(p.title || '')}」，得分 ${p.score ?? '-'} 分`;
@@ -286,6 +293,13 @@
           <div class="txt"><b>作业待完成 · ${pendingHomeworks.length} 个</b><span>${pendingHomeworks.map((h) => `${esc(h.className)}「${esc(h.title)}」${h.deadline ? ` 截止 ${fmtDateTime(h.deadline)}` : ''}`).join(' · ')}</span></div>
           <a class="btn warm" href="#/student/homework/${pendingHomeworks[0].id}">去做作业 →</a>
         </div>` : '';
+      const pendingExams = ov.pendingExams || [];
+      const examBanner = pendingExams.length ? `
+        <div class="quiz-banner exam">
+          <span class="qmark">考</span>
+          <div class="txt"><b>正式考试待完成 · ${pendingExams.length} 场</b><span>${pendingExams.map((x) => `${esc(x.className)}「${esc(x.title)}」${x.endAt ? ` 截止 ${fmtDateTime(x.endAt)}` : ''}`).join(' · ')} · 由 SurveyKing 考试引擎计时判分</span></div>
+          <a class="btn warm" href="#/student/exam/${pendingExams[0].id}">去考试 →</a>
+        </div>` : '';
 
       appEl.innerHTML = `
       ${topbar()}
@@ -294,7 +308,7 @@
           <div>
             <div class="eyebrow">学员工作台</div>
             <h1>${greeting()}，${esc(state.me.name)}</h1>
-            <p class="sub">${todayText()} · 课程进度、任务点与课堂签到，都在这一页</p>
+            <p class="sub">${todayText()} · 课程进度、任务点、课堂签到与正式考试，都在这一页</p>
           </div>
           <div class="hero-actions">
             <a class="btn primary" href="${esc(state.links.pc)}" target="_blank" rel="noopener">进入学习端 ↗</a>
@@ -303,6 +317,7 @@
           </div>
         </div>
         ${activeBanner}
+        ${examBanner}
         ${quizBanner}
         ${hwBanner}
         <div class="stat-grid">
@@ -365,6 +380,7 @@
       const d = await api(`/api/student/classes/${id}`);
       const cls = d.cls;
       const activeSignins = d.signins.filter((s) => s.active);
+      const exams = d.exams || [];
       const banners = activeSignins.map((s) => `
         <div class="signin-banner">
           <span class="pulse"></span>
@@ -430,6 +446,22 @@
               </div>`;
             }).join('')}</div>` : `<div class="card"><div class="empty"><div class="big">◌</div>老师还没有发布随堂测验</div></div>`}
 
+            <div class="section-title" style="margin-top:24px">正式考试 <span class="count">${exams.length}</span><span class="muted small" style="font-family:var(--sans);font-weight:400;margin-left:6px">SurveyKing 引擎 · 自动判分</span></div>
+            ${exams.length ? `<div class="card exam-list">${exams.map((e) => {
+              const my = e.my || {};
+              const open = e.state === 'open';
+              return `<div class="exam-row">
+                <div class="exam-ic">考</div>
+                <div class="grow">
+                  <div class="flex items-center gap8 wrap"><b>${esc(e.title)}</b>
+                    ${my.submitted ? (my.passed ? `<span class="tag green">已及格 · ${my.score} 分</span>` : `<span class="tag red">未及格 · ${my.score} 分</span>`) : open ? '<span class="tag amber">待完成</span>' : e.state === 'not_started' ? '<span class="tag grey">未开考</span>' : e.state === 'closed' ? '<span class="tag grey">已结束</span>' : '<span class="tag grey">已截止</span>'}
+                  </div>
+                  <div class="small muted">${esc(e.courseTitle || '未关联课程')} · ${e.questionCount} 题 · 总分 ${e.totalScore} 分 · 及格线 ${e.passScore} 分 · ${e.durationMin ? `限时 ${e.durationMin} 分钟` : '不限时'}${e.startAt ? ` · 开考 ${fmtDateTime(e.startAt)}` : ''}${e.endAt ? ` · 截止 ${fmtDateTime(e.endAt)}` : ''}${my.submitted ? ` · 我的成绩 <b>${my.score}</b> / ${my.totalScore} 分` : ''}</div>
+                </div>
+                ${my.submitted ? `<button class="btn small" data-exam-id="${e.id}">查看成绩</button>` : open ? `<button class="btn small primary" data-exam-id="${e.id}">进入考试 →</button>` : e.state === 'not_started' ? '<span class="small muted">未到开考时间</span>' : `<button class="btn small" data-exam-id="${e.id}">查看</button>`}
+              </div>`;
+            }).join('')}</div>` : `<div class="card"><div class="empty"><div class="big">◌</div>老师还没有发布正式考试</div></div>`}
+
             <div class="section-title" style="margin-top:24px">作业 <span class="count">${(d.homeworks || []).length}</span></div>
             ${(d.homeworks || []).length ? `<div class="card hw-list">${d.homeworks.map((z) => {
               const my = z.my || {};
@@ -478,7 +510,7 @@
             </div>
             <div class="card">
               <div class="card-head"><h2>学习提示</h2></div>
-              <p class="small muted" style="line-height:1.9">· 视频课时需要看完（进度 100%）才会被计入任务点；<br/>· 点「去学习」会在学习端打开对应课程；<br/>· 老师发起签到时，输入投屏上的签到码，或用手机扫投屏二维码直达签到；<br/>· 随堂测验提交后立即出分，达到及格线即自动完成对应任务点，不可重复作答；<br/>· 作业提交后、老师批改前可反复修改；老师批改达到及格线后自动完成「作业及格」任务点；<br/>· 课堂投票每人一票，投完即时看到各选项得票；主题讨论师生均可发帖与回复。</p>
+              <p class="small muted" style="line-height:1.9">· 视频课时需要看完（进度 100%）才会被计入任务点；<br/>· 点「去学习」会在学习端打开对应课程；<br/>· 老师发起签到时，输入投屏上的签到码，或用手机扫投屏二维码直达签到；<br/>· 随堂测验提交后立即出分，达到及格线即自动完成对应任务点，不可重复作答；<br/>· 作业提交后、老师批改前可反复修改；老师批改达到及格线后自动完成「作业及格」任务点；<br/>· 正式考试由 SurveyKing 引擎计时判分：点「进入考试」即开始计时，交卷立即出分并展示逐题得分与正确答案，达到及格线自动完成「考试及格」任务点；<br/>· 课堂投票每人一票，投完即时看到各选项得票；主题讨论师生均可发帖与回复。</p>
             </div>
           </aside>
         </div>
@@ -491,6 +523,7 @@
         window.open(b.dataset.href, '_blank', 'noopener');
       }));
       $$('[data-quiz-id]').forEach((b) => b.addEventListener('click', () => { location.hash = `#/student/quiz/${b.dataset.quizId}`; }));
+      $$('[data-exam-id]').forEach((b) => b.addEventListener('click', () => { location.hash = `#/student/exam/${b.dataset.examId}`; }));
       $$('[data-hw-id]').forEach((b) => b.addEventListener('click', () => { location.hash = `#/student/homework/${b.dataset.hwId}`; }));
       $$('.disc-row').forEach((r) => r.addEventListener('click', () => openDiscussionModal('student', Number(r.dataset.discId), () => renderStudentClass(id))));
       const newDiscBtn = $('#student-new-discussion');
@@ -710,6 +743,268 @@
     });
   }
 
+  // ------------------------------------------------------------------ 学员端：正式考试（v0.0.6）
+  async function renderStudentExam(id) {
+    clearTimer();
+    const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
+    const TYPE_LABEL = { single: '单选题', multiple: '多选题', judge: '判断题' };
+    let d;
+    try {
+      d = await api(`/api/student/exams/${id}`);
+    } catch (e) {
+      if (!state.me) return;
+      appEl.innerHTML = `${topbar()}<main class="page"><button class="back-link" id="back-class">← 返回工作台</button><div class="card"><div class="empty"><div class="big">!</div>${esc(e.message)}</div></div></main>`;
+      bindTopbar();
+      const b = $('#back-class'); if (b) b.addEventListener('click', () => { location.hash = '#/student'; });
+      return;
+    }
+    const { exam, questions, my, attempt, canTake, reason } = d;
+    const backHash = `#/student/class/${exam.classId}`;
+    const fmtExamTime = (sec) => {
+      if (sec == null) return '不限时';
+      const s = Math.max(0, Math.floor(sec));
+      return `${pad(Math.floor(s / 60))}:${pad(s % 60)}`;
+    };
+    const heroHead = (eyebrow, extraHtml = '') => `
+      <div class="hero">
+        <div>
+          <div class="eyebrow">${eyebrow}</div>
+          <h1>${esc(exam.title)}</h1>
+          <p class="sub">${esc(exam.className || '')} · ${esc(exam.courseTitle || '未关联课程')} · ${exam.questionCount} 道题 · 总分 ${exam.totalScore} 分 · 及格线 ${exam.passScore} 分 · ${exam.durationMin ? `限时 ${exam.durationMin} 分钟` : '不限时'}</p>
+        </div>
+        ${extraHtml}
+      </div>`;
+
+    // ---- 已交卷：成绩单 + 逐题对照 ----
+    if (my) {
+      const reviewHtml = (my.review || []).map((r, i) => `
+        <div class="q-card ${r.correct ? 'right' : 'wrong'}">
+          <div class="q-head">
+            <span class="q-no">${i + 1}</span>
+            <span class="q-stem">${esc(r.title)}</span>
+            <span class="q-score">${r.gotScore} / ${r.score} 分</span>
+            <span class="tag ${r.correct ? 'green' : 'red'}">${r.correct ? '答对' : '答错'}</span>
+          </div>
+          <div class="q-opts">
+            ${r.options.map((o, oi) => {
+              const chosen = (r.myOptionIds || []).includes(o.id);
+              return `<div class="q-opt readonly ${o.correct ? 'correct' : ''} ${chosen && !o.correct ? 'wrong' : ''}">
+                <span class="letter">${letters[oi] || oi + 1}</span><span class="grow">${esc(o.title)}</span>
+                ${o.correct ? '<span class="mark">正确答案</span>' : ''}${chosen ? '<span class="mark chosen">你的选择</span>' : ''}
+              </div>`;
+            }).join('')}
+          </div>
+          ${(r.myOptionIds || []).length === 0 ? '<div class="small muted" style="margin-top:8px">本题未作答</div>' : ''}
+          ${r.analysis ? `<div class="exam-analysis"><b>解析：</b>${esc(r.analysis)}</div>` : ''}
+        </div>`).join('');
+      appEl.innerHTML = `
+      ${topbar()}
+      <main class="page quiz-page exam-page">
+        <button class="back-link" id="back-class">← 返回班级空间</button>
+        ${heroHead('正式考试 · 成绩单', `<div class="hero-actions"><span class="tag ${my.passed ? 'green' : 'red'}" style="padding:8px 16px;font-size:14px">${my.passed ? '已及格' : '未及格'} · ${my.score} 分</span></div>`)}
+        <div class="quiz-result ${my.passed ? 'pass' : 'fail'}">
+          <div class="big-score">${my.score}<small>/ ${my.totalScore} 分</small></div>
+          <div>
+            <div class="verdict">${my.passed ? '考试及格通过' : '未达及格线'}</div>
+            <div class="small muted">及格线 ${exam.passScore} 分 · 提交于 ${fmtDateTime(my.submittedAt)}${my.durationSec != null ? ` · 用时 ${fmtDurShort(my.durationSec)}` : ''} · ${my.passed ? '已自动完成「考试及格」任务点' : '未完成对应任务点，可联系老师重置后重考'}${my.answerId ? ` · 卷王答卷 ${esc(String(my.answerId).slice(0, 8))}…` : ''}</div>
+          </div>
+        </div>
+        <div class="q-list">${reviewHtml}</div>
+        <div class="flex justify-between items-center mt16">
+          <span class="small muted">成绩与逐题得分由 SurveyKing 考试引擎判分后回传</span>
+          <button class="btn primary" id="back-class-2">返回班级空间 →</button>
+        </div>
+      </main>`;
+      bindTopbar();
+      $('#back-class').addEventListener('click', () => { location.hash = backHash; });
+      const b2 = $('#back-class-2'); if (b2) b2.addEventListener('click', () => { location.hash = backHash; });
+      return;
+    }
+
+    // ---- 未交卷且不能作答 ----
+    if (!canTake) {
+      const msg = reason === 'not_started' ? `考试尚未开始${exam.startAt ? `，开考时间 ${fmtDateTime(exam.startAt)}` : ''}`
+        : reason === 'ended' ? '考试已过截止时间，未参加本次考试'
+        : reason === 'closed' ? '老师已结束本场考试，你未参加'
+        : '当前无法参加本场考试';
+      appEl.innerHTML = `
+      ${topbar()}
+      <main class="page quiz-page exam-page">
+        <button class="back-link" id="back-class">← 返回班级空间</button>
+        ${heroHead('正式考试')}
+        <div class="card"><div class="empty"><div class="big">◌</div>${esc(msg)}<br/><span class="small">${reason === 'not_started' ? '请到开考时间后再进入考场' : '如需补考，请联系任课教师重置'}</span></div></div>
+        <div class="flex justify-end mt16"><button class="btn primary" id="back-class-2">返回班级空间 →</button></div>
+      </main>`;
+      bindTopbar();
+      $('#back-class').addEventListener('click', () => { location.hash = backHash; });
+      const b2 = $('#back-class-2'); if (b2) b2.addEventListener('click', () => { location.hash = backHash; });
+      return;
+    }
+
+    // ---- 尚未开始（或上次计时已耗尽）：考前须知 + 开始按钮 ----
+    const activeAttempt = attempt && !attempt.expired;
+    if (!activeAttempt) {
+      appEl.innerHTML = `
+      ${topbar()}
+      <main class="page quiz-page exam-page">
+        <button class="back-link" id="back-class">← 返回班级空间</button>
+        ${heroHead('正式考试 · 考前须知')}
+        ${exam.description ? `<div class="card hw-desc"><div class="card-head"><h2>考试说明</h2></div><div class="hw-text">${esc(exam.description).replace(/\n/g, '<br/>')}</div></div>` : ''}
+        <div class="card exam-intro">
+          <div class="card-head"><h2>作答规则</h2><span class="hint">由 SurveyKing 考试引擎计时与判分</span></div>
+          <div class="exam-facts">
+            <div><span>题量</span><b>${exam.questionCount}<small>题</small></b></div>
+            <div><span>总分</span><b>${exam.totalScore}<small>分</small></b></div>
+            <div><span>及格线</span><b>${exam.passScore}<small>分</small></b></div>
+            <div><span>限时</span><b>${exam.durationMin ? `${exam.durationMin}<small>分钟</small>` : '不限时'}</b></div>
+            <div><span>开考时间</span><b class="sm">${exam.startAt ? fmtDateTime(exam.startAt) : '立即'}</b></div>
+            <div><span>截止时间</span><b class="sm">${exam.endAt ? fmtDateTime(exam.endAt) : '不限'}</b></div>
+          </div>
+          <ul class="exam-rules">
+            <li>题型为单选题、多选题、判断题，系统自动判分；交卷后立即出分，并可查看逐题得分与正确答案。</li>
+            <li>点击「开始答题」即开始计时${exam.durationMin ? `，限时 ${exam.durationMin} 分钟` : ''}；中途离开页面计时不会暂停。</li>
+            <li>倒计时结束将自动交卷（只提交已选答案）；请务必在时限内手动交卷。</li>
+            <li>达到及格线 ${exam.passScore} 分即自动完成对应「考试及格」任务点；每人仅有一次作答机会，如需重考请联系老师重置。</li>
+            ${attempt && attempt.expired ? '<li style="color:var(--red)">你上次的作答计时已耗尽且未交卷，重新开始将重新计时。</li>' : ''}
+          </ul>
+          <div class="flex justify-between items-center gap12 wrap mt12">
+            <span class="small muted">准备好后再点击开始，避免误触开考</span>
+            <button class="btn primary" id="start-exam-btn" style="padding:10px 26px">开始答题 →</button>
+          </div>
+        </div>
+      </main>`;
+      bindTopbar();
+      $('#back-class').addEventListener('click', () => { location.hash = backHash; });
+      $('#start-exam-btn').addEventListener('click', async () => {
+        const btn = $('#start-exam-btn');
+        btn.disabled = true;
+        try {
+          await api(`/api/student/exams/${id}/start`, { method: 'POST' });
+          renderStudentExam(id);
+        } catch (e) { toast(e.message, 'error'); btn.disabled = false; }
+      });
+      return;
+    }
+
+    // ---- 作答中：试卷 + 倒计时 ----
+    const questionHtml = questions.map((qq, i) => {
+      const isMulti = qq.type === 'multiple';
+      return `<div class="q-card exam-q" data-q="${i}">
+        <div class="q-head">
+          <span class="q-no">${i + 1}</span>
+          <span class="q-stem">${esc(qq.title)}</span>
+          <span class="tag teal">${TYPE_LABEL[qq.type] || '题目'}</span>
+          <span class="q-score">${qq.score} 分</span>
+        </div>
+        <div class="q-opts">
+          ${qq.options.map((opt, oi) => `<label class="q-opt">
+            <input type="${isMulti ? 'checkbox' : 'radio'}" name="q_${i}" value="${esc(opt.id)}" />
+            <span class="letter">${letters[oi] || oi + 1}</span><span class="grow">${esc(opt.title)}</span>
+          </label>`).join('')}
+        </div>
+        ${isMulti ? '<div class="small muted" style="margin-top:6px">多选题：全部选对才得分，少选、错选均不得分</div>' : ''}
+      </div>`;
+    }).join('');
+
+    appEl.innerHTML = `
+    ${topbar()}
+    <main class="page quiz-page exam-page">
+      ${heroHead('正式考试 · 作答中', `<div class="hero-actions"><div class="exam-clock" id="exam-clock"><span>剩余时间</span><b id="exam-countdown">--:--</b></div></div>`)}
+      <form id="exam-form" autocomplete="off">
+        <div class="q-list">${questionHtml}</div>
+        <div class="quiz-submit-bar">
+          <span class="small muted">共 ${questions.length} 题 · 满分 ${exam.totalScore} 分 · 及格线 ${exam.passScore} 分 · 交卷后由 SurveyKing 立即判分，不可修改</span>
+          <button class="btn primary" type="submit" id="exam-submit-btn" style="padding:10px 26px">交卷</button>
+        </div>
+      </form>
+    </main>`;
+    bindTopbar();
+
+    const collect = (form) => {
+      const answers = {};
+      questions.forEach((qq, i) => {
+        if (qq.type === 'multiple') {
+          const vals = $$(`input[name="q_${i}"]:checked`, form).map((el) => el.value);
+          if (vals.length) answers[qq.id] = vals;
+        } else {
+          const el = form.querySelector(`input[name="q_${i}"]:checked`);
+          if (el) answers[qq.id] = el.value;
+        }
+      });
+      return answers;
+    };
+    let submitting = false;
+    const submitExam = async (answers, auto = false) => {
+      if (submitting) return;
+      submitting = true;
+      const btn = $('#exam-submit-btn');
+      if (btn) btn.disabled = true;
+      try {
+        const r = await api(`/api/student/exams/${id}/submit`, { method: 'POST', body: { answers } });
+        clearTimer();
+        toast(`交卷成功，得分 ${r.score} / ${r.totalScore} 分${r.passed ? ' · 已及格' : ' · 未达及格线'}`, r.passed ? 'ok' : '');
+        renderStudentExam(id);
+      } catch (e) {
+        toast(e.message, 'error');
+        submitting = false;
+        if (btn) btn.disabled = false;
+        if (auto) renderStudentExam(id);
+      }
+    };
+    const form = $('#exam-form');
+    form.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      for (let i = 0; i < questions.length; i++) {
+        const qq = questions[i];
+        const checked = $$(`input[name="q_${i}"]:checked`, form);
+        if (checked.length === 0) {
+          toast(`请先完成第 ${i + 1} 题`, 'error');
+          const card = form.querySelector(`[data-q="${i}"]`);
+          if (card) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          return;
+        }
+      }
+      submitExam(collect(form), false);
+    });
+
+    // 倒计时：服务端剩余秒数为准，本页内递减；剩 60 秒变红提醒；归零自动交卷
+    clearTimer();
+    const startLeft = attempt.remainingSec == null ? null : Math.max(0, Math.floor(attempt.remainingSec));
+    const clockEl = $('#exam-clock');
+    if (startLeft == null) {
+      if (clockEl) clockEl.classList.add('untimed');
+      const cd = $('#exam-countdown'); if (cd) cd.textContent = '不限时';
+    } else {
+      let left = startLeft;
+      const paint = () => {
+        const cd = $('#exam-countdown');
+        if (cd) cd.textContent = fmtExamTime(left);
+        if (clockEl) {
+          clockEl.classList.toggle('urgent', left <= 60);
+          clockEl.classList.toggle('calm', left > 60);
+        }
+      };
+      paint();
+      let tick = 0;
+      state.timer = setInterval(() => {
+        tick += 1;
+        if (tick % 12 === 0) {
+          // 每 12 秒与服务端校准一次剩余时间，抵消锁屏/休眠造成的计时漂移
+          api(`/api/student/exams/${id}`).then((fresh) => {
+            if (fresh && fresh.attempt && fresh.attempt.remainingSec != null) left = Math.min(left, Math.max(0, Math.floor(fresh.attempt.remainingSec)));
+          }).catch(() => {});
+        }
+        left -= 1;
+        paint();
+        if (left <= 0) {
+          clearTimer();
+          toast('考试时间到，正在自动交卷…', 'error');
+          submitExam(collect(form), true);
+        }
+      }, 1000);
+    }
+  }
+
   // ------------------------------------------------------------------ 教师端
   async function renderTeacherHome() {
     clearTimer();
@@ -927,6 +1222,266 @@
         onDone();
       } catch (e) { toast(e.message, 'error'); btn.disabled = false; }
     });
+  }
+
+  // ------------------------------------------------------------------ 正式考试弹窗（v0.0.6）
+  function openExamBuilder(classId, courses, onDone) {
+    if (!courses.length) { toast('请先为班级绑定课程', 'error'); return; }
+    const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
+    let qSeq = 0;
+    const mask = document.createElement('div');
+    mask.className = 'modal-mask';
+    mask.innerHTML = `
+      <div class="modal wide" role="dialog" aria-modal="true">
+        <div class="modal-head"><h3>新建正式考试</h3><button class="link-btn" data-close>关闭</button></div>
+        <div class="modal-body">
+          <div class="inline-form mb12">
+            <input class="input small" id="exam-title" placeholder="考试标题，例如：Python 程序设计期中考试" style="flex:1;min-width:240px" maxlength="120" />
+          </div>
+          <div class="inline-form mb12">
+            <select class="input small" id="exam-course" style="flex:1;min-width:170px">
+              ${courses.map((c) => `<option value="${c.id}">${esc(c.title)}</option>`).join('')}
+            </select>
+            <label class="small muted" for="exam-pass">及格线</label>
+            <input class="input small" id="exam-pass" type="number" min="0" step="0.5" placeholder="默认 60" style="width:96px" />
+            <label class="small muted" for="exam-duration">限时</label>
+            <input class="input small" id="exam-duration" type="number" min="0" max="600" step="1" value="30" style="width:76px" />
+            <span class="small muted">分钟（0 = 不限时）</span>
+          </div>
+          <div class="inline-form mb12">
+            <label class="small muted" for="exam-start">开考时间</label>
+            <input class="input small" id="exam-start" type="datetime-local" style="width:190px" />
+            <label class="small muted" for="exam-end">截止时间</label>
+            <input class="input small" id="exam-end" type="datetime-local" style="width:190px" />
+            <span class="small muted">留空表示立即开考 / 不限截止</span>
+          </div>
+          <textarea class="input hw-input exam-desc-input" id="exam-desc" rows="2" maxlength="2000" placeholder="考试说明（选填）：作答要求、范围提示等，学员进入考场前可见"></textarea>
+          <div class="inline-form" style="margin:10px 0 4px">
+            <label class="check-inline"><input type="checkbox" id="exam-bind-tp" checked /> <span>作为课程任务点：达到及格线即完成「考试及格」</span></label>
+            <span class="small muted" id="exam-total-hint" style="margin-left:auto"></span>
+          </div>
+          <div class="card-head" style="margin:14px 0 2px;padding:0"><h2 style="font-size:15px">试卷题目</h2><span class="hint">仅支持单选 / 多选 / 判断，交卷后由 SurveyKing 自动判分</span></div>
+          <div id="exam-questions"></div>
+          <button class="btn small" type="button" id="add-exam-q-btn" style="margin-top:10px">＋ 再添一题</button>
+        </div>
+        <div class="modal-foot">
+          <button class="btn" data-close>取消</button>
+          <button class="btn" id="exam-save-draft">保存草稿</button>
+          <button class="btn primary" id="exam-publish-confirm">创建并发布</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    state.modal = mask;
+    mask.querySelector('.modal').addEventListener('click', (ev) => ev.stopPropagation());
+    mask.addEventListener('click', (ev) => { if (ev.target === mask) closeModal(); });
+    $$('[data-close]', mask).forEach((b) => b.addEventListener('click', closeModal));
+
+    const qBox = $('#exam-questions', mask);
+    const refreshTotal = () => {
+      const total = $$('.exam-q-edit', mask).reduce((a, el) => a + (Number(el.querySelector('[data-score]')?.value) || 0), 0);
+      const hint = $('#exam-total-hint', mask);
+      if (hint) hint.textContent = `当前总分 ${total} 分（及格线留空默认 60 分，总分不足 100 时取总分）`;
+    };
+    const renderBody = (block, type) => {
+      const no = block.dataset.q;
+      const body = block.querySelector('[data-q-body]');
+      if (type === 'judge') {
+        body.innerHTML = `<div class="q-opts-edit">
+          ${['正确', '错误'].map((txt, i) => `<div class="q-opt-edit">
+            <span class="letter">${i === 0 ? '✓' : '✗'}</span>
+            <span class="grow small">${txt}</span>
+            <label class="correct-pick"><input type="radio" name="exans-${no}" value="${i}" ${i === 0 ? 'checked' : ''} /> 正确答案</label>
+          </div>`).join('')}
+        </div>`;
+        return;
+      }
+      const multi = type === 'multiple';
+      body.innerHTML = `<div class="q-opts-edit">
+          ${letters.slice(0, 4).map((L, i) => `<div class="q-opt-edit">
+            <span class="letter">${L}</span>
+            <input class="input small" data-opt="${i}" placeholder="选项 ${L}" maxlength="160" />
+            <label class="correct-pick">${multi
+              ? `<input type="checkbox" data-opt-correct ${i === 0 ? 'checked' : ''} /> 正确项`
+              : `<input type="radio" name="exans-${no}" value="${i}" ${i === 0 ? 'checked' : ''} /> 正确答案`}</label>
+          </div>`).join('')}
+        </div>
+        <div class="small muted" style="margin-top:6px">${multi ? '多选题：勾选全部正确选项（至少 1 个），少选、错选均不得分；不需要的选项留空即可。' : '单选题：填写至少 2 个非空选项，并选中 1 个正确答案；不需要的选项留空即可。'}</div>`;
+    };
+    const addQuestion = () => {
+      qSeq += 1;
+      const no = qSeq;
+      const block = document.createElement('div');
+      block.className = 'q-edit exam-q-edit';
+      block.dataset.q = String(no);
+      block.innerHTML = `
+        <div class="q-edit-head">
+          <b>第 ${$$('.exam-q-edit', mask).length + 1} 题</b>
+          <div class="flex items-center gap8 wrap">
+            <select class="input small" data-q-type style="width:104px;padding:5px 8px">
+              <option value="single">单选题</option>
+              <option value="multiple">多选题</option>
+              <option value="judge">判断题</option>
+            </select>
+            <label class="small muted">分值</label>
+            <input class="input small" data-score type="number" min="1" max="100" step="1" value="10" style="width:68px;padding:5px 8px" />
+            <button class="link-btn small" type="button" data-del-q style="color:var(--red)">删除</button>
+          </div>
+        </div>
+        <input class="input small" data-stem placeholder="题干，例如：下列哪一项是 Python 的不可变类型？" maxlength="300" style="width:100%" />
+        <div data-q-body></div>`;
+      const typeSel = block.querySelector('[data-q-type]');
+      renderBody(block, typeSel.value);
+      typeSel.addEventListener('change', () => {
+        renderBody(block, typeSel.value);
+        const opts = $$('[data-opt]', block);
+        opts.forEach((el) => el.addEventListener('input', refreshTotal));
+      });
+      block.querySelector('[data-score]').addEventListener('input', refreshTotal);
+      block.querySelector('[data-del-q]').addEventListener('click', () => {
+        block.remove();
+        $$('.exam-q-edit', mask).forEach((el, i) => { const b = el.querySelector('.q-edit-head b'); if (b) b.textContent = `第 ${i + 1} 题`; });
+        refreshTotal();
+      });
+      qBox.appendChild(block);
+      refreshTotal();
+    };
+    addQuestion();
+    $('#add-exam-q-btn', mask).addEventListener('click', addQuestion);
+
+    const collectQuestions = () => $$('.exam-q-edit', mask).map((block) => {
+      const type = block.querySelector('[data-q-type]').value;
+      const title = block.querySelector('[data-stem]').value.trim();
+      const score = Number(block.querySelector('[data-score]').value);
+      if (type === 'judge') {
+        const checked = block.querySelector(`input[name="exans-${block.dataset.q}"]:checked`);
+        return { type, title, score, answer: checked ? Number(checked.value) : -1 };
+      }
+      if (type === 'single') {
+        let options = $$('[data-opt]', block).map((el) => el.value.trim());
+        while (options.length && !options[options.length - 1]) options.pop();
+        const checked = block.querySelector(`input[name="exans-${block.dataset.q}"]:checked`);
+        return { type, title, score, options, answer: checked ? Number(checked.value) : -1 };
+      }
+      const options = $$('.q-opt-edit', block).map((row) => ({
+        text: row.querySelector('[data-opt]').value.trim(),
+        correct: !!row.querySelector('[data-opt-correct]')?.checked,
+      })).filter((o) => o.text);
+      return { type, title, score, options };
+    });
+
+    const submitCreate = async (publish, btn) => {
+      const title = $('#exam-title', mask).value.trim();
+      if (!title) { toast('请输入考试标题', 'error'); return; }
+      const questions = collectQuestions();
+      if (!questions.length) { toast('至少添加 1 道题', 'error'); return; }
+      const passRaw = $('#exam-pass', mask).value.trim();
+      const body = {
+        title,
+        description: $('#exam-desc', mask).value.trim(),
+        courseId: Number($('#exam-course', mask).value),
+        passScore: passRaw === '' ? null : Number(passRaw),
+        durationMin: Number($('#exam-duration', mask).value || 0),
+        startAt: $('#exam-start', mask).value || null,
+        endAt: $('#exam-end', mask).value || null,
+        bindTaskPoint: $('#exam-bind-tp', mask).checked,
+        publish,
+        questions,
+      };
+      btn.disabled = true;
+      try {
+        const r = await api(`/api/teacher/classes/${classId}/exams`, { method: 'POST', body });
+        closeModal();
+        toast(publish ? `考试「${r.exam.title}」已创建并发布，试卷已托管到 SurveyKing` : `考试「${r.exam.title}」已保存为草稿`, 'ok');
+        onDone();
+      } catch (e) { toast(e.message, 'error'); btn.disabled = false; }
+    };
+    $('#exam-save-draft', mask).addEventListener('click', (ev) => submitCreate(false, ev.currentTarget));
+    $('#exam-publish-confirm', mask).addEventListener('click', (ev) => submitCreate(true, ev.currentTarget));
+  }
+
+  function openExamGrader(classId, examId, onDone) {
+    const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
+    const TYPE_LABEL = { single: '单选题', multiple: '多选题', judge: '判断题' };
+    const mask = document.createElement('div');
+    mask.className = 'modal-mask';
+    document.body.appendChild(mask);
+    state.modal = mask;
+    mask.addEventListener('click', (ev) => { if (ev.target === mask) closeModal(); });
+
+    const load = async () => {
+      mask.innerHTML = `
+        <div class="modal wide" role="dialog" aria-modal="true">
+          <div class="modal-head"><h3>考试试卷与成绩</h3><button class="link-btn" data-close>关闭</button></div>
+          <div class="modal-body"><div class="empty">加载中…</div></div>
+        </div>`;
+      mask.querySelector('.modal').addEventListener('click', (ev) => ev.stopPropagation());
+      $$('[data-close]', mask).forEach((b) => b.addEventListener('click', closeModal));
+      try {
+        const d = await api(`/api/teacher/exams/${examId}`);
+        const { exam, questions, submissions, stats } = d;
+        const stLabel = exam.status === 'draft' ? '草稿（未发布）' : exam.status === 'closed' ? '已结束' : exam.status === 'published' ? '已发布' : exam.status;
+        const headHtml = `
+          <div class="flex items-center gap8 wrap" style="margin-bottom:6px">
+            <b style="font-size:16px;font-family:var(--serif)">${esc(exam.title)}</b>
+            <span class="tag ${exam.status === 'published' ? 'green' : exam.status === 'closed' ? 'grey' : 'amber'}">${stLabel}</span>
+            ${exam.taskPointId ? '<span class="tag teal">已绑定任务点</span>' : ''}
+          </div>
+          <div class="small muted" style="margin-bottom:10px">${esc(exam.courseTitle || '未关联课程')} · 及格线 ${exam.passScore} / 总分 ${exam.totalScore} 分 · ${exam.durationMin ? `限时 ${exam.durationMin} 分钟` : '不限时'}${exam.startAt ? ` · 开考 ${fmtDateTime(exam.startAt)}` : ''}${exam.endAt ? ` · 截止 ${fmtDateTime(exam.endAt)}` : ''} · SurveyKing 项目 <span class="code-chip">${esc(exam.projectId)}</span></div>
+          <div class="exam-facts" style="margin-bottom:14px">
+            <div><span>题量</span><b>${exam.questionCount}<small>题</small></b></div>
+            <div><span>已交卷</span><b>${stats.submittedCount}<small>/ ${stats.memberCount} 人</small></b></div>
+            <div><span>及格</span><b>${stats.passedCount}<small>人</small></b></div>
+            <div><span>平均分</span><b>${stats.avgScore == null ? '—' : stats.avgScore}</b></div>
+          </div>`;
+        const subsHtml = submissions.length ? `
+          <div class="section-title" style="margin:4px 0 8px;font-size:15px">学员成绩 <span class="count">${submissions.length}</span></div>
+          <div class="exam-sub-list">${submissions.map((s) => `
+            <div class="grade-row">
+              <div class="flex items-center justify-between gap8 wrap">
+                <div class="person"><span class="av">${esc(initial(s.name))}</span><div><b>${esc(s.name)}</b><span>${esc(s.email || '')} · ${fmtDateTime(s.submittedAt)} 交卷${s.durationSec != null ? ` · 用时 ${fmtDurShort(s.durationSec)}` : ''}</span></div></div>
+                <div class="flex items-center gap8 wrap">
+                  <span class="tag ${s.passed ? 'green' : 'red'}">${s.passed ? '及格' : '未及格'} · ${s.score} / ${s.totalScore} 分</span>
+                  <button class="link-btn small" data-reset-user="${s.userId}" data-name="${esc(s.name)}" style="color:var(--red)">重置重考</button>
+                </div>
+              </div>
+            </div>`).join('')}</div>` : `<div class="empty" style="padding:16px 0"><div class="big">◌</div>还没有学员交卷${exam.status === 'draft' ? '（考试尚未发布）' : ''}</div>`;
+        const paperHtml = `
+          <div class="section-title" style="margin:16px 0 8px;font-size:15px">试卷与标准答案 <span class="count">${questions.length}</span></div>
+          <div class="q-list exam-paper">${questions.map((qq, i) => `
+            <div class="q-card">
+              <div class="q-head">
+                <span class="q-no">${i + 1}</span>
+                <span class="q-stem">${esc(qq.title)}</span>
+                <span class="tag teal">${TYPE_LABEL[qq.type] || '题目'}</span>
+                <span class="q-score">${qq.score} 分</span>
+              </div>
+              <div class="q-opts">
+                ${qq.options.map((o, oi) => `<div class="q-opt readonly ${o.correct ? 'correct' : ''}">
+                  <span class="letter">${letters[oi] || oi + 1}</span><span class="grow">${esc(o.title)}</span>
+                  ${o.correct ? '<span class="mark">正确答案</span>' : ''}
+                </div>`).join('')}
+              </div>
+              ${qq.analysis ? `<div class="exam-analysis"><b>解析：</b>${esc(qq.analysis)}</div>` : ''}
+            </div>`).join('')}</div>`;
+        const body = mask.querySelector('.modal-body');
+        body.innerHTML = `${headHtml}${subsHtml}${paperHtml}`;
+        $$('[data-close]', mask).forEach((b) => b.addEventListener('click', closeModal));
+        $$('[data-reset-user]', mask).forEach((b) => b.addEventListener('click', async () => {
+          if (!confirm(`确定重置 ${b.dataset.name} 的考试成绩并允许其重考吗？原成绩将被清除。`)) return;
+          b.disabled = true;
+          try {
+            await api(`/api/teacher/exams/${examId}/reset`, { method: 'POST', body: { userId: Number(b.dataset.resetUser) } });
+            toast(`已重置 ${b.dataset.name} 的成绩，可重新作答`, 'ok');
+            onDone();
+            load();
+          } catch (e) { toast(e.message, 'error'); b.disabled = false; }
+        }));
+      } catch (e) {
+        const body = mask.querySelector('.modal-body');
+        if (body) body.innerHTML = `<div class="empty"><div class="big">!</div>${esc(e.message)}</div>`;
+      }
+    };
+    load();
   }
 
   // ------------------------------------------------------------------ 作业 / 投票 / 讨论弹窗（v0.0.5）
@@ -1207,6 +1762,7 @@
     const hws = d.homeworks || [];
     const polls = d.polls || [];
     const discs = d.discussions || [];
+    const exams = d.exams || [];
 
     appEl.innerHTML = `
     ${topbar()}
@@ -1316,6 +1872,36 @@
                   ${z.submittedCount === 0 ? `<button class="link-btn small" data-action="delete-quiz" data-id="${z.id}" data-title="${esc(z.title)}" style="color:var(--red)">删除</button>` : ''}
                 </div>
               </div>`).join('')}</div>` : `<div class="empty"><div class="big">◌</div>还没有随堂测验${d.courses.length ? '：点右上角「新建随堂测验」，学员提交后自动判分并计入任务点' : '，请先为班级绑定课程'}</div>`}
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>正式考试 <span class="muted small" style="font-family:var(--sans)">${exams.length} · SurveyKing 引擎</span></h2>
+              <button class="btn small primary" id="new-exam-btn" ${d.courses.length ? '' : 'disabled title="请先为班级绑定课程"'}>＋ 新建考试</button>
+            </div>
+            ${exams.length ? `<div class="exam-list">${exams.map((z) => {
+              const st = z.status === 'published' ? z.state : z.status;
+              const tag = st === 'published' || st === 'open' ? '<span class="tag green">进行中</span>'
+                : st === 'not_started' ? '<span class="tag teal">未开考</span>'
+                : st === 'ended' ? '<span class="tag amber">已截止</span>'
+                : st === 'closed' ? '<span class="tag grey">已结束</span>'
+                : '<span class="tag amber">草稿</span>';
+              return `<div class="exam-row">
+                <div class="exam-ic">考</div>
+                <div class="grow">
+                  <div class="flex items-center gap8 wrap"><b>${esc(z.title)}</b>${tag}${z.taskPointId ? '<span class="tag teal">任务点</span>' : ''}</div>
+                  <div class="small muted">${esc(z.courseTitle || '未关联课程')} · ${z.questionCount} 题 · 总分 ${z.totalScore} / 及格 ${z.passScore} 分 · ${z.durationMin ? `限时 ${z.durationMin} 分钟` : '不限时'}${z.startAt ? ` · 开考 ${fmtDateTime(z.startAt)}` : ''}${z.endAt ? ` · 截止 ${fmtDateTime(z.endAt)}` : ''} · 已交 ${z.submittedCount}/${memberTotal}${z.avgScore != null ? ` · 平均 ${z.avgScore} 分` : ''}${z.passedCount ? ` · 及格 ${z.passedCount} 人` : ''}</div>
+                </div>
+                <div class="flex gap8 wrap">
+                  ${z.status === 'draft' ? `<button class="btn small primary" data-action="publish-exam" data-id="${z.id}">发布考试</button>` : ''}
+                  ${z.status === 'published' ? `<button class="btn small" data-action="close-exam" data-id="${z.id}">结束考试</button>` : ''}
+                  ${z.status === 'closed' ? `<button class="btn small" data-action="publish-exam" data-id="${z.id}">重新发布</button>` : ''}
+                  ${(!z.taskPointId && z.courseId) ? `<button class="btn small" data-action="add-exam-tp" data-id="${z.id}" data-course="${z.courseId}">设为任务点</button>` : ''}
+                  <button class="btn small primary" data-action="grade-exam" data-id="${z.id}">成绩 / 试卷</button>
+                  ${z.submittedCount === 0 ? `<button class="link-btn small" data-action="delete-exam" data-id="${z.id}" data-title="${esc(z.title)}" style="color:var(--red)">删除</button>` : ''}
+                </div>
+              </div>`;
+            }).join('')}</div>` : `<div class="empty"><div class="big">◌</div>还没有正式考试${d.courses.length ? '：点右上角「新建考试」，试卷直接由 SurveyKing 引擎托管并自动判分' : '，请先为班级绑定课程'}</div>`}
           </div>
 
           <div class="card">
@@ -1493,6 +2079,44 @@
       } catch (e) { toast(e.message, 'error'); }
     }));
 
+    // 正式考试（v0.0.6）
+    const newExamBtn = $('#new-exam-btn');
+    if (newExamBtn) newExamBtn.addEventListener('click', () => openExamBuilder(Number(id), d.courses, () => renderTeacherClass(id)));
+    $$('[data-action="publish-exam"]').forEach((b) => b.addEventListener('click', async () => {
+      b.disabled = true;
+      try {
+        await api(`/api/teacher/exams/${b.dataset.id}/publish`, { method: 'POST' });
+        toast('考试已发布，学员端现在可以进入考场', 'ok');
+        renderTeacherClass(id);
+      } catch (e) { toast(e.message, 'error'); b.disabled = false; }
+    }));
+    $$('[data-action="close-exam"]').forEach((b) => b.addEventListener('click', async () => {
+      if (!confirm('确定结束本场考试吗？结束学员将无法继续作答，已交卷成绩保留。')) return;
+      b.disabled = true;
+      try {
+        await api(`/api/teacher/exams/${b.dataset.id}/close`, { method: 'POST' });
+        toast('考试已结束', 'ok');
+        renderTeacherClass(id);
+      } catch (e) { toast(e.message, 'error'); b.disabled = false; }
+    }));
+    $$('[data-action="grade-exam"]').forEach((b) => b.addEventListener('click', () => openExamGrader(Number(id), Number(b.dataset.id), () => renderTeacherClass(id))));
+    $$('[data-action="add-exam-tp"]').forEach((b) => b.addEventListener('click', async () => {
+      b.disabled = true;
+      try {
+        await api(`/api/teacher/classes/${id}/task-points`, { method: 'POST', body: { courseId: Number(b.dataset.course), source: 'integration_exam', sourceId: Number(b.dataset.id) } });
+        toast('已把考试设为任务点：达到及格线即完成', 'ok');
+        renderTeacherClass(id);
+      } catch (e) { toast(e.message, 'error'); b.disabled = false; }
+    }));
+    $$('[data-action="delete-exam"]').forEach((b) => b.addEventListener('click', async () => {
+      if (!confirm(`确定删除考试「${b.dataset.title}」吗？其实例也会从 SurveyKing 中移除。`)) return;
+      try {
+        await api(`/api/teacher/exams/${b.dataset.id}`, { method: 'DELETE' });
+        toast('考试已删除', 'ok');
+        renderTeacherClass(id);
+      } catch (e) { toast(e.message, 'error'); }
+    }));
+
     // 作业 / 课堂投票 / 主题讨论（v0.0.5）
     const newHwBtn = $('#new-hw-btn');
     if (newHwBtn) newHwBtn.addEventListener('click', () => openHomeworkBuilder(Number(id), d.courses, () => renderTeacherClass(id)));
@@ -1627,6 +2251,8 @@
     }
     const qm = /^#\/student\/quiz\/(\d+)$/.exec(hash);
     if (qm) return renderStudentQuiz(Number(qm[1]));
+    const em = /^#\/student\/exam\/(\d+)$/.exec(hash);
+    if (em) return renderStudentExam(Number(em[1]));
     const hm = /^#\/student\/homework\/(\d+)$/.exec(hash);
     if (hm) return renderStudentHomework(Number(hm[1]));
     const m = /^#\/student\/class\/(\d+)$/.exec(hash);

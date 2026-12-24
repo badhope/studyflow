@@ -1,6 +1,6 @@
-# integration · 自研教学薄层（v0.0.5 已落地）
+# integration · 自研教学薄层（v0.0.6 已落地）
 
-把 `apps/` 里的开源系统粘成一个「学习通」的唯一自研代码。**不侵入任何上游代码**：与 PlayEdu 同库不同表（`integration_*` / `learn_event`），读取 PlayEdu 的课程与学习记录，账号校验复用 PlayEdu 登录接口。
+把 `apps/` 里的开源系统粘成一个「学习通」的唯一自研代码。**不侵入任何上游代码**：与 PlayEdu 同库不同表（`integration_*` / `learn_event`），读取 PlayEdu 的课程与学习记录，账号校验复用 PlayEdu 登录接口；正式考试由本服务调用 SurveyKing 管理 / 公开接口建卷、发布、判分并回写成绩，师生工作台内使用全程**无需 SurveyKing 账号**。
 
 技术栈：Node.js 22 + Express + MySQL（`mysql2`）+ `qrcode`（服务端生成签到二维码），前端为无构建的原生 HTML/CSS/JS 单页应用（`web/`）。一个进程同时提供 API 与页面，默认端口 **9705**。
 
@@ -10,7 +10,7 @@
 |---|---|---|
 | 统一登录 | 一个入口，教师/学员自动分流 | 学员走 PlayEdu 前台登录接口、管理员走后台登录接口；登录后签发独立的 HMAC 会话 Cookie（`hub_session`，HttpOnly，7 天） |
 | 班级与学期 | 教师建班、加学员、绑定 PlayEdu 课程 | 班级码（6 位）自动生成；成员去重；课程来自 PlayEdu 课程库 |
-| 任务点 | 视频课时看完 / 整门课完成 / 测验及格 / 作业及格 | 视频与整课直接读 PlayEdu 学习记录判定；测验、作业由薄层成绩判定，学员端显示完成清单与进度 |
+| 任务点 | 视频课时看完 / 整门课完成 / 测验及格 / 作业及格 / 考试及格 | 视频与整课直接读 PlayEdu 学习记录判定；测验、作业、考试由薄层成绩判定（考试 ≥ 及格线才完成），学员端显示完成清单与进度 |
 | 课堂签到 | 教师发起 4 位数字签到码（1–60 分钟有效），学员输入签到码 | 教师端出勤名单每 3 秒自动刷新、倒计时结束后自动关闭；学员端工作台顶部出现签到横幅 |
 | 随机选人 | 按班级成员随机抽取 1–5 人 | 结果写入学情事件并在教师端展示 |
 | 二维码签到 | 教师签到面板展示签到二维码，学员扫一扫直达并自动签到 | 二维码编码 `${PUBLIC_HUB_URL}/?signin=CODE`；已登录学员打开即自动签到，未登录者登录后自动签到；原签到码输入方式保留 |
@@ -18,8 +18,9 @@
 | 作业（v0.0.5） | 教师发布作业（标题、要求、关联课程、及格线、可选截止时间），学员在线文字作答，教师逐份批改打分并写评语 | `integration_homework` / `integration_homework_submission`；发布自动生成「作业及格：标题」任务点；课改前可反复重交，批改后锁定；达到及格线自动完成任务点，改分后任务点实时联动；可结束 / 重新开放；已有提交不可删除 |
 | 课堂投票（v0.0.5） | 教师发起单选投票（2–6 个选项），学员一人一票，投完即时看到各选项票数与占比 | `integration_poll` / `integration_poll_vote`；实名记录 `myVote`；可结束 / 重新开放；已有票不可删除 |
 | 主题讨论（v0.0.5） | 师生都可在班级内发起话题与回复，教师可删除整帖（级联删回复） | `integration_discussion` / `integration_discussion_reply`；区分教师 / 学员身份标签，列表显示回复数与摘要 |
+| 正式考试（v0.0.6） | 教师建卷（单选 / 多选 / 判断，解析与分值）、发布 / 结束 / 重发、成绩统计、标准答案查看、重置重考；学员工作台内限时作答、自动交卷、即时出分与逐题复盘 | `integration_exam` / `integration_exam_attempt` / `integration_exam_submission`；建卷 / 发布 / 删除同步 SurveyKing 项目，学员交卷调 `POST /api/public/saveAnswer` 真实判分；可自动或补绑「考试及格」任务点；学员接口隐藏 `projectId`（教师成绩弹窗可见），未交卷不下发答案与解析 |
 | 学情预警与综合成绩 | 教师班级页显示班级平均分、四项指标与预警名单；学员行显示综合分与预警级别 | 综合成绩 = 任务点 40% + 签到 30% + 课程进度 30%（按班级已有维度归一加权）；重点关注 / 需要关注两级规则见 `docs/classroom-interaction-acceptance.md` |
-| 统一学情事件 | `learn_event` 表 | 记录登录、签到、建班、加人、绑课、任务点、随机选人、测验、作业、投票、讨论等事件，两个工作台都有动态流 |
+| 统一学情事件 | `learn_event` 表 | 记录登录、签到、建班、加人、绑课、任务点、随机选人、测验、作业、投票、讨论、考试（建卷 / 发布 / 结束 / 开始 / 交卷 / 重置 / 删除）等事件，两个工作台都有动态流 |
 | 媒体代理 | `/api/media/:rid` | 由服务端从 S3 读取封面/图片再返回浏览器，避免跨域与暴露 S3 地址 |
 
 ## 目录
@@ -27,14 +28,14 @@
 ```
 integration/
 ├── server/
-│   ├── src/index.js        # Express 服务：建表 + 会话 + 全部 API + 静态托管
+│   ├── src/index.js        # Express 服务：建表 + 会话 + 全部 API + SurveyKing 客户端 + 静态托管
 │   ├── Dockerfile          # node:22-alpine，compose core profile 用
 │   ├── package.json        # 依赖 express、mysql2、qrcode
 │   └── package-lock.json
 └── web/
     ├── index.html
     ├── app.css             # 纸感浅色主题（松烟墨绿 + 米纸底色 + 琥珀点缀）
-    └── app.js              # hash 路由：登录 / 学员工作台 / 班级空间 / 测验 / 作业 / 教师工作台 / 班级管理
+    └── app.js              # hash 路由：登录 / 学员工作台 / 班级空间 / 测验 / 作业 / 正式考试 / 教师工作台 / 班级管理
 ```
 
 ## 数据表（自动建表，位于 playedu 库）
@@ -42,11 +43,14 @@ integration/
 - `integration_class`（班级：name、term、teacher_id、invite_code）
 - `integration_class_member`（班级成员）
 - `integration_class_course`（班级 ↔ PlayEdu 课程）
-- `integration_task_point`（class_id、course_id、source=playedu_hour / playedu_course / integration_quiz / integration_homework、source_id、title）
+- `integration_task_point`（class_id、course_id、source=playedu_hour / playedu_course / integration_quiz / integration_homework / integration_exam、source_id、title）
 - `integration_quiz`（随堂测验：class_id、course_id、teacher_id、title、pass_score、questions JSON、status）
 - `integration_quiz_submission`（测验答卷：quiz_id、user_id、answers JSON、score、correct_count、total_count）
 - `integration_homework`（作业：class_id、course_id、teacher_id、title、content、deadline NULL、pass_score、status）
 - `integration_homework_submission`（作业提交：homework_id、user_id、content、submitted_at、score NULL、comment NULL、graded_at NULL，主键 homework_id+user_id）
+- `integration_exam`（正式考试：class_id、course_id、teacher_id、title、description、project_id UNIQUE、questions JSON、question_count、total_score、pass_score、duration_min、start_at、end_at、status=draft/published/closed）
+- `integration_exam_attempt`（考试计时：exam_id、user_id、started_at、expires_at NULL，主键 exam_id+user_id）
+- `integration_exam_submission`（考试成绩：exam_id、user_id、class_id、answer_id、score、total_score、passed、answers_json、detail_json、duration_sec、submitted_at，主键 exam_id+user_id）
 - `integration_poll`（课堂投票：class_id、teacher_id、question、options JSON、status）
 - `integration_poll_vote`（投票记录：poll_id、user_id、option_index、voted_at，主键 poll_id+user_id）
 - `integration_discussion`（主题讨论：class_id、user_id、author_role=teacher/student、title、content）
@@ -55,7 +59,7 @@ integration/
 - `integration_signin_record`（签到记录）
 - `learn_event`（tenant_id、class_id、course_id、user_id、actor_role、event_type、payload JSON、occurred_at）
 
-> 共 14 张 `integration_*` 表 + `learn_event`，均在服务启动时 `CREATE TABLE IF NOT EXISTS` 自动建好。
+> 共 17 张 `integration_*` 表 + `learn_event`，均在服务启动时 `CREATE TABLE IF NOT EXISTS` 自动建好。
 
 ## API 一览
 
@@ -66,15 +70,18 @@ integration/
 | GET | `/api/me` | 已登录 | 当前用户与站点链接 |
 | GET | `/api/health` | 公开 | 健康检查 |
 | GET | `/api/media/:rid` | 公开 | PlayEdu 资源图片代理 |
-| GET | `/api/student/overview` | 学员 | 统计、进行中的签到、待完成测验、待完成作业（`pendingHomeworks` / `stats.pendingHomeworkCount`）、个人动态 |
+| GET | `/api/student/overview` | 学员 | 统计、进行中的签到、待完成测验 / 作业 / 正式考试（`pendingExams` / `stats.pendingExamCount`）、个人动态 |
 | GET | `/api/student/classes` | 学员 | 我的班级列表 |
-| GET | `/api/student/classes/:id` | 学员 | 班级详情：课程、课时完成、进度、任务点、随堂测验与我的成绩、作业与我的提交、课堂投票（含结果与 myVote）、主题讨论、签到记录 |
+| GET | `/api/student/classes/:id` | 学员 | 班级详情：课程、课时完成、进度、任务点、随堂测验与我的成绩、作业与我的提交、正式考试与我的成绩、课堂投票（含结果与 myVote）、主题讨论、签到记录 |
 | POST | `/api/student/signin` | 学员 | 输入签到码签到 |
 | POST | `/api/student/events` | 学员 | 上报行为事件（course_click / video_open / page_view） |
 | GET | `/api/student/quizzes/:id` | 学员 | 获取试卷（未交卷不下发正确答案；已交卷返回成绩与答案对照） |
 | POST | `/api/student/quizzes/:id/submit` | 学员 | 提交测验（自动判分，每人一次） |
 | GET | `/api/student/homeworks/:id` | 学员 | 作业详情（要求、我的提交、是否可提交 `canSubmit`） |
 | POST | `/api/student/homeworks/:id/submit` | 学员 | 提交 / 重新提交作业（截止前且未批改时允许，重交清空旧批改） |
+| GET | `/api/student/exams/:id` | 学员 | 正式考试详情：考前须知、未交卷时脱敏题目（无答案 / 解析 / projectId）、我的成绩与逐题复盘、尝试剩余时间与 `canTake` / `reason` |
+| POST | `/api/student/exams/:id/start` | 学员 | 开始 / 续作答（写入或复用 `integration_exam_attempt`，返回 `remainingSec`；过期未交卷则重置计时） |
+| POST | `/api/student/exams/:id/submit` | 学员 | 交卷：校验状态 / 时间窗 / 超时 / 答案合法性 → 调 SurveyKing 真实判分 → 写成绩与 `exam_submit` 事件（重复交卷 409） |
 | POST | `/api/student/polls/:id/vote` | 学员 | 投票（单选，每人一次；重复投返回 409） |
 | GET | `/api/student/discussions/:id` | 学员 | 主题讨论详情与全部回复 |
 | POST | `/api/student/classes/:id/discussions` | 学员 | 发起主题讨论 |
@@ -83,10 +90,10 @@ integration/
 | GET | `/api/teacher/users` | 教师 | 学员列表（可搜索） |
 | GET | `/api/teacher/courses` | 教师 | PlayEdu 课程与课时列表 |
 | GET/POST | `/api/teacher/classes` | 教师 | 班级列表 / 新建班级 |
-| GET | `/api/teacher/classes/:id` | 教师 | 班级管理详情（成员与综合分、学情预警 analytics、课程、任务点、测验、作业与提交、投票结果、讨论、含二维码的签到、动态） |
+| GET | `/api/teacher/classes/:id` | 教师 | 班级管理详情（成员与综合分、学情预警 analytics、课程、任务点、测验、作业与提交、正式考试与统计、投票结果、讨论、含二维码的签到、动态） |
 | POST/DELETE | `/api/teacher/classes/:id/members[/:uid]` | 教师 | 添加 / 移除学员 |
 | POST/DELETE | `/api/teacher/classes/:id/courses[/:cid]` | 教师 | 绑定 / 移除课程（同时清理该课任务点） |
-| POST/DELETE | `/api/teacher/classes/:id/task-points`、`/api/teacher/task-points/:id` | 教师 | 新建 / 删除任务点（支持 playedu_hour / playedu_course / integration_quiz / integration_homework） |
+| POST/DELETE | `/api/teacher/classes/:id/task-points`、`/api/teacher/task-points/:id` | 教师 | 新建 / 删除任务点（支持 playedu_hour / playedu_course / integration_quiz / integration_homework / integration_exam；POST 请求字段为 `courseId`、`source`、`sourceId`） |
 | POST | `/api/teacher/classes/:id/signins` | 教师 | 发起签到（返回 4 位签到码） |
 | POST | `/api/teacher/signins/:id/close` | 教师 | 结束签到 |
 | GET | `/api/teacher/signins/:id` | 教师 | 签到出勤详情（前端轮询用） |
@@ -98,6 +105,12 @@ integration/
 | POST | `/api/teacher/homeworks/:id/status` | 教师 | 结束 / 重新开放作业 |
 | POST | `/api/teacher/homeworks/:id/grade` | 教师 | 批改作业（0–100 整数分 + 评语，可重复改分） |
 | DELETE | `/api/teacher/homeworks/:id` | 教师 | 删除作业（已有提交时禁止） |
+| POST | `/api/teacher/classes/:id/exams` | 教师 | 创建考试：调 SurveyKing 建卷（单选 / 多选 / 判断），写 `integration_exam`，`bindTaskPoint` 默认 true；`publish` 控制是否立即发布 |
+| GET | `/api/teacher/exams/:id` | 教师 | 考试详情：题目与标准答案、提交列表、统计、`projectId`、任务点绑定 |
+| POST | `/api/teacher/exams/:id/publish` | 教师 | 发布考试（先同步 SurveyKing `status=1` 成功才改本地；已过截止时间返回 400） |
+| POST | `/api/teacher/exams/:id/close` | 教师 | 结束考试（本地置 closed；SurveyKing 同步失败仅 `engineSynced=false`） |
+| POST | `/api/teacher/exams/:id/reset` | 教师 | 重置某学员成绩与计时，允许重考（SurveyKing 历史答卷保留） |
+| DELETE | `/api/teacher/exams/:id` | 教师 | 删除考试（已有提交返回 409）；同步尝试删除 SurveyKing 项目 |
 | POST | `/api/teacher/classes/:id/polls` | 教师 | 发起课堂投票（2–6 个非空选项） |
 | POST | `/api/teacher/polls/:id/status` | 教师 | 结束 / 重新开放投票 |
 | DELETE | `/api/teacher/polls/:id` | 教师 | 删除投票（已有票时禁止） |
@@ -117,23 +130,24 @@ PORT=9705 SESSION_SECRET=xuexitong-hub-local-secret \
   DB_HOST=127.0.0.1 DB_PORT=3306 DB_NAME=playedu DB_USER=root DB_PASS=playeduxyz \
   PLAYEDU_API=http://127.0.0.1:9898 S3_PUBLIC_ENDPOINT=http://127.0.0.1:9000 \
   PUBLIC_HUB_URL=http://portal.study.localhost:8088 \
+  SURVEYKING_URL=http://127.0.0.1:1991 SURVEYKING_ADMIN_USER=admin SURVEYKING_ADMIN_PASSWORD=123456 \
   node src/index.js
 # 浏览器打开 http://portal.study.localhost:8088/（或直连 http://127.0.0.1:9705/）
 ```
 
-环境变量：`PORT`（9705）、`DB_HOST/DB_PORT/DB_USER/DB_PASS/DB_NAME`、`PLAYEDU_API`、`S3_PUBLIC_ENDPOINT`、`S3_BUCKET`、`SESSION_SECRET`、`PUBLIC_HUB_URL`（生成签到二维码链接，默认 `http://portal.study.localhost:8088`）、`PLAYEDU_PC_URL`、`PLAYEDU_ADMIN_URL`、`PLAYEDU_H5_URL`、`EXAM_URL`（后四个用于工作台里的跳转链接，Docker 下由 `deploy/.env.example` 的 `PUBLIC_*_URL` 注入）。
+环境变量：`PORT`（9705）、`DB_HOST/DB_PORT/DB_USER/DB_PASS/DB_NAME`、`PLAYEDU_API`、`S3_PUBLIC_ENDPOINT`、`S3_BUCKET`、`SESSION_SECRET`、`PUBLIC_HUB_URL`（生成签到二维码链接，默认 `http://portal.study.localhost:8088`）、`PLAYEDU_PC_URL`、`PLAYEDU_ADMIN_URL`、`PLAYEDU_H5_URL`、`EXAM_URL`（后四个用于工作台里的跳转链接，Docker 下由 `deploy/.env.example` 的 `PUBLIC_*_URL` 注入）、`SURVEYKING_URL`（本地 / Docker 分别指向 `http://127.0.0.1:1991` / `http://surveyking:1991`）、`SURVEYKING_ADMIN_USER`、`SURVEYKING_ADMIN_PASSWORD`（integration 调 SurveyKing 管理接口的账号，需与卷王实际管理员密码一致，默认 `admin` / `123456`）。
 
 Docker 下不需要单独启动：`deploy/docker-compose.yml` 的 `core` profile 已包含 `integration` 服务，`gateway` 已加 `portal.study.localhost` 路由。
 
 ## 验收与截图
 
-验收记录见 `docs/integration-acceptance.md`（v0.0.3）、`docs/classroom-interaction-acceptance.md`（v0.0.4）与 `docs/assignment-poll-discussion-acceptance.md`（v0.0.5），截图在 `docs/screenshots/hub-*.png`、`hub-v4-*.png` 与 `hub-v5-*.png`。
+验收记录见 `docs/integration-acceptance.md`（v0.0.3）、`docs/classroom-interaction-acceptance.md`（v0.0.4）、`docs/assignment-poll-discussion-acceptance.md`（v0.0.5）与 `docs/surveyking-exam-acceptance.md`（v0.0.6），截图在 `docs/screenshots/hub-*.png`、`hub-v4-*.png`、`hub-v5-*.png` 与 `hub-v6-*.png`。
 
 ## 下一步
 
-1. 作业增强：附件上传（复用 S3 适配层）、批量评分 / 批量导出、截止前提醒
-2. 课堂互动扩展：投票匿名模式、讨论点赞 / 置顶 / 精华、手势 / 定位签到、抢答、投屏只读端
-3. 课程 ↔ 考试绑定：`integration_course_exam` + SurveyKing 项目接口，交卷后写成绩并生成「考试及格」任务点
-4. 统一账号单点登录：工作台签发一次性 ticket，SurveyKing 侧免密进入
-5. 学情分析增强：预警通知推送、成绩单导出（CSV / Excel）、按任务点维度的薄弱项分析
+1. 考试增强：主观题（填空 / 简答）人工阅卷、题库随机抽题与选项乱序、多次作答 / 最高分取分、防作弊（切屏提示）、补考与成绩导出
+2. 作业增强：附件上传（复用 S3 适配层）、批量评分 / 批量导出、截止前提醒
+3. 课堂互动扩展：投票匿名模式、讨论点赞 / 置顶 / 精华、手势 / 定位签到、抢答、投屏只读端
+4. 统一账号单点登录：工作台签发一次性 ticket，SurveyKing 原生站点免密进入（工作台内考试已全程免 SurveyKing 账号）
+5. 学情分析增强：预警通知推送、成绩单导出（CSV / Excel）、按任务点维度的薄弱项分析、把考试成绩纳入综合成绩权重
 6. AI 编排：RAGFlow 课程知识库 + SurveyKing AI 出题（OpenAI 兼容接口）

@@ -26,6 +26,9 @@ const S3_PUBLIC_ENDPOINT = (process.env.S3_PUBLIC_ENDPOINT || 'http://127.0.0.1:
 const S3_BUCKET = process.env.S3_BUCKET || 'playedu';
 const SESSION_SECRET = process.env.SESSION_SECRET || 'xuexitong-hub-local-secret-change-me';
 const PUBLIC_HUB_URL = (process.env.PUBLIC_HUB_URL || 'http://portal.study.localhost:8088').replace(/\/$/, '');
+const SURVEYKING_URL = (process.env.SURVEYKING_URL || 'http://127.0.0.1:1991').replace(/\/$/, '');
+const SURVEYKING_ADMIN_USER = process.env.SURVEYKING_ADMIN_USER || 'admin';
+const SURVEYKING_ADMIN_PASSWORD = process.env.SURVEYKING_ADMIN_PASSWORD || '123456';
 const LINKS = {
   pc: process.env.PLAYEDU_PC_URL || 'http://study.localhost:8088',
   admin: process.env.PLAYEDU_ADMIN_URL || 'http://admin.study.localhost:8088',
@@ -207,6 +210,50 @@ async function ensureSchema() {
       created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       KEY idx_discussion (discussion_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='自研薄层·讨论回复'`,
+    `CREATE TABLE IF NOT EXISTS integration_exam (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      class_id INT UNSIGNED NOT NULL,
+      course_id INT NOT NULL DEFAULT 0,
+      teacher_id INT NOT NULL,
+      title VARCHAR(120) NOT NULL,
+      description TEXT NULL,
+      project_id VARCHAR(32) NOT NULL COMMENT 'SurveyKing 项目 ID',
+      questions JSON NOT NULL COMMENT '题目快照（含正确答案，仅服务端与教师端可见）',
+      question_count INT NOT NULL DEFAULT 0,
+      total_score DECIMAL(7,2) NOT NULL DEFAULT 0,
+      pass_score DECIMAL(7,2) NOT NULL DEFAULT 60,
+      duration_min INT NOT NULL DEFAULT 0 COMMENT '0 表示不限时',
+      start_at DATETIME NULL,
+      end_at DATETIME NULL,
+      status VARCHAR(16) NOT NULL DEFAULT 'draft' COMMENT 'draft / published / closed',
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      UNIQUE KEY uk_project (project_id),
+      KEY idx_class (class_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='自研薄层·正式考试（绑定 SurveyKing 项目）'`,
+    `CREATE TABLE IF NOT EXISTS integration_exam_attempt (
+      exam_id INT UNSIGNED NOT NULL,
+      user_id INT NOT NULL,
+      started_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      expires_at DATETIME NULL,
+      PRIMARY KEY (exam_id, user_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='自研薄层·考试作答计时'`,
+    `CREATE TABLE IF NOT EXISTS integration_exam_submission (
+      exam_id INT UNSIGNED NOT NULL,
+      class_id INT UNSIGNED NOT NULL,
+      user_id INT NOT NULL,
+      answer_id VARCHAR(64) NULL COMMENT 'SurveyKing 答卷 ID',
+      score DECIMAL(7,2) NOT NULL DEFAULT 0,
+      total_score DECIMAL(7,2) NOT NULL DEFAULT 0,
+      passed TINYINT(1) NOT NULL DEFAULT 0,
+      answers_json JSON NOT NULL,
+      detail_json JSON NULL COMMENT 'SurveyKing 返回的逐题得分',
+      duration_sec INT NULL,
+      submitted_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (exam_id, user_id),
+      KEY idx_user (user_id),
+      KEY idx_class (class_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='自研薄层·考试成绩（成绩来自 SurveyKing 判分）'`,
   ];
   for (const sql of tables) await pool.query(sql);
 }
@@ -345,6 +392,10 @@ async function isTaskPointDone(userId, tp) {
     if (!hw) return false;
     const sub = await q1('SELECT score FROM integration_homework_submission WHERE homework_id=? AND user_id=?', [sourceId, userId]);
     return !!(sub && sub.score != null && Number(sub.score) >= Number(hw.pass_score));
+  }
+  if (tp.source === 'integration_exam') {
+    const sub = await q1('SELECT passed FROM integration_exam_submission WHERE exam_id=? AND user_id=?', [sourceId, userId]);
+    return !!(sub && Number(sub.passed) === 1);
   }
   return false;
 }
@@ -569,6 +620,312 @@ async function classOwnedBy(classId, teacherId) {
   return { ok: true, cls: c };
 }
 
+// ---------------------------------------------------------------------------
+// SurveyKing 考试引擎客户端（v0.0.6）
+// 管理员通过 /api/system 取 RSA 公钥 → 加密密码登录 → Cookie(sk-token) 调管理接口；
+// 学员答题走公开接口 /api/public/saveAnswer，由 SurveyKing 真实判分后再回流本地成绩。
+// ---------------------------------------------------------------------------
+const skOk = (code) => code === 200 || code === 0;
+let skSession = { cookie: '', exp: 0 };
+let skLoginPromise = null;
+
+async function skLogin(force = false) {
+  if (!force && skSession.cookie && skSession.exp > Date.now() + 30000) return skSession.cookie;
+  if (skLoginPromise) return skLoginPromise;
+  skLoginPromise = (async () => {
+    let sysRes;
+    try {
+      sysRes = await fetch(`${SURVEYKING_URL}/api/system`, { headers: { Accept: 'application/json' } });
+    } catch (e) {
+      throw new Error('无法连接考试引擎（SurveyKing）');
+    }
+    const sysJson = await sysRes.json().catch(() => null);
+    const publicKey = sysJson && skOk(sysJson.code) && sysJson.data ? sysJson.data.publicKey : null;
+    if (!sysRes.ok || !publicKey) throw new Error('读取考试引擎公钥失败');
+    const pemBody = String(publicKey).replace(/\s+/g, '').match(/.{1,64}/g).join('\n');
+    const encrypted = crypto
+      .publicEncrypt(
+        { key: `-----BEGIN PUBLIC KEY-----\n${pemBody}\n-----END PUBLIC KEY-----`, padding: crypto.constants.RSA_PKCS1_PADDING },
+        Buffer.from(SURVEYKING_ADMIN_PASSWORD, 'utf8')
+      )
+      .toString('base64');
+    let loginRes;
+    try {
+      loginRes = await fetch(`${SURVEYKING_URL}/api/public/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ username: SURVEYKING_ADMIN_USER, password: encrypted }),
+      });
+    } catch (e) {
+      throw new Error('无法连接考试引擎登录接口');
+    }
+    const loginJson = await loginRes.json().catch(() => null);
+    const rawCookies = typeof loginRes.headers.getSetCookie === 'function'
+      ? loginRes.headers.getSetCookie()
+      : [loginRes.headers.get('set-cookie') || ''];
+    const cookie = rawCookies.map((c) => String(c).split(';')[0].trim()).filter((c) => c.startsWith('sk-token=')).pop();
+    if (!loginRes.ok || !cookie || (loginJson && typeof loginJson.code === 'number' && !skOk(loginJson.code))) {
+      const msg = (loginJson && (loginJson.message || (loginJson.data && loginJson.data.message))) || '请检查考试引擎管理员账号密码';
+      throw new Error(`考试引擎管理员登录失败：${msg}`);
+    }
+    skSession = { cookie, exp: Date.now() + 30 * 60 * 1000 };
+    return cookie;
+  })().finally(() => { skLoginPromise = null; });
+  return skLoginPromise;
+}
+
+async function skRequest(path, { method = 'GET', body, retry = true } = {}) {
+  const cookie = await skLogin();
+  let res;
+  try {
+    res = await fetch(`${SURVEYKING_URL}${path}`, {
+      method,
+      headers: {
+        Accept: 'application/json',
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        Cookie: cookie,
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+  } catch (e) {
+    throw new Error('无法连接考试引擎（SurveyKing）');
+  }
+  const json = await res.json().catch(() => null);
+  if ((res.status === 401 || (json && (json.code === 401 || json.code === 403))) && retry) {
+    skSession.cookie = '';
+    return skRequest(path, { method, body, retry: false });
+  }
+  if (!res.ok) throw new Error(`考试引擎请求失败（HTTP ${res.status}）`);
+  if (json && typeof json.code === 'number' && !skOk(json.code)) {
+    throw new Error(json.message || `考试引擎返回错误（code ${json.code}）`);
+  }
+  return json ? json.data : null;
+}
+
+async function skPublic(path, body) {
+  let res;
+  try {
+    res = await fetch(`${SURVEYKING_URL}${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(body),
+    });
+  } catch (e) {
+    throw new Error('无法连接考试引擎（SurveyKing）');
+  }
+  const json = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(`考试引擎请求失败（HTTP ${res.status}）`);
+  if (json && typeof json.code === 'number' && !skOk(json.code)) {
+    throw new Error(json.message || `考试引擎处理失败（code ${json.code}）`);
+  }
+  return json ? json.data : null;
+}
+
+function buildSkExamSchema({ title, description, questions }) {
+  const attr = (o) => o;
+  return {
+    id: 'root',
+    title,
+    description: description || '',
+    type: 'Survey',
+    attribute: { mode: 'exam' },
+    children: questions.map((qq) => ({
+      id: qq.id,
+      title: qq.title,
+      type: qq.type === 'multiple' ? 'Checkbox' : 'Radio',
+      attribute: {
+        mode: 'exam',
+        required: true,
+        examScore: qq.score,
+        examAnswerMode: qq.type === 'multiple' ? 'selectAll' : 'onlyOne',
+        examMatchRule: 'completeSame',
+        // 多选题由各选项上的 examCorrectAnswer 标识正确项；单选题在题目上记录唯一正确项
+        ...(qq.type === 'multiple' ? {} : { examCorrectAnswer: qq.options.find((o) => o.correct).id }),
+        ...(qq.analysis ? { examAnalysis: qq.analysis } : {}),
+      },
+      children: qq.options.map((o) => attr({
+        id: o.id,
+        title: o.title,
+        attribute: { examCorrectAnswer: o.correct ? o.id : null },
+      })),
+    })),
+  };
+}
+
+function buildSkExamSetting(status) {
+  return {
+    status: status ? 1 : 0,
+    mode: 'exam',
+    answerSetting: {
+      questionNumber: true,
+      answerSheetVisible: true,
+      loginRequired: false,
+      progressBar: true,
+      copyEnabled: true,
+    },
+    submittedSetting: {
+      transcriptVisible: true,
+      answerAnalysis: true,
+      rankVisible: false,
+      enableUpdate: false,
+    },
+    examSetting: { randomOrder: false },
+  };
+}
+
+async function skCreateExamProject({ title, description, questions, publish }) {
+  const schema = buildSkExamSchema({ title, description, questions });
+  const setting = buildSkExamSetting(publish);
+  const data = await skRequest('/api/project/create', {
+    method: 'POST',
+    body: { name: title, mode: 'exam', survey: schema, setting, status: publish ? 1 : 0 },
+  });
+  if (!data || !data.id) throw new Error('考试引擎未返回项目 ID');
+  return data.id;
+}
+
+async function skUpdateProjectStatus(projectId, status) {
+  await skRequest('/api/project/update', {
+    method: 'POST',
+    body: { id: projectId, settingKey: 'status', settingValue: status ? 1 : 0 },
+  });
+}
+
+async function skDeleteProject(projectId) {
+  await skRequest('/api/project/delete', { method: 'POST', body: { id: projectId } });
+}
+
+function normalizeExamQuestions(raw) {
+  if (!Array.isArray(raw) || raw.length < 1) return { error: '至少需要 1 道题' };
+  if (raw.length > 50) return { error: '一次最多 50 道题' };
+  const prefix = 'e' + Date.now().toString(36) + crypto.randomBytes(2).toString('hex');
+  const out = [];
+  for (let i = 0; i < raw.length; i++) {
+    const it = raw[i] || {};
+    const no = i + 1;
+    const type = String(it.type || 'single');
+    if (!['single', 'multiple', 'judge'].includes(type)) return { error: `第 ${no} 题题型不支持（仅支持单选、多选、判断）` };
+    const title = String(it.title || it.stem || '').trim().slice(0, 300);
+    if (!title) return { error: `第 ${no} 题缺少题干` };
+    const score = Number(it.score);
+    if (!Number.isInteger(score) || score < 1 || score > 100) return { error: `第 ${no} 题分值需为 1–100 的整数` };
+    const analysis = String(it.analysis || '').trim().slice(0, 500);
+
+    let opts;
+    if (type === 'judge') {
+      opts = [
+        { id: `o_${prefix}_${no}_1`, title: '正确', correct: false },
+        { id: `o_${prefix}_${no}_2`, title: '错误', correct: false },
+      ];
+      const ans = Number(it.answer);
+      if (ans !== 0 && ans !== 1) return { error: `第 ${no} 题请选择正确答案（正确 / 错误）` };
+      opts[ans].correct = true;
+    } else {
+      const rawOpts = Array.isArray(it.options) ? it.options : [];
+      const texts = rawOpts.map((o) => String(typeof o === 'string' ? o : (o && (o.text ?? o.title)) || '').trim().slice(0, 160));
+      while (texts.length && !texts[texts.length - 1]) texts.pop();
+      if (texts.length < 2 || texts.some((t) => !t)) return { error: `第 ${no} 题至少填写 2 个非空选项` };
+      if (texts.length > 6) return { error: `第 ${no} 题最多 6 个选项` };
+      opts = texts.map((text, j) => {
+        const src = rawOpts[j] || {};
+        const correct = typeof src === 'object' && src.correct != null
+          ? !!src.correct
+          : (type === 'single' ? Number(it.answer) === j : false);
+        return { id: `o_${prefix}_${no}_${j + 1}`, title: text, correct };
+      });
+      const correctCount = opts.filter((o) => o.correct).length;
+      if (type === 'single' && correctCount !== 1) return { error: `第 ${no} 题（单选）需要且只能设置 1 个正确选项` };
+      if (type === 'multiple' && correctCount < 1) return { error: `第 ${no} 题（多选）至少设置 1 个正确选项` };
+    }
+    out.push({ id: `q_${prefix}_${no}`, type, title, score, analysis, options: opts });
+  }
+  return { questions: out };
+}
+
+const mapExam = (row, extra = {}) => ({
+  id: row.id,
+  classId: row.class_id,
+  courseId: row.course_id,
+  courseTitle: row.course_title || '',
+  title: row.title,
+  description: row.description || '',
+  projectId: row.project_id,
+  questionCount: Number(row.question_count || 0),
+  totalScore: Number(row.total_score || 0),
+  passScore: Number(row.pass_score || 0),
+  durationMin: Number(row.duration_min || 0),
+  startAt: row.start_at || null,
+  endAt: row.end_at || null,
+  status: row.status,
+  createdAt: row.created_at,
+  updatedAt: row.updated_at || null,
+  ...extra,
+});
+
+function parseExamQuestions(row) {
+  const raw = typeof row.questions === 'string' ? safeJson(row.questions) : row.questions;
+  return Array.isArray(raw) ? raw : [];
+}
+
+function examWindowState(exam, now = Date.now()) {
+  const t = (s) => (s ? new Date(String(s).replace(' ', 'T')).getTime() : null);
+  const start = t(exam.start_at ?? exam.startAt);
+  const end = t(exam.end_at ?? exam.endAt);
+  if (start && now < start) return 'not_started';
+  if (end && now > end) return 'ended';
+  return 'open';
+}
+
+async function listStudentExams(classId, userId) {
+  const rows = await q(
+    `SELECT e.*, COALESCE(co.title, '') AS course_title FROM integration_exam e
+       LEFT JOIN courses co ON co.id=e.course_id
+      WHERE e.class_id=? AND e.status <> 'draft' ORDER BY e.id DESC`, [classId]);
+  const out = [];
+  for (const row of rows) {
+    const exam = mapExam(row);
+    delete exam.projectId;
+    const sub = await q1(
+      'SELECT answer_id, score, total_score, passed, submitted_at, duration_sec FROM integration_exam_submission WHERE exam_id=? AND user_id=?',
+      [exam.id, userId]);
+    exam.my = sub
+      ? {
+          submitted: true, score: Number(sub.score), totalScore: Number(sub.total_score || exam.totalScore),
+          passed: Number(sub.passed) === 1, submittedAt: sub.submitted_at, answerId: sub.answer_id,
+          durationSec: sub.duration_sec == null ? null : Number(sub.duration_sec),
+        }
+      : null;
+    if (exam.status === 'closed') exam.state = 'closed';
+    else exam.state = examWindowState(exam);
+    out.push(exam);
+  }
+  return out;
+}
+
+async function listTeacherExams(classId) {
+  const rows = await q(
+    `SELECT e.*, COALESCE(co.title, '') AS course_title,
+            (SELECT COUNT(*) FROM integration_exam_submission s WHERE s.exam_id=e.id) AS submitted_count,
+            (SELECT COUNT(*) FROM integration_exam_submission s WHERE s.exam_id=e.id AND s.passed=1) AS passed_count,
+            (SELECT AVG(s.score) FROM integration_exam_submission s WHERE s.exam_id=e.id) AS avg_score,
+            (SELECT tp.id FROM integration_task_point tp WHERE tp.class_id=e.class_id AND tp.source='integration_exam' AND tp.source_id=e.id LIMIT 1) AS task_point_id
+       FROM integration_exam e LEFT JOIN courses co ON co.id=e.course_id
+      WHERE e.class_id=? ORDER BY e.id DESC`, [classId]);
+  return rows.map((row) => mapExam(row, {
+    submittedCount: Number(row.submitted_count || 0),
+    passedCount: Number(row.passed_count || 0),
+    avgScore: row.avg_score == null ? null : Math.round(Number(row.avg_score) * 10) / 10,
+    taskPointId: row.task_point_id || null,
+    state: row.status === 'published' ? examWindowState(row) : row.status,
+  }));
+}
+
+async function getExamRow(examId) {
+  return q1(
+    `SELECT e.*, COALESCE(co.title, '') AS course_title FROM integration_exam e
+       LEFT JOIN courses co ON co.id=e.course_id WHERE e.id=?`, [Number(examId)]);
+}
+
 const mapEvent = (e) => ({
   id: e.id,
   eventType: e.event_type,
@@ -731,6 +1088,16 @@ app.get('/api/student/overview', auth('student'), asyncH(async (req, res) => {
       WHERE h.status='open' AND (h.deadline IS NULL OR h.deadline > NOW())
         AND NOT EXISTS (SELECT 1 FROM integration_homework_submission s WHERE s.homework_id=h.id AND s.user_id=?)
       ORDER BY h.id DESC`, [uid, uid]);
+  const pendingExams = await q(
+    `SELECT e.id, e.class_id, e.title, e.end_at, c.name AS class_name
+       FROM integration_exam e
+       JOIN integration_class c ON c.id=e.class_id
+       JOIN integration_class_member m ON m.class_id=e.class_id AND m.user_id=?
+      WHERE e.status='published'
+        AND (e.start_at IS NULL OR e.start_at <= NOW())
+        AND (e.end_at IS NULL OR e.end_at > NOW())
+        AND NOT EXISTS (SELECT 1 FROM integration_exam_submission s WHERE s.exam_id=e.id AND s.user_id=?)
+      ORDER BY e.id DESC`, [uid, uid]);
   res.json({
     stats: {
       classCount: classes.length,
@@ -742,10 +1109,12 @@ app.get('/api/student/overview', auth('student'), asyncH(async (req, res) => {
       signinCount: Number(signin?.n || 0),
       pendingQuizCount: pendingQuizzes.length,
       pendingHomeworkCount: pendingHomeworks.length,
+      pendingExamCount: pendingExams.length,
     },
     activeSignins: active.map((a) => ({ id: a.id, classId: a.class_id, className: a.class_name, title: a.title, expiresAt: a.expires_at, signed: !!a.signed })),
     pendingQuizzes: pendingQuizzes.map((z) => ({ id: z.id, classId: z.class_id, className: z.class_name, title: z.title, passScore: z.pass_score })),
     pendingHomeworks: pendingHomeworks.map((h) => ({ id: h.id, classId: h.class_id, className: h.class_name, title: h.title, deadline: h.deadline })),
+    pendingExams: pendingExams.map((e) => ({ id: e.id, classId: e.class_id, className: e.class_name, title: e.title, endAt: e.end_at })),
     events: await recentEvents({ where: 'WHERE e.user_id=? AND e.actor_role="student"', params: [uid], limit: 8 }),
   });
 }));
@@ -827,10 +1196,12 @@ app.get('/api/student/classes/:id', auth('student'), asyncH(async (req, res) => 
   }
   const polls = await listPollsWithResults(classId, uid);
   const discussions = await listDiscussions(classId);
+  const exams = await listStudentExams(classId, uid);
   res.json({
     cls,
     courses,
     quizzes,
+    exams,
     homeworks,
     polls,
     discussions,
@@ -922,6 +1293,208 @@ app.post('/api/student/quizzes/:id/submit', auth('student'), asyncH(async (req, 
     [quizId, uid, JSON.stringify(answers), score, correct, total]);
   await addEvent({ userId: uid, role: 'student', classId: row.class_id, courseId: row.course_id || null, eventType: 'quiz_submit', payload: { quizId, title: row.title, score, passed } });
   res.json({ ok: true, score, correctCount: correct, totalCount: total, passed, passScore: quiz.passScore, answers, correctAnswers: quiz.questions.map((qq) => qq.answer) });
+}));
+
+// ---- 学员端：正式考试（SurveyKing 引擎，v0.0.6） ----
+function publicExamQuestions(questions) {
+  return questions.map((qq) => ({
+    id: qq.id, type: qq.type, title: qq.title, score: qq.score,
+    options: qq.options.map((o) => ({ id: o.id, title: o.title })),
+  }));
+}
+
+app.get('/api/student/exams/:id', auth('student'), asyncH(async (req, res) => {
+  const uid = req.user.uid;
+  const row = await getExamRow(Number(req.params.id));
+  if (!row || row.status === 'draft') return res.status(404).json({ error: '考试不存在或尚未发布' });
+  const member = await q1('SELECT 1 AS ok FROM integration_class_member WHERE class_id=? AND user_id=?', [row.class_id, uid]);
+  if (!member) return res.status(403).json({ error: '你不在该班级中' });
+  const cls = await q1('SELECT name FROM integration_class WHERE id=?', [row.class_id]);
+  const exam = mapExam(row, { className: cls ? cls.name : '' });
+  delete exam.projectId;
+  const questions = parseExamQuestions(row);
+
+  const sub = await q1('SELECT * FROM integration_exam_submission WHERE exam_id=? AND user_id=?', [exam.id, uid]);
+  let my = null;
+  let canTake = false;
+  let reason = '';
+  if (sub) {
+    const answers = typeof sub.answers_json === 'string' ? safeJson(sub.answers_json) : sub.answers_json;
+    const detail = typeof sub.detail_json === 'string' ? safeJson(sub.detail_json) : sub.detail_json;
+    const review = questions.map((qq) => {
+      const myIds = Array.isArray(answers && answers[qq.id]) ? answers[qq.id] : [];
+      const gotRaw = detail && detail[qq.id] != null ? Number(detail[qq.id]) : 0;
+      const got = Number.isFinite(gotRaw) ? Math.round(gotRaw * 100) / 100 : 0;
+      return {
+        id: qq.id, type: qq.type, title: qq.title, score: qq.score, analysis: qq.analysis || '',
+        options: qq.options.map((o) => ({ id: o.id, title: o.title, correct: !!o.correct })),
+        myOptionIds: myIds, gotScore: got, correct: got >= qq.score,
+      };
+    });
+    my = {
+      submitted: true, score: Number(sub.score), totalScore: Number(sub.total_score || exam.totalScore),
+      passed: Number(sub.passed) === 1, submittedAt: sub.submitted_at, answerId: sub.answer_id,
+      durationSec: sub.duration_sec == null ? null : Number(sub.duration_sec), review,
+    };
+    reason = 'submitted';
+  } else if (exam.status === 'closed') {
+    reason = 'closed';
+  } else if (exam.status !== 'published') {
+    reason = 'draft';
+  } else {
+    reason = examWindowState(exam);
+    canTake = reason === 'open';
+  }
+
+  let attempt = null;
+  if (!sub) {
+    const att = await q1('SELECT started_at, expires_at FROM integration_exam_attempt WHERE exam_id=? AND user_id=?', [exam.id, uid]);
+    if (att) {
+      const expMs = att.expires_at ? new Date(String(att.expires_at).replace(' ', 'T')).getTime() : null;
+      let remainingSec = expMs ? Math.max(0, Math.ceil((expMs - Date.now()) / 1000)) : null;
+      if (exam.endAt && canTake) {
+        const endSec = Math.max(0, Math.ceil((new Date(String(exam.endAt).replace(' ', 'T')).getTime() - Date.now()) / 1000));
+        remainingSec = remainingSec == null ? endSec : Math.min(remainingSec, endSec);
+      }
+      attempt = {
+        startedAt: att.started_at, expiresAt: att.expires_at,
+        remainingSec, expired: expMs != null && expMs <= Date.now(),
+      };
+    }
+  }
+
+  res.json({
+    exam,
+    questions: publicExamQuestions(questions),
+    my,
+    attempt,
+    canTake,
+    reason,
+  });
+}));
+
+app.post('/api/student/exams/:id/start', auth('student'), asyncH(async (req, res) => {
+  const uid = req.user.uid;
+  const row = await getExamRow(Number(req.params.id));
+  if (!row || row.status === 'draft') return res.status(404).json({ error: '考试不存在或尚未发布' });
+  const member = await q1('SELECT 1 AS ok FROM integration_class_member WHERE class_id=? AND user_id=?', [row.class_id, uid]);
+  if (!member) return res.status(403).json({ error: '你不在该班级中' });
+  if (row.status !== 'published') return res.status(409).json({ error: '考试已结束，无法作答' });
+  const ws = examWindowState(row);
+  if (ws === 'not_started') return res.status(409).json({ error: '考试尚未开始，请到开考时间后再进入' });
+  if (ws === 'ended') return res.status(409).json({ error: '考试已截止，无法作答' });
+  const sub = await q1('SELECT 1 AS x FROM integration_exam_submission WHERE exam_id=? AND user_id=?', [row.id, uid]);
+  if (sub) return res.status(409).json({ error: '你已经提交过本场考试' });
+
+  let att = await q1('SELECT * FROM integration_exam_attempt WHERE exam_id=? AND user_id=?', [row.id, uid]);
+  const expired = att && att.expires_at && new Date(String(att.expires_at).replace(' ', 'T')).getTime() <= Date.now();
+  if (att && expired) {
+    // 上一次计时已耗尽且没有交卷（例如中途关闭页面）：重新开表并重新计时
+    await q('DELETE FROM integration_exam_attempt WHERE exam_id=? AND user_id=?', [row.id, uid]);
+    att = null;
+  }
+  if (!att) {
+    const dur = Number(row.duration_min || 0);
+    if (dur > 0) {
+      await q(
+        'INSERT INTO integration_exam_attempt (exam_id, user_id, started_at, expires_at) VALUES (?,?,NOW(), DATE_ADD(NOW(), INTERVAL ? MINUTE))',
+        [row.id, uid, dur]);
+    } else {
+      await q('INSERT INTO integration_exam_attempt (exam_id, user_id, started_at, expires_at) VALUES (?,?,NOW(), NULL)', [row.id, uid]);
+    }
+    att = await q1('SELECT * FROM integration_exam_attempt WHERE exam_id=? AND user_id=?', [row.id, uid]);
+    await addEvent({ userId: uid, role: 'student', classId: row.class_id, courseId: row.course_id || null, eventType: 'exam_start', payload: { examId: row.id, title: row.title } });
+  }
+  const expMs = att.expires_at ? new Date(String(att.expires_at).replace(' ', 'T')).getTime() : null;
+  let remainingSec = null;
+  if (expMs != null) remainingSec = Math.max(0, Math.ceil((expMs - Date.now()) / 1000));
+  if (row.end_at) {
+    const endSec = Math.max(0, Math.ceil((new Date(String(row.end_at).replace(' ', 'T')).getTime() - Date.now()) / 1000));
+    remainingSec = remainingSec == null ? endSec : Math.min(remainingSec, endSec);
+  }
+  res.json({ ok: true, startedAt: att.started_at, expiresAt: att.expires_at, remainingSec });
+}));
+
+app.post('/api/student/exams/:id/submit', auth('student'), asyncH(async (req, res) => {
+  const uid = req.user.uid;
+  const row = await getExamRow(Number(req.params.id));
+  if (!row || row.status === 'draft') return res.status(404).json({ error: '考试不存在或尚未发布' });
+  const member = await q1('SELECT 1 AS ok FROM integration_class_member WHERE class_id=? AND user_id=?', [row.class_id, uid]);
+  if (!member) return res.status(403).json({ error: '你不在该班级中' });
+  if (row.status !== 'published') return res.status(409).json({ error: '考试已结束，无法交卷' });
+  const ws = examWindowState(row);
+  if (ws === 'not_started') return res.status(409).json({ error: '考试尚未开始' });
+  if (ws === 'ended') return res.status(409).json({ error: '考试已截止，无法交卷' });
+  const existed = await q1('SELECT 1 AS x FROM integration_exam_submission WHERE exam_id=? AND user_id=?', [row.id, uid]);
+  if (existed) return res.status(409).json({ error: '你已经提交过本场考试' });
+  const att = await q1('SELECT * FROM integration_exam_attempt WHERE exam_id=? AND user_id=?', [row.id, uid]);
+  if (!att) return res.status(400).json({ error: '请先开始考试再交卷' });
+  if (att.expires_at) {
+    const expMs = new Date(String(att.expires_at).replace(' ', 'T')).getTime();
+    if (Date.now() > expMs + 15000) {
+      return res.status(409).json({ error: '考试时间已到，本次未能在时限内交卷，请联系教师重置后重考' });
+    }
+  }
+  const questions = parseExamQuestions(row);
+  const rawAns = req.body && typeof req.body.answers === 'object' && req.body.answers ? req.body.answers : {};
+  const normalized = {};
+  const skAnswer = {};
+  for (let i = 0; i < questions.length; i++) {
+    const qq = questions[i];
+    const raw = rawAns[qq.id];
+    let ids = [];
+    if (qq.type === 'multiple') {
+      if (Array.isArray(raw)) ids = raw.map((x) => String(x));
+      else if (raw != null && raw !== '') ids = [String(raw)];
+    } else if (Array.isArray(raw)) {
+      ids = raw.map((x) => String(x));
+    } else if (raw != null && raw !== '') {
+      ids = [String(raw)];
+    }
+    ids = Array.from(new Set(ids));
+    if (ids.length > 1 && qq.type !== 'multiple') return res.status(400).json({ error: `第 ${i + 1} 题只能选择 1 个选项` });
+    const map = {};
+    for (const oid of ids) {
+      const opt = qq.options.find((o) => o.id === oid);
+      if (!opt) return res.status(400).json({ error: `第 ${i + 1} 题答案无效` });
+      map[oid] = opt.title;
+    }
+    if (ids.length) {
+      normalized[qq.id] = ids;
+      skAnswer[qq.id] = map;
+    }
+  }
+
+  let skRes;
+  try {
+    skRes = await skPublic('/api/public/saveAnswer', { projectId: row.project_id, answer: skAnswer, tempSave: 1 });
+  } catch (e) {
+    return res.status(502).json({ error: `交卷失败（考试引擎）：${e.message}` });
+  }
+  if (!skRes || skRes.examScore == null) return res.status(502).json({ error: '交卷失败：考试引擎未返回成绩' });
+  const scoreRaw = Number(skRes.examScore);
+  const totalScore = Number(row.total_score || 0);
+  const passScore = Number(row.pass_score || 0);
+  const score = Number.isFinite(scoreRaw) ? Math.round(scoreRaw * 100) / 100 : 0;
+  const passed = score >= passScore;
+  const questionScore = skRes.questionScore && typeof skRes.questionScore === 'object' ? skRes.questionScore : {};
+  const startedMs = new Date(String(att.started_at).replace(' ', 'T')).getTime();
+  const durationSec = Number.isFinite(startedMs) ? Math.max(1, Math.round((Date.now() - startedMs) / 1000)) : null;
+  try {
+    await q(
+      `INSERT INTO integration_exam_submission
+         (exam_id, class_id, user_id, answer_id, score, total_score, passed, answers_json, detail_json, duration_sec, submitted_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,NOW())`,
+      [row.id, row.class_id, uid, skRes.answerId || null, score, totalScore, passed ? 1 : 0, JSON.stringify(normalized), JSON.stringify(questionScore), durationSec]);
+  } catch (e) {
+    if (e && e.code === 'ER_DUP_ENTRY') return res.status(409).json({ error: '你已经提交过本场考试' });
+    throw e;
+  }
+  await addEvent({
+    userId: uid, role: 'student', classId: row.class_id, courseId: row.course_id || null, eventType: 'exam_submit',
+    payload: { examId: row.id, title: row.title, score, totalScore, passed, answerId: skRes.answerId || null },
+  });
+  res.json({ ok: true, score, totalScore, passScore, passed, answerId: skRes.answerId || null, questionScore });
 }));
 
 // ---- 学员端：作业 / 投票 / 主题讨论（v0.0.5） ----
@@ -1208,6 +1781,7 @@ app.get('/api/teacher/classes/:id', auth('teacher'), asyncH(async (req, res) => 
   }
   const polls = await listPollsWithResults(classId, null);
   const discussions = await listDiscussions(classId);
+  const exams = await listTeacherExams(classId);
   const events = await recentEvents({ where: 'WHERE e.class_id=?', params: [classId], limit: 20 });
   res.json({
     cls: { id: cls.id, name: cls.name, term: cls.term, inviteCode: cls.invite_code },
@@ -1216,6 +1790,7 @@ app.get('/api/teacher/classes/:id', auth('teacher'), asyncH(async (req, res) => 
     courses,
     taskPoints: tps,
     quizzes,
+    exams,
     homeworks,
     polls,
     discussions,
@@ -1270,7 +1845,7 @@ app.post('/api/teacher/classes/:id/task-points', auth('teacher'), asyncH(async (
   const courseId = Number(req.body?.courseId);
   const source = String(req.body?.source || 'playedu_hour');
   const sourceId = Number(req.body?.sourceId || 0);
-  if (!['playedu_hour', 'playedu_course', 'integration_quiz', 'integration_homework'].includes(source)) return res.status(400).json({ error: '不支持的任务点类型' });
+  if (!['playedu_hour', 'playedu_course', 'integration_quiz', 'integration_homework', 'integration_exam'].includes(source)) return res.status(400).json({ error: '不支持的任务点类型' });
   const bound = await q1('SELECT 1 AS x FROM integration_class_course WHERE class_id=? AND course_id=?', [classId, courseId]);
   if (!bound) return res.status(400).json({ error: '该课程尚未加入本班级' });
   let title;
@@ -1286,6 +1861,10 @@ app.post('/api/teacher/classes/:id/task-points', auth('teacher'), asyncH(async (
     const hw = await q1('SELECT id, title FROM integration_homework WHERE id=? AND class_id=? AND course_id=?', [sourceId, classId, courseId]);
     if (!hw) return res.status(404).json({ error: '作业不存在或未关联该课程' });
     title = `作业及格：${hw.title}`;
+  } else if (source === 'integration_exam') {
+    const ex = await q1('SELECT id, title FROM integration_exam WHERE id=? AND class_id=? AND course_id=?', [sourceId, classId, courseId]);
+    if (!ex) return res.status(404).json({ error: '考试不存在或未关联该课程' });
+    title = `考试及格：${ex.title}`;
   } else {
     const c = await q1('SELECT id, title FROM courses WHERE id=?', [courseId]);
     if (!c) return res.status(404).json({ error: '课程不存在' });
@@ -1381,6 +1960,168 @@ app.delete('/api/teacher/quizzes/:id', auth('teacher'), asyncH(async (req, res) 
   await q("DELETE FROM integration_task_point WHERE class_id=? AND source='integration_quiz' AND source_id=?", [row.class_id, quizId]);
   await addEvent({ userId: req.user.uid, role: 'teacher', classId: row.class_id, eventType: 'quiz_delete', payload: { quizId, title: row.title } });
   res.json({ ok: true });
+}));
+
+// ---- 教师端：正式考试（SurveyKing 引擎，v0.0.6） ----
+app.post('/api/teacher/classes/:id/exams', auth('teacher'), asyncH(async (req, res) => {
+  const classId = Number(req.params.id);
+  const own = await classOwnedBy(classId, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  const title = String(req.body?.title || '').trim().slice(0, 120);
+  if (!title) return res.status(400).json({ error: '请输入考试标题' });
+  const courseId = Number(req.body?.courseId || 0);
+  const bound = await q1('SELECT 1 AS x FROM integration_class_course WHERE class_id=? AND course_id=?', [classId, courseId]);
+  if (!bound) return res.status(400).json({ error: '请选择本班级已绑定的课程' });
+  const description = String(req.body?.description || '').trim().slice(0, 2000);
+  const norm = normalizeExamQuestions(req.body?.questions);
+  if (norm.error) return res.status(400).json({ error: norm.error });
+  const totalScore = norm.questions.reduce((a, qq) => a + qq.score, 0);
+  const rawPass = req.body?.passScore;
+  const passScore = rawPass === '' || rawPass == null ? Math.min(60, totalScore) : Number(rawPass);
+  if (!Number.isFinite(passScore) || passScore < 0 || passScore > totalScore) {
+    return res.status(400).json({ error: `及格线需在 0–${totalScore} 之间` });
+  }
+  const passScoreR = Math.round(passScore * 100) / 100;
+  const durationMin = Number(req.body?.durationMin || 0);
+  if (!Number.isInteger(durationMin) || durationMin < 0 || durationMin > 600) {
+    return res.status(400).json({ error: '考试时长需为 0–600 的整数分钟（0 表示不限时）' });
+  }
+  const startAt = normDeadline(req.body?.startAt);
+  const endAt = normDeadline(req.body?.endAt);
+  if (startAt === undefined || endAt === undefined) return res.status(400).json({ error: '考试时间格式不正确' });
+  if (startAt && endAt && new Date(startAt.replace(' ', 'T')).getTime() >= new Date(endAt.replace(' ', 'T')).getTime()) {
+    return res.status(400).json({ error: '结束时间必须晚于开始时间' });
+  }
+  const bindTaskPoint = req.body?.bindTaskPoint !== false;
+  const publish = !!req.body?.publish;
+
+  let projectId;
+  try {
+    projectId = await skCreateExamProject({ title, description, questions: norm.questions, publish });
+  } catch (e) {
+    return res.status(502).json({ error: `考试引擎（SurveyKing）创建失败：${e.message}` });
+  }
+  let examId;
+  try {
+    const r = await q(
+      `INSERT INTO integration_exam
+         (class_id, course_id, teacher_id, title, description, project_id, questions, question_count, total_score, pass_score, duration_min, start_at, end_at, status)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [classId, courseId, req.user.uid, title, description, projectId, JSON.stringify(norm.questions), norm.questions.length,
+        totalScore, passScoreR, durationMin, startAt, endAt, publish ? 'published' : 'draft']);
+    examId = r.insertId;
+  } catch (e) {
+    try { await skDeleteProject(projectId); } catch (e2) { console.warn('[hub] cleanup surveyking project failed:', e2.message); }
+    throw e;
+  }
+  if (bindTaskPoint) {
+    await q(
+      'INSERT IGNORE INTO integration_task_point (class_id, course_id, source, source_id, title) VALUES (?,?,?,?,?)',
+      [classId, courseId, 'integration_exam', examId, `考试及格：${title}`]);
+  }
+  await addEvent({
+    userId: req.user.uid, role: 'teacher', classId, courseId, eventType: 'exam_create',
+    payload: { examId, title, questionCount: norm.questions.length, totalScore, passScore: passScoreR, projectId, publish },
+  });
+  const row = await getExamRow(examId);
+  const tp = await q1("SELECT id FROM integration_task_point WHERE class_id=? AND source='integration_exam' AND source_id=? LIMIT 1", [classId, examId]);
+  res.json({ ok: true, exam: mapExam(row, { taskPointId: tp ? tp.id : null, submittedCount: 0, passedCount: 0 }) });
+}));
+
+app.get('/api/teacher/exams/:id', auth('teacher'), asyncH(async (req, res) => {
+  const row = await getExamRow(Number(req.params.id));
+  if (!row) return res.status(404).json({ error: '考试不存在' });
+  const own = await classOwnedBy(row.class_id, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  const cls = await q1('SELECT name FROM integration_class WHERE id=?', [row.class_id]);
+  const questions = parseExamQuestions(row);
+  const subRows = await q(
+    `SELECT s.*, u.name, u.email FROM integration_exam_submission s JOIN users u ON u.id=s.user_id
+      WHERE s.exam_id=? ORDER BY s.score DESC, s.submitted_at`, [row.id]);
+  const submissions = subRows.map((s) => ({
+    userId: s.user_id, name: s.name, email: s.email, answerId: s.answer_id,
+    score: Number(s.score), totalScore: Number(s.total_score), passed: Number(s.passed) === 1,
+    submittedAt: s.submitted_at, durationSec: s.duration_sec == null ? null : Number(s.duration_sec),
+    answers: typeof s.answers_json === 'string' ? safeJson(s.answers_json) : s.answers_json,
+    questionScore: typeof s.detail_json === 'string' ? safeJson(s.detail_json) : s.detail_json,
+  }));
+  const memberCount = Number((await q1('SELECT COUNT(*) AS n FROM integration_class_member WHERE class_id=?', [row.class_id]))?.n || 0);
+  const tp = await q1("SELECT id FROM integration_task_point WHERE class_id=? AND source='integration_exam' AND source_id=? LIMIT 1", [row.class_id, row.id]);
+  const avgScore = submissions.length ? Math.round((submissions.reduce((a, s) => a + s.score, 0) / submissions.length) * 10) / 10 : null;
+  const exam = mapExam(row, { className: cls ? cls.name : '', taskPointId: tp ? tp.id : null });
+  res.json({
+    exam,
+    questions,
+    submissions,
+    stats: {
+      memberCount, submittedCount: submissions.length, pendingCount: Math.max(0, memberCount - submissions.length),
+      passedCount: submissions.filter((s) => s.passed).length, avgScore,
+    },
+  });
+}));
+
+app.post('/api/teacher/exams/:id/publish', auth('teacher'), asyncH(async (req, res) => {
+  const row = await getExamRow(Number(req.params.id));
+  if (!row) return res.status(404).json({ error: '考试不存在' });
+  const own = await classOwnedBy(row.class_id, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  if (row.status === 'published') return res.status(400).json({ error: '考试已经是发布状态' });
+  if (row.end_at && new Date(String(row.end_at).replace(' ', 'T')).getTime() <= Date.now()) {
+    return res.status(400).json({ error: '考试结束时间已过，不能发布，请新建一场考试' });
+  }
+  try {
+    await skUpdateProjectStatus(row.project_id, 1);
+  } catch (e) {
+    return res.status(502).json({ error: `发布失败（考试引擎未响应）：${e.message}` });
+  }
+  await q("UPDATE integration_exam SET status='published' WHERE id=?", [row.id]);
+  await addEvent({ userId: req.user.uid, role: 'teacher', classId: row.class_id, courseId: row.course_id || null, eventType: 'exam_publish', payload: { examId: row.id, title: row.title } });
+  res.json({ ok: true, status: 'published' });
+}));
+
+app.post('/api/teacher/exams/:id/close', auth('teacher'), asyncH(async (req, res) => {
+  const row = await getExamRow(Number(req.params.id));
+  if (!row) return res.status(404).json({ error: '考试不存在' });
+  const own = await classOwnedBy(row.class_id, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  if (row.status !== 'published') return res.status(400).json({ error: '只有进行中的考试可以结束' });
+  await q("UPDATE integration_exam SET status='closed' WHERE id=?", [row.id]);
+  let engineSynced = true;
+  try { await skUpdateProjectStatus(row.project_id, 0); } catch (e) { engineSynced = false; console.warn('[hub] close exam sync failed:', e.message); }
+  await addEvent({ userId: req.user.uid, role: 'teacher', classId: row.class_id, courseId: row.course_id || null, eventType: 'exam_close', payload: { examId: row.id, title: row.title } });
+  res.json({ ok: true, status: 'closed', engineSynced });
+}));
+
+app.post('/api/teacher/exams/:id/reset', auth('teacher'), asyncH(async (req, res) => {
+  const row = await getExamRow(Number(req.params.id));
+  if (!row) return res.status(404).json({ error: '考试不存在' });
+  const own = await classOwnedBy(row.class_id, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  const userId = Number(req.body?.userId || 0);
+  if (!userId) return res.status(400).json({ error: '缺少学员' });
+  const sub = await q1('SELECT 1 AS x FROM integration_exam_submission WHERE exam_id=? AND user_id=?', [row.id, userId]);
+  if (!sub) return res.status(404).json({ error: '该学员尚未提交本场考试' });
+  await q('DELETE FROM integration_exam_submission WHERE exam_id=? AND user_id=?', [row.id, userId]);
+  await q('DELETE FROM integration_exam_attempt WHERE exam_id=? AND user_id=?', [row.id, userId]);
+  const u = await q1('SELECT name FROM users WHERE id=?', [userId]);
+  await addEvent({ userId: req.user.uid, role: 'teacher', classId: row.class_id, courseId: row.course_id || null, eventType: 'exam_reset', payload: { examId: row.id, title: row.title, userId, userName: u ? u.name : '' } });
+  res.json({ ok: true });
+}));
+
+app.delete('/api/teacher/exams/:id', auth('teacher'), asyncH(async (req, res) => {
+  const row = await getExamRow(Number(req.params.id));
+  if (!row) return res.status(404).json({ error: '考试不存在' });
+  const own = await classOwnedBy(row.class_id, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  const n = Number((await q1('SELECT COUNT(*) AS n FROM integration_exam_submission WHERE exam_id=?', [row.id]))?.n || 0);
+  if (n > 0) return res.status(409).json({ error: '已有学员提交本场考试，不能删除，可选择结束考试' });
+  let engineSynced = true;
+  try { await skDeleteProject(row.project_id); } catch (e) { engineSynced = false; console.warn('[hub] delete surveyking project failed:', e.message); }
+  await q('DELETE FROM integration_exam_attempt WHERE exam_id=?', [row.id]);
+  await q("DELETE FROM integration_task_point WHERE class_id=? AND source='integration_exam' AND source_id=?", [row.class_id, row.id]);
+  await q('DELETE FROM integration_exam WHERE id=?', [row.id]);
+  await addEvent({ userId: req.user.uid, role: 'teacher', classId: row.class_id, eventType: 'exam_delete', payload: { examId: row.id, title: row.title } });
+  res.json({ ok: true, engineSynced });
 }));
 
 // ---- 教师端：作业 / 课堂投票 / 主题讨论（v0.0.5） ----

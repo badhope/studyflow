@@ -29,8 +29,9 @@ xuexitong-platform/
 │   ├── integration-acceptance.md # v0.0.3 自研薄层验收记录
 │   ├── classroom-interaction-acceptance.md # v0.0.4 扫码签到 / 随堂测验 / 学情预警验收记录
 │   ├── assignment-poll-discussion-acceptance.md # v0.0.5 作业 / 课堂投票 / 主题讨论验收记录
+│   ├── surveyking-exam-acceptance.md # v0.0.6 SurveyKing 考试引擎打通验收记录
 │   └── screenshots/          # 验收截图（网关 / 管理后台 / PC / H5 / SurveyKing / 工作台）
-├── integration/              # 自研教学薄层（v0.0.5）：统一登录 / 班级 / 任务点 / 签到 / 随机选人 / 随堂测验 / 作业 / 投票 / 讨论 / 学情预警
+├── integration/              # 自研教学薄层（v0.0.6）：统一登录 / 班级 / 任务点 / 签到 / 随机选人 / 随堂测验 / 作业 / 投票 / 讨论 / 正式考试（SurveyKing）/ 学情预警
 │   ├── server/               # Node 22 + Express + MySQL 服务（端口 9705，含 Dockerfile）
 │   └── web/                  # 无构建单页前端「知行课堂 · 教学工作台」
 ├── scripts/
@@ -94,7 +95,12 @@ docker compose --profile core --profile live --profile gateway up -d   # 追加�
   - [x] 课堂投票：教师发起 2–6 选项单选投票，学员一人一票，实时展示票数 / 占比与「我的选择」；结束 / 重开 / 有票禁删
   - [x] 主题讨论：师生均可发帖、回复；教师可删除整帖（级联删回复）；班级页与弹窗内均显示身份标签与回复数
   - [x] 顺手修复移动端顶栏被压成竖排的问题；回归验证：105 项 API 断言 + Playwright 端到端全通过，移动端 390 宽无溢出；截图入库 `docs/screenshots/hub-v5-*.png`
-- [ ] 自研薄层下一步：课程 ↔ 考试绑定（SurveyKing）与考试类任务点、SurveyKing 单点登录、作业附件上传、讨论点赞 / 置顶、手势 / 定位签到与抢答、预警通知与成绩导出、Docker 实测
+- [x] **v0.0.6 打通 SurveyKing 考试引擎**（2026-12-24，见 `docs/surveyking-exam-acceptance.md`）：
+  - [x] 教师考试闭环：班级页建卷（单选 / 多选 / 判断，分值 + 解析）→ 调 SurveyKing 建卷 → 草稿 / 发布 / 结束 / 重新发布 → 成绩统计与标准答案 → 重置重考 → 有提交禁删；支持自动 / 手动补绑「考试及格」任务点
+  - [x] 学员整页考试：工作台「正式考试待完成」横幅 → 考前须知 → 倒计时作答（服务端计时每 12 秒校准、≤60 秒脉冲、归零自动交卷）→ 调 SurveyKing `saveAnswer` 真实判分 → 即时成绩单与逐题复盘（正确答案 / 你的选择 / 解析）
+  - [x] 防泄题与任务点联动：学员接口隐藏 `projectId`、未交卷不下发答案与解析；成绩 ≥ 及格线自动完成 `integration_exam` 任务点；`/api/student/overview` 增加待考考试统计
+  - [x] 回归验证：116 项 API 断言 + Playwright 桌面 / 移动端 E2E 全通过，移动端 390 宽无溢出、交卷栏遮挡修复；界面修复内联 favicon 404；截图入库 `docs/screenshots/hub-v6-*.png`
+- [ ] 自研薄层下一步：主观题人工阅卷 / 题库抽题 / 防作弊、SurveyKing 原生站点逐用户单点登录、作业附件上传、讨论点赞 / 置顶、手势 / 定位签到与抢答、预警通知与成绩导出、Docker 实测
 - [ ] 生产化：MySQL 替代 SurveyKing H2、HTTPS、域名、备份脚本
 - [ ] 在 Docker 环境实测 compose（含 RustFS）与 kkFileView / SRS / LiveKit / RAGFlow / ruoyi-vue-pro
 

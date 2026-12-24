@@ -139,6 +139,9 @@ services:
       PLAYEDU_H5_URL: ${PUBLIC_H5_URL:-http://h5.study.localhost:8088}
       EXAM_URL: ${PUBLIC_EXAM_URL:-http://exam.localhost:8088}
       PUBLIC_HUB_URL: ${PUBLIC_HUB_URL:-http://portal.study.localhost:8088}
+      SURVEYKING_URL: http://surveyking:1991
+      SURVEYKING_ADMIN_USER: ${SURVEYKING_ADMIN_USER:-admin}
+      SURVEYKING_ADMIN_PASSWORD: ${SURVEYKING_ADMIN_PASSWORD:-123456}
     ports:
       - "${INTEGRATION_PORT:-9705}:9705"
     depends_on:

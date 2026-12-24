@@ -181,11 +181,13 @@ RUN_DIR=$PWD/.local/surveyking-data bash scripts/run-surveyking-local.sh 1991 &
 | 工作台课程封面不显示 | 检查 S3（本地 9000 / compose 的 `s3`）是否正常；工作台通过 `/api/media/:rid` 代理读取封面 |
 | 学员扫码后没有自动签到 | 确认学员扫到的链接主机名是手机可访问的地址（`PUBLIC_HUB_URL` 不能是 `127.0.0.1`）；确认该签到仍在有效期内、学员属于该班级；未登录学员需先登录，登录后会自动完成签到 |
 | 工作台学员签到提示“签到码无效或已过期” | 签到码区分有效期（默认 5 分钟）且状态须为进行中；教师端「课堂签到」面板可看到剩余时间，过期后重新发起 |
+| 工作台创建 / 发布考试提示 502（SurveyKing 调用失败） | 确认 SurveyKing 已在 1991（或 compose 的 surveyking 服务）正常运行（`curl http://127.0.0.1:1991/api/system`）；确认 integration 的 `SURVEYKING_URL` 可达、`SURVEYKING_ADMIN_USER/PASSWORD` 与卷王实际管理员密码一致 |
+| 学员考试提交提示 502 / 无法判分 | SurveyKing 中对应项目（`integration_exam.project_id`）被删除或服务不可达；可在工作台删除该考试后重建（已有提交时需先清理），并检查 SurveyKing 服务状态 |
 | 前端上传大文件失败 | 网关已放 `client_max_body_size 500m`；PlayEdu 单文件上限 10MB（`application.yml` multipart 配置），按需在源码调整 |
 
 ## 8. 自研薄层 integration（知行课堂 · 教学工作台）本地运行
 
-前置：按第 6 节启动 MySQL / PlayEdu API(9898) / 本地 S3(9000) / nginx(8088)，并写入演示数据：
+前置：按第 6 节启动 MySQL / PlayEdu API(9898) / 本地 S3(9000) / nginx(8088)，**并启动 SurveyKing(1991)**，再写入演示数据：
 
 ```bash
 python3 scripts/seed-demo.py   # 幂等：部门 / 分类 / 图片 / 视频 / 学员 / 课程（需要 requests、Pillow、ffmpeg）
@@ -200,6 +202,7 @@ PORT=9705 SESSION_SECRET=xuexitong-hub-local-secret \
   DB_HOST=127.0.0.1 DB_PORT=3306 DB_NAME=playedu DB_USER=root DB_PASS=playeduxyz \
   PLAYEDU_API=http://127.0.0.1:9898 S3_PUBLIC_ENDPOINT=http://127.0.0.1:9000 \
   PUBLIC_HUB_URL=http://portal.study.localhost:8088 \
+  SURVEYKING_URL=http://127.0.0.1:1991 SURVEYKING_ADMIN_USER=admin SURVEYKING_ADMIN_PASSWORD=123456 \
   nohup node src/index.js > ../../.local/logs/integration.log 2>&1 &
 curl -s http://127.0.0.1:9705/api/health
 ```
@@ -210,10 +213,12 @@ curl -s http://127.0.0.1:9705/api/health
 - 学员：`zhangsan@example.com / student123`（李四 `lisi@example.com`、王五 `wangwu@example.com` 同密码）
 - 教师：`admin@playedu.xyz / playedu`
 
-首次启动会在 `playedu` 库自动创建 14 张 `integration_*` 表与 `learn_event`。环境变量见 `deploy/.env.example` 的 `INTEGRATION_*` / `PUBLIC_*_URL`；`PUBLIC_HUB_URL` 用于生成签到二维码链接（学员手机要能访问），部署到其他域名时务必同步修改。
+首次启动会在 `playedu` 库自动创建 17 张 `integration_*` 表与 `learn_event`。环境变量见 `deploy/.env.example` 的 `INTEGRATION_*` / `PUBLIC_*_URL` / `SURVEYKING_ADMIN_*`；`PUBLIC_HUB_URL` 用于生成签到二维码链接（学员手机要能访问）；`SURVEYKING_URL` 为 integration 访问 SurveyKing 的地址（本地 `http://127.0.0.1:1991`，Docker compose 已内置 `http://surveyking:1991`），`SURVEYKING_ADMIN_USER` / `SURVEYKING_ADMIN_PASSWORD` 必须与 SurveyKing 实际管理员账号密码一致（本地 `admin` / `123456`，首次登录若在卷王改过密码需同步修改），否则建卷 / 发布返回 502。
 
 v0.0.4 课堂互动：教师班级页发起签到后，面板右侧出现签到二维码（`${PUBLIC_HUB_URL}/?signin=<签到码>`），学员手机扫码直达并在登录后自动签到；「随堂测验」卡片可新建单选测验（默认 60 分及格，发布后自动生成「测验及格」任务点），学员在工作台或班级页作答提交后立刻出分；「学情预警」卡片按 任务点 40% + 签到 30% + 进度 30% 计算综合分并给出预警名单。
 
 v0.0.5 作业 / 投票 / 讨论：教师班级页新增「作业」「主题讨论」卡片与右侧「课堂投票」卡片。发布作业时自动生成「作业及格」任务点，学员工作台出现「作业待完成」横幅，进入整页作业页文字作答（批改前可反复重交），教师在「批改 / 查看」弹窗打分（0–100 整数）和写评语，达到及格线任务点自动完成；投票为单选、一人一票，投完即时显示票数占比与「我的选择」；主题讨论师生均可发帖与回复，教师可在讨论弹窗底部删除整帖（级联删回复）。作业 / 投票已有参与记录时不允许删除，只能结束或重新开放。
 
-快速路径：教师登录 → 新建班级 → 添加学员 → 添加课程（PlayEdu 课程库）→ 设为任务点（某课时视频 / 整门课）→ 发起课堂签到（4 位签到码）→ 随机选人 / 发布随堂测验 / 发布作业 / 发起投票与讨论；学员登录 → 顶部输入签到码 → 进入班级 → 「去学习」跳 PlayEdu PC 看完视频 → 回工作台完成测验、作业、投票与讨论 → 任务点自动变绿。完整验收记录见 `docs/integration-acceptance.md`、`docs/classroom-interaction-acceptance.md`、`docs/assignment-poll-discussion-acceptance.md`，接口一览见 `integration/README.md`。
+v0.0.6 正式考试（SurveyKing 引擎）：教师班级页「正式考试」卡片 →「新建考试」建卷弹窗（单选 / 多选 / 判断，分值、解析；课程 / 及格线 / 限时 / 时间窗；默认绑定「考试及格」任务点）。创建时 integration 自动登录 SurveyKing 建卷（`mode=exam`），发布同步项目状态；学员首页出现「正式考试待完成」横幅，进入整页考试页看须知 → 倒计时作答（服务端计时，≤60 秒红色脉冲，归零自动交卷）→ 交卷由 integration 调 SurveyKing `saveAnswer` 真实判分 → 即时出成绩单与逐题复盘（正确答案 / 你的选择 / 解析）。教师在「成绩 / 试卷」弹窗看统计、每生成绩、标准答案与解析，可重置某生重考；已有提交不可删除。工作台内师生无需 SurveyKing 账号。
+
+快速路径：教师登录 → 新建班级 → 添加学员 → 添加课程（PlayEdu 课程库）→ 设为任务点（某课时视频 / 整门课）→ 发起课堂签到（4 位签到码）→ 随机选人 / 发布随堂测验 / 发布作业 / 发起投票与讨论 / 新建并发布正式考试；学员登录 → 顶部输入签到码 → 进入班级 → 「去学习」跳 PlayEdu PC 看完视频 → 回工作台完成测验、作业、投票、讨论与正式考试 → 任务点自动变绿。完整验收记录见 `docs/integration-acceptance.md`、`docs/classroom-interaction-acceptance.md`、`docs/assignment-poll-discussion-acceptance.md`、`docs/surveyking-exam-acceptance.md`，接口一览见 `integration/README.md`。
