@@ -194,6 +194,30 @@
     });
   }
 
+  // ---- v0.0.10 测验样式辅助 ----
+  function quizTypeSummary(counts) {
+    const c = counts || {};
+    const parts = [];
+    if (c.single) parts.push(`单选 ${c.single}`);
+    if (c.multiple) parts.push(`多选 ${c.multiple}`);
+    if (c.judge) parts.push(`判断 ${c.judge}`);
+    return parts.join(' · ') || '仅单选';
+  }
+  function quizRuleText(z) {
+    const n = Number(z.maxAttempts == null ? 1 : z.maxAttempts);
+    const base = n === 1 ? '仅 1 次作答' : n === 0 ? '不限次数取最高' : `最多 ${n} 次取最高`;
+    return `${base}${z.shuffleOptions ? ' · 选项乱序' : ''}`;
+  }
+  function questionAnswerText(q) {
+    const opts = Array.isArray(q.options) ? q.options : [];
+    const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
+    if (q.type === 'multiple') {
+      return (Array.isArray(q.answer) ? q.answer : []).map((i) => letters[i] || (Number(i) + 1)).join('、');
+    }
+    if (q.type === 'judge') return Number(q.answer) === 0 ? '正确' : '错误';
+    return letters[Number(q.answer)] || '';
+  }
+
   function eventText(e) {
     const who = e.userName || (e.actorRole === 'teacher' ? '教师' : '学员');
     const p = e.payload || {};
@@ -209,11 +233,14 @@
       case 'course_bind': return `${who} 将课程${p.title ? `「${esc(p.title)}」` : ''}加入班级`;
       case 'task_point_create': return `${who} 新建任务点「${esc(p.title || '')}」`;
       case 'random_pick': return `${who} 随机选中了 ${(p.picked || []).map(esc).join('、')}`;
-      case 'quiz_create': return `${who} 发布了随堂测验「${esc(p.title || '')}」，共 ${p.questionCount ?? '-'} 题`;
-      case 'quiz_submit': return `${who} 提交了测验「${esc(p.title || '')}」，得分 ${p.score ?? '-'} 分${p.passed ? '（及格）' : ''}`;
+      case 'quiz_create': return `${who} 发布了随堂测验「${esc(p.title || '')}」，共 ${p.questionCount ?? '-'} 题${p.drawnFromBank ? '（含题库抽题）' : ''}`;
+      case 'quiz_submit': return `${who} 第 ${p.attemptNo || 1} 次提交测验「${esc(p.title || '')}」，得分 ${p.score ?? '-'} 分${p.isBest ? '（刷新最高分）' : ''}${p.passed ? '（已及格）' : ''}`;
       case 'quiz_close': return `${who} 结束了测验「${esc(p.title || '')}」`;
       case 'quiz_reopen': return `${who} 重新开放了测验「${esc(p.title || '')}」`;
       case 'quiz_delete': return `${who} 删除了测验「${esc(p.title || '')}」`;
+      case 'question_create': return `${who} 添加了题库题目「${esc(p.stem || '')}」`;
+      case 'question_update': return `${who} 修改了题库题目「${esc(p.stem || '')}」`;
+      case 'question_delete': return `${who} 删除了题库题目「${esc(p.stem || '')}」`;
       case 'exam_create': return `${who} 创建了正式考试「${esc(p.title || '')}」，共 ${p.questionCount ?? '-'} 题${p.publish ? '（已发布）' : '（草稿）'}`;
       case 'exam_publish': return `${who} 发布了正式考试「${esc(p.title || '')}」`;
       case 'exam_close': return `${who} 结束了正式考试「${esc(p.title || '')}」`;
@@ -625,10 +652,11 @@
                   <div class="flex items-center gap8 wrap"><b>${esc(z.title)}</b>
                     ${z.status === 'open' ? '<span class="tag amber">进行中</span>' : '<span class="tag grey">已结束</span>'}
                     ${my.submitted ? (my.passed ? '<span class="tag green">已及格</span>' : '<span class="tag red">未及格</span>') : ''}
+                    ${my.canRetake ? '<span class="tag teal">可重答</span>' : ''}
                   </div>
-                  <div class="small muted">${esc(z.courseTitle || '未关联课程')} · ${z.questionCount} 道题 · 及格线 ${z.passScore} 分${my.submitted ? ` · 我的成绩 <b>${my.score}</b> 分（答对 ${my.correctCount}/${my.totalCount}）` : ''}</div>
+                  <div class="small muted">${esc(z.courseTitle || '未关联课程')} · ${z.questionCount} 道题 · 及格线 ${z.passScore} 分${my.maxAttempts === 1 ? ' · 仅 1 次作答' : my.maxAttempts === 0 ? ' · 不限次数取最高' : ` · 最多 ${my.maxAttempts} 次取最高`}${my.submitted ? ` · 已作答 ${my.attemptsUsed} 次，最高 <b>${my.score}</b> 分（答对 ${my.correctCount}/${my.totalCount}）` : ''}</div>
                 </div>
-                ${my.submitted ? `<button class="btn small" data-quiz-id="${z.id}">查看答卷</button>` : z.status === 'open' ? `<button class="btn small primary" data-quiz-id="${z.id}">开始作答 →</button>` : '<span class="small muted">未参加</span>'}
+                ${my.submitted && z.status === 'open' && my.canRetake ? `<button class="btn small primary" data-quiz-id="${z.id}">再答一次（第 ${my.attemptsUsed + 1} 次）</button>` : my.submitted ? `<button class="btn small" data-quiz-id="${z.id}">查看答卷</button>` : z.status === 'open' ? `<button class="btn small primary" data-quiz-id="${z.id}">开始作答 →</button>` : '<span class="small muted">未参加</span>'}
               </div>`;
             }).join('')}</div>` : `<div class="card"><div class="empty"><div class="big">◌</div>老师还没有发布随堂测验</div></div>`}
 
@@ -868,6 +896,7 @@
   async function renderStudentQuiz(id) {
     clearTimer();
     const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
+    const TYPE_LABEL = { single: '单选题', multiple: '多选题', judge: '判断题' };
     let d;
     try {
       d = await api(`/api/student/quizzes/${id}`);
@@ -878,30 +907,64 @@
       const b = $('#back-class'); if (b) b.addEventListener('click', () => { location.hash = '#/student'; });
       return;
     }
-    const { quiz, questions, my, canSubmit } = d;
-    const reviewing = !!my;
+    const { quiz, questions, my, canSubmit, myAnswers, review: reviewing } = d;
+    const normArr = (v) => (Array.isArray(v) ? v.map(Number).sort((a, b) => a - b) : (v == null ? [] : [Number(v)]));
+    const ansEq = (q, given) => {
+      if (q.type === 'multiple') {
+        const a = normArr(given); const b = normArr(q.answer);
+        return a.length === b.length && a.every((v, k) => v === b[k]);
+      }
+      return given != null && Number(given) === Number(q.answer);
+    };
     const questionHtml = questions.map((q, i) => {
-      const chosen = reviewing ? Number(my.answers[i]) : null;
-      return `<div class="q-card ${reviewing ? (chosen === Number(q.answer) ? 'right' : 'wrong') : ''}">
-        <div class="q-head"><span class="q-no">${i + 1}</span><span class="q-stem">${esc(q.stem)}</span>${reviewing ? `<span class="tag ${chosen === Number(q.answer) ? 'green' : 'red'}">${chosen === Number(q.answer) ? '答对' : '答错'}</span>` : ''}</div>
-        <div class="q-opts">
-          ${q.options.map((opt, oi) => {
-            if (reviewing) {
-              const isAnswer = oi === Number(q.answer);
-              const isChosen = oi === chosen;
-              return `<div class="q-opt readonly ${isAnswer ? 'correct' : ''} ${isChosen && !isAnswer ? 'wrong' : ''}">
-                <span class="letter">${letters[oi] || oi + 1}</span><span class="grow">${esc(opt)}</span>
-                ${isAnswer ? '<span class="mark">正确答案</span>' : isChosen ? '<span class="mark">你的选择</span>' : ''}
-              </div>`;
-            }
-            return `<label class="q-opt">
-              <input type="radio" name="q${i}" value="${oi}" />
-              <span class="letter">${letters[oi] || oi + 1}</span><span class="grow">${esc(opt)}</span>
-            </label>`;
-          }).join('')}
-        </div>
+      const type = q.type || 'single';
+      const chosen = reviewing && myAnswers ? myAnswers[i] : null;
+      const chosenSet = new Set(normArr(chosen));
+      const correctSet = new Set(normArr(q.answer));
+      const isRight = ansEq(q, chosen);
+      const inputType = type === 'multiple' ? 'checkbox' : 'radio';
+      const opts = q.options.map((opt, oi) => {
+        if (reviewing) {
+          const isAnswer = correctSet.has(oi);
+          const isChosen = chosenSet.has(oi);
+          const mark = isAnswer && isChosen ? '正确答案 · 你选了' : isAnswer ? '正确答案' : isChosen ? '你的选择' : '';
+          return `<div class="q-opt readonly ${isAnswer ? 'correct' : ''} ${isChosen && !isAnswer ? 'wrong' : ''}">
+            <span class="letter">${letters[oi] || oi + 1}</span><span class="grow">${esc(opt)}</span>
+            ${mark ? `<span class="mark">${mark}</span>` : ''}
+          </div>`;
+        }
+        return `<label class="q-opt">
+          <input type="${inputType}" name="q${i}" value="${oi}" />
+          <span class="letter">${letters[oi] || oi + 1}</span><span class="grow">${esc(opt)}</span>
+        </label>`;
+      }).join('');
+      const multiHint = !reviewing && type === 'multiple' ? '<div class="q-multi-hint">多选题：可勾选多项，全部选对才得分</div>' : '';
+      const analysis = reviewing && q.analysis ? `<div class="q-analysis"><b>解析</b><span>${esc(q.analysis)}</span></div>` : '';
+      return `<div class="q-card ${reviewing ? (isRight ? 'right' : 'wrong') : ''}">
+        <div class="q-head"><span class="q-no">${i + 1}</span><span class="q-type-tag">${TYPE_LABEL[type] || '单选题'}</span><span class="q-stem">${esc(q.stem)}</span>${reviewing ? `<span class="tag ${isRight ? 'green' : 'red'}">${isRight ? '答对' : '答错'}</span>` : ''}</div>
+        <div class="q-opts">${opts}</div>
+        ${multiHint}${analysis}
       </div>`;
     }).join('');
+
+    const ruleText = quiz.maxAttempts === 1 ? '仅可作答 1 次' : quiz.maxAttempts === 0 ? '不限作答次数，取最高分' : `最多作答 ${quiz.maxAttempts} 次，取最高分`;
+    const usedText = my ? (my.maxAttempts === 0 ? `已作答 ${my.attemptsUsed} 次（不限次数）` : `已作答 ${my.attemptsUsed} / ${my.maxAttempts} 次`) : '';
+    const subtitle = `${esc(quiz.courseTitle || '未关联课程')} · 共 ${questions.length} 道题 · 及格线 ${quiz.passScore} 分 · ${ruleText}${quiz.shuffleOptions ? ' · 选项乱序' : ''}${my ? ` · ${usedText}` : quiz.status === 'open' ? '' : ' · 测验已结束'}`;
+    const summaryHtml = my ? `
+      <div class="quiz-result ${my.passed ? 'pass' : 'fail'}">
+        <div class="big-score">${my.score}<small>分</small></div>
+        <div class="grow">
+          <div class="verdict">${my.passed ? '及格通过' : '未达及格线'} · 最高分答对 ${my.correctCount}/${my.totalCount} 题</div>
+          <div class="small muted">及格线 ${quiz.passScore} 分${my.passed ? ' · 已自动完成对应任务点' : ''} · ${usedText}</div>
+          <div class="quiz-attempts">${my.attempts.map((a) => `<span class="attempt-chip ${a.isBest ? 'best' : ''}">第 ${a.attemptNo} 次 <b>${a.score}</b> 分${a.isBest ? ' · 最高' : ''}</span>`).join('')}</div>
+        </div>
+      </div>` : '';
+    const retakeNote = canSubmit && my
+      ? `<div class="retake-note">${my.maxAttempts === 0 ? '可不限次数继续作答' : `还有 ${my.attemptsLeft} 次作答机会`}。再次提交取最高分；作答期间不展示正确答案与解析。</div>`
+      : '';
+    const reviewNote = reviewing
+      ? (quiz.status !== 'open' ? '测验已结束，以下为最近一次答卷与解析' : `已用完 ${my.maxAttempts} 次作答机会，以下为最近一次答卷与解析`)
+      : '';
 
     appEl.innerHTML = `
     ${topbar()}
@@ -911,32 +974,30 @@
         <div>
           <div class="eyebrow">随堂测验 · ${esc(quiz.className)}</div>
           <h1>${esc(quiz.title)}</h1>
-          <p class="sub">${esc(quiz.courseTitle || '未关联课程')} · 共 ${questions.length} 道题 · 及格线 ${quiz.passScore} 分${my ? ` · 提交于 ${fmtDateTime(my.submittedAt)}` : quiz.status === 'open' ? ' · 提交后自动判分，不可重复作答' : ' · 测验已结束'}</p>
+          <p class="sub">${subtitle}</p>
         </div>
       </div>
       ${reviewing ? `
-        <div class="quiz-result ${my.passed ? 'pass' : 'fail'}">
-          <div class="big-score">${my.score}<small>分</small></div>
-          <div>
-            <div class="verdict">${my.passed ? '及格通过' : '未达及格线'} · 答对 ${my.correctCount}/${my.totalCount} 题</div>
-            <div class="small muted">及格线 ${quiz.passScore} 分${my.passed ? ' · 已自动完成对应任务点' : ' · 可复习错题后向老师申请重新开放'}</div>
-          </div>
-        </div>
+        ${summaryHtml}
+        <div class="quiz-review-note"><span class="small muted">${reviewNote}</span></div>
         <div class="q-list">${questionHtml}</div>
         <div class="flex justify-between items-center mt16">
-          <span class="small muted">以上为你的答卷与正确答案对照</span>
+          <span class="small muted">以上为最近一次作答与正确答案、解析对照</span>
           <button class="btn primary" id="back-class-2">返回班级空间 →</button>
         </div>
       ` : canSubmit ? `
+        ${summaryHtml}
+        ${retakeNote}
         <form id="quiz-form" autocomplete="off">
+          ${my ? `<div class="quiz-attempt-head">第 ${my.attemptsUsed + 1} 次作答${my.maxAttempts ? ` · 共 ${my.maxAttempts} 次机会` : ''}</div>` : ''}
           <div class="q-list">${questionHtml}</div>
           <div class="quiz-submit-bar">
-            <span class="small muted">共 ${questions.length} 道题，提交后立即出分</span>
-            <button class="btn primary" type="submit" style="padding:10px 26px">提交试卷</button>
+            <span class="small muted">共 ${questions.length} 道题，提交后立即判分${my ? '，最高分计入成绩' : ''}</span>
+            <button class="btn primary" type="submit" style="padding:10px 26px">提交${my ? `第 ${my.attemptsUsed + 1} 次` : ''}试卷</button>
           </div>
         </form>
       ` : `
-        <div class="card"><div class="empty"><div class="big">◌</div>测验已结束，你未参加本次测验<br/><span class="small">如需补做，请联系任课教师重新开放</span></div></div>
+        <div class="card"><div class="empty"><div class="big">◌</div>${quiz.status === 'open' ? '你没有可用的作答机会' : '测验已结束，你未参加本次测验'}<br/><span class="small">如需补做，请联系任课教师重新开放</span></div></div>
       `}
     </main>`;
 
@@ -950,20 +1011,28 @@
       ev.preventDefault();
       const answers = [];
       for (let i = 0; i < questions.length; i++) {
-        const sel = form.querySelector(`input[name="q${i}"]:checked`);
-        if (!sel) { toast(`请先完成第 ${i + 1} 题`, 'error'); return; }
-        answers.push(Number(sel.value));
+        const qq = questions[i];
+        if (qq.type === 'multiple') {
+          const sels = $$(`input[name="q${i}"]:checked`, form);
+          if (!sels.length) { toast(`请先完成第 ${i + 1} 题（多选题至少选择 1 项）`, 'error'); return; }
+          answers.push(sels.map((el) => Number(el.value)));
+        } else {
+          const sel = form.querySelector(`input[name="q${i}"]:checked`);
+          if (!sel) { toast(`请先完成第 ${i + 1} 题`, 'error'); return; }
+          answers.push(Number(sel.value));
+        }
       }
       const btn = form.querySelector('button[type=submit]');
       btn.disabled = true;
       try {
         const r = await api(`/api/student/quizzes/${id}/submit`, { method: 'POST', body: { answers } });
-        toast(`交卷成功，得分 ${r.score} 分${r.passed ? ' · 已及格' : ''}`, r.passed ? 'ok' : '');
+        const tail = r.isBest ? `刷新最高分 ${r.bestScore} 分` : `最高分仍为 ${r.bestScore} 分`;
+        toast(`第 ${r.attemptNo} 次交卷：${r.score} 分 · ${tail}${r.passed ? ' · 已及格' : ''}`, r.passed ? 'ok' : '');
         renderStudentQuiz(id);
       } catch (e) {
         toast(e.message, 'error');
         btn.disabled = false;
-        if (String(e.message).includes('已经提交')) renderStudentQuiz(id);
+        if (['上限', '已结束', '提交过'].some((w) => String(e.message).includes(w))) renderStudentQuiz(id);
       }
     });
   }
@@ -1441,11 +1510,16 @@
     } catch (e) { toast(e.message, 'error'); }
   }
 
-  // ------------------------------------------------------------------ 新建随堂测验弹窗
-  function openQuizBuilder(classId, courses, onDone) {
+  // ------------------------------------------------------------------ 新建随堂测验弹窗（v0.0.10：多题型 / 题库抽题 / 选项乱序 / 多次取最高）
+  function openQuizBuilder(classId, courses, bank, onDone) {
     if (!courses.length) { toast('请先为班级绑定课程', 'error'); return; }
+    bank = Array.isArray(bank) ? bank : [];
     const letters = ['A', 'B', 'C', 'D'];
+    const bankCounts = bank.reduce((acc, qq) => { acc[qq.type] = (acc[qq.type] || 0) + 1; return acc; }, {});
+    const bankSummary = `单选 ${bankCounts.single || 0} · 多选 ${bankCounts.multiple || 0} · 判断 ${bankCounts.judge || 0}`;
+    const maxDraw = Math.min(20, bank.length);
     let qSeq = 0;
+    let builderMode = 'manual';
     const mask = document.createElement('div');
     mask.className = 'modal-mask';
     mask.innerHTML = `
@@ -1456,16 +1530,46 @@
             <input class="input small" id="quiz-title" placeholder="测验标题，例如：Python 基础第 1 次随堂测验" style="flex:1;min-width:220px" maxlength="60" />
           </div>
           <div class="inline-form mb12">
-            <select class="input small" id="quiz-course" style="flex:1;min-width:180px">
+            <select class="input small" id="quiz-course" style="flex:1;min-width:160px">
               ${courses.map((c) => `<option value="${c.id}">${esc(c.title)}</option>`).join('')}
             </select>
             <label class="small muted" for="quiz-pass">及格线</label>
             <input class="input small" id="quiz-pass" type="number" min="0" max="100" value="60" style="width:72px" />
             <span class="small muted">分</span>
+          </div>
+          <div class="inline-form mb12 quiz-settings-row">
+            <label class="small muted" for="quiz-max-attempts">作答次数</label>
+            <select class="input small" id="quiz-max-attempts" style="width:168px">
+              <option value="1">仅 1 次</option>
+              <option value="2">最多 2 次（取最高）</option>
+              <option value="3">最多 3 次（取最高）</option>
+              <option value="5">最多 5 次（取最高）</option>
+              <option value="0">不限次数（取最高）</option>
+            </select>
+            <label class="check-inline"><input type="checkbox" id="quiz-shuffle-options" /> <span>选项乱序</span></label>
             <span class="small muted" style="margin-left:auto">发布后自动生成任务点「测验及格：标题」</span>
           </div>
-          <div id="quiz-questions"></div>
-          <button class="btn small" type="button" id="add-q-btn" style="margin-top:10px">＋ 再添一题</button>
+          <div class="seg-tabs" role="tablist" aria-label="出题方式">
+            <button type="button" class="seg-btn active" data-quiz-mode="manual">手动出题</button>
+            <button type="button" class="seg-btn" data-quiz-mode="bank">题库随机抽题 <span class="count">${bank.length}</span></button>
+          </div>
+          <div id="quiz-manual-pane">
+            <div id="quiz-questions"></div>
+            <button class="btn small" type="button" id="add-q-btn" style="margin-top:10px">＋ 再添一题</button>
+          </div>
+          <div id="quiz-bank-pane" hidden>
+            <div class="bank-draw-box">
+              <div class="bank-draw-title">班级题库现有 <b>${bank.length}</b> 题 <span class="small muted">（${bankSummary}）</span></div>
+              ${bank.length ? `
+                <div class="inline-form" style="margin-top:8px">
+                  <label class="small muted" for="quiz-draw-count">随机抽取</label>
+                  <input class="input small" id="quiz-draw-count" type="number" min="1" max="${maxDraw}" value="${Math.min(4, maxDraw)}" style="width:76px" />
+                  <span class="small muted">道题（1–${maxDraw}）</span>
+                </div>
+                <div class="small muted" style="margin-top:6px">发布时从题库随机抽题生成试卷快照；同一道题不会重复抽到，之后增删题库不影响本场测验。</div>
+              ` : '<div class="bank-empty">题库还是空的。先切回「手动出题」，发布后可到「班级题库」添加题目。</div>'}
+            </div>
+          </div>
         </div>
         <div class="modal-foot"><button class="btn" data-close>取消</button><button class="btn primary" id="quiz-create-confirm">发布测验</button></div>
       </div>`;
@@ -1473,24 +1577,75 @@
     state.modal = mask;
     mask.querySelector('.modal').addEventListener('click', (ev) => ev.stopPropagation());
     mask.addEventListener('click', (ev) => { if (ev.target === mask) closeModal(); });
+    $$('[data-close]', mask).forEach((b) => b.addEventListener('click', closeModal));
+
+    const renderQBody = (block, type, initial) => {
+      const no = block.dataset.q;
+      const body = block.querySelector('[data-q-body]');
+      if (type === 'judge') {
+        const ans = initial && initial.answer != null ? Number(initial.answer) : 0;
+        body.innerHTML = `<div class="q-opts-edit">
+          ${['正确', '错误'].map((txt, i) => `<div class="q-opt-edit">
+            <span class="letter">${i === 0 ? '✓' : '✗'}</span>
+            <span class="grow small">${txt}</span>
+            <label class="correct-pick"><input type="radio" name="qans-${no}" value="${i}" ${ans === i ? 'checked' : ''} /> 正确答案</label>
+          </div>`).join('')}
+        </div>`;
+        return;
+      }
+      const multi = type === 'multiple';
+      const initOpts = initial && Array.isArray(initial.options) ? initial.options : [];
+      const initArr = initial && Array.isArray(initial.answer) ? initial.answer.map(Number) : [];
+      const initSingle = initial && !Array.isArray(initial.answer) && initial.answer != null ? Number(initial.answer) : (initial ? -1 : 0);
+      body.innerHTML = `<div class="q-opts-edit">
+          ${letters.map((L, i) => {
+            const val = initOpts[i] != null ? initOpts[i] : '';
+            const checked = multi ? initArr.includes(i) : initSingle === i;
+            return `<div class="q-opt-edit">
+              <span class="letter">${L}</span>
+              <input class="input small" data-opt="${i}" value="${esc(val)}" placeholder="选项 ${L}${i === 3 ? '（可留空）' : ''}" maxlength="160" />
+              <label class="correct-pick">${multi
+                ? `<input type="checkbox" data-opt-correct ${checked ? 'checked' : ''} /> 正确项`
+                : `<input type="radio" name="qans-${no}" value="${i}" ${checked ? 'checked' : ''} /> 正确答案`}</label>
+            </div>`;
+          }).join('')}
+        </div>
+        <div class="small muted" style="margin-top:6px">${multi
+          ? '多选题：至少填写 3 个非空选项，勾选 2 个及以上正确项，并至少留 1 个干扰项（可把 D 留空）。'
+          : '单选题：填写至少 2 个非空选项，并选中 1 个正确答案；不需要的选项留空即可。'}</div>`;
+    };
 
     const qBox = $('#quiz-questions', mask);
     const addQuestion = () => {
       qSeq += 1;
       const no = qSeq;
       const block = document.createElement('div');
-      block.className = 'q-edit';
+      block.className = 'q-edit quiz-q-edit';
       block.dataset.q = String(no);
       block.innerHTML = `
-        <div class="q-edit-head"><b>第 ${$$('.q-edit', mask).length + 1} 题</b><button class="link-btn small" type="button" data-del-q style="color:var(--red)">删除</button></div>
-        <input class="input small" data-stem placeholder="题干，例如：Python 中定义函数使用的关键字是？" maxlength="300" />
-        <div class="q-opts-edit">
-          ${letters.map((L, i) => `<div class="q-opt-edit">
-            <span class="letter">${L}</span>
-            <input class="input small" data-opt="${i}" placeholder="选项 ${L}${i === 3 ? '（可留空）' : ''}" maxlength="160" />
-            <label class="correct-pick"><input type="radio" name="ans-${no}" value="${i}" ${i === 0 ? 'checked' : ''} /> 正确答案</label>
-          </div>`).join('')}
-        </div>`;
+        <div class="q-edit-head">
+          <div class="flex items-center gap8">
+            <b>第 ${$$('.q-edit', mask).length + 1} 题</b>
+            <select class="input small" data-q-type style="width:98px;padding:5px 8px">
+              <option value="single">单选题</option>
+              <option value="multiple">多选题</option>
+              <option value="judge">判断题</option>
+            </select>
+          </div>
+          <button class="link-btn small" type="button" data-del-q style="color:var(--red)">删除</button>
+        </div>
+        <input class="input small" data-stem placeholder="题干，例如：Python 中定义函数使用的关键字是？" maxlength="300" style="width:100%" />
+        <div data-q-body></div>
+        <input class="input small" data-analysis placeholder="答案解析（选填），停止作答后随答卷展示" maxlength="500" style="width:100%;margin-top:8px" />
+      `;
+      const typeSel = block.querySelector('[data-q-type]');
+      renderQBody(block, typeSel.value, null);
+      typeSel.addEventListener('change', () => {
+        const prevOpts = $$('[data-opt]', block).map((el) => el.value);
+        const prevStem = block.querySelector('[data-stem]').value;
+        renderQBody(block, typeSel.value, { options: prevOpts, answer: typeSel.value === 'multiple' ? [] : 0 });
+        block.querySelector('[data-stem]').value = prevStem;
+      });
       block.querySelector('[data-del-q]').addEventListener('click', () => {
         block.remove();
         $$('.q-edit', mask).forEach((el, i) => { const b = el.querySelector('.q-edit-head b'); if (b) b.textContent = `第 ${i + 1} 题`; });
@@ -1498,28 +1653,166 @@
       qBox.appendChild(block);
     };
     addQuestion();
-    $('#add-q-btn', mask).addEventListener('click', addQuestion);
-    $$('[data-close]', mask).forEach((b) => b.addEventListener('click', closeModal));
+    $('#add-q-btn', mask).addEventListener('click', () => {
+      if ($$('.q-edit', mask).length >= 20) { toast('一次最多 20 道题', 'error'); return; }
+      addQuestion();
+    });
+
+    $$('[data-quiz-mode]', mask).forEach((btn) => btn.addEventListener('click', () => {
+      builderMode = btn.dataset.quizMode;
+      $$('[data-quiz-mode]', mask).forEach((b) => b.classList.toggle('active', b === btn));
+      $('#quiz-manual-pane', mask).hidden = builderMode !== 'manual';
+      $('#quiz-bank-pane', mask).hidden = builderMode !== 'bank';
+    }));
 
     $('#quiz-create-confirm', mask).addEventListener('click', async () => {
       const title = $('#quiz-title', mask).value.trim();
       if (!title) { toast('请输入测验标题', 'error'); return; }
-      const blocks = $$('.q-edit', mask);
-      const questions = blocks.map((block) => {
-        const stem = block.querySelector('[data-stem]').value.trim();
-        const options = $$('[data-opt]', block).map((el) => el.value.trim());
-        const checked = block.querySelector('input[type=radio]:checked');
-        return { stem, options, answer: checked ? Number(checked.value) : -1 };
-      });
+      const body = {
+        title,
+        courseId: Number($('#quiz-course', mask).value),
+        passScore: Number($('#quiz-pass', mask).value),
+        maxAttempts: Number($('#quiz-max-attempts', mask).value),
+        shuffleOptions: $('#quiz-shuffle-options', mask).checked,
+      };
+      let drawn = 0;
+      if (builderMode === 'bank') {
+        if (!bank.length) { toast('班级题库为空，请先添加题目或改用手动出题', 'error'); return; }
+        const drawCount = Number($('#quiz-draw-count', mask).value);
+        if (!Number.isInteger(drawCount) || drawCount < 1) { toast('请输入要抽取的题目数量', 'error'); return; }
+        body.drawCount = drawCount;
+        body.questions = [];
+        drawn = drawCount;
+      } else {
+        const blocks = $$('.q-edit', mask);
+        if (!blocks.length) { toast('至少添加 1 道题', 'error'); return; }
+        body.questions = blocks.map((block) => {
+          const type = block.querySelector('[data-q-type]').value;
+          const stem = block.querySelector('[data-stem]').value.trim();
+          const analysis = (block.querySelector('[data-analysis]')?.value || '').trim();
+          if (type === 'judge') {
+            const checked = block.querySelector(`input[name="qans-${block.dataset.q}"]:checked`);
+            return { type, stem, answer: checked ? Number(checked.value) : -1, analysis };
+          }
+          const options = $$('[data-opt]', block).map((el) => el.value.trim());
+          if (type === 'multiple') {
+            const answer = $$('[data-opt-correct]', block).map((cb, i) => (cb.checked ? i : -1)).filter((i) => i >= 0);
+            return { type, stem, options, answer, analysis };
+          }
+          const checked = block.querySelector(`input[name="qans-${block.dataset.q}"]:checked`);
+          return { type, stem, options, answer: checked ? Number(checked.value) : -1, analysis };
+        });
+      }
       const btn = $('#quiz-create-confirm', mask);
       btn.disabled = true;
       try {
-        const r = await api(`/api/teacher/classes/${classId}/quizzes`, {
-          method: 'POST',
-          body: { title, courseId: Number($('#quiz-course', mask).value), passScore: Number($('#quiz-pass', mask).value), questions },
-        });
+        const r = await api(`/api/teacher/classes/${classId}/quizzes`, { method: 'POST', body });
         closeModal();
-        toast(`测验「${r.quiz.title}」已发布，任务点已自动加入`, 'ok');
+        toast(drawn ? `测验「${r.quiz.title}」已发布，已从题库随机抽取 ${drawn} 题` : `测验「${r.quiz.title}」已发布，任务点已自动加入`, 'ok');
+        onDone();
+      } catch (e) { toast(e.message, 'error'); btn.disabled = false; }
+    });
+  }
+
+  // ------------------------------------------------------------------ 班级题库：添加 / 编辑题目（v0.0.10）
+  function openQuestionEditor(classId, existing, onDone) {
+    const editing = !!existing;
+    const letters = ['A', 'B', 'C', 'D'];
+    const mask = document.createElement('div');
+    mask.className = 'modal-mask';
+    mask.innerHTML = `
+      <div class="modal wide" role="dialog" aria-modal="true">
+        <div class="modal-head"><h3>${editing ? '编辑题库题目' : '添加题库题目'}</h3><button class="link-btn" data-close>关闭</button></div>
+        <div class="modal-body">
+          <div class="inline-form mb12">
+            <label class="small muted" for="bank-q-type">题型</label>
+            <select class="input small" id="bank-q-type" style="width:120px">
+              <option value="single">单选题</option>
+              <option value="multiple">多选题</option>
+              <option value="judge">判断题</option>
+            </select>
+            <span class="small muted">题目进入班级题库后，可被随堂测验随机抽题反复使用</span>
+          </div>
+          <input class="input small" id="bank-q-stem" value="${esc(existing ? existing.stem : '')}" placeholder="题干，例如：以下哪些是 Python 的内置数据类型？" maxlength="300" style="width:100%" />
+          <div id="bank-q-body" style="margin-top:8px"></div>
+          <textarea class="input hw-input" id="bank-q-analysis" rows="2" maxlength="500" placeholder="答案解析（选填），停止作答后随答卷展示" style="margin-top:8px">${esc(existing ? (existing.analysis || '') : '')}</textarea>
+        </div>
+        <div class="modal-foot"><button class="btn" data-close>取消</button><button class="btn primary" id="bank-q-save">${editing ? '保存修改' : '添加到题库'}</button></div>
+      </div>`;
+    document.body.appendChild(mask);
+    state.modal = mask;
+    mask.querySelector('.modal').addEventListener('click', (ev) => ev.stopPropagation());
+    mask.addEventListener('click', (ev) => { if (ev.target === mask) closeModal(); });
+    $$('[data-close]', mask).forEach((b) => b.addEventListener('click', closeModal));
+
+    const typeSel = $('#bank-q-type', mask);
+    typeSel.value = existing && existing.type ? existing.type : 'single';
+    const body = $('#bank-q-body', mask);
+    const renderBody = (initial) => {
+      const type = typeSel.value;
+      if (type === 'judge') {
+        const ans = initial && initial.answer != null ? Number(initial.answer) : 0;
+        body.innerHTML = `<div class="q-opts-edit">
+          ${['正确', '错误'].map((txt, i) => `<div class="q-opt-edit">
+            <span class="letter">${i === 0 ? '✓' : '✗'}</span>
+            <span class="grow small">${txt}</span>
+            <label class="correct-pick"><input type="radio" name="bank-ans" value="${i}" ${ans === i ? 'checked' : ''} /> 正确答案</label>
+          </div>`).join('')}
+        </div>`;
+        return;
+      }
+      const multi = type === 'multiple';
+      const initOpts = initial && Array.isArray(initial.options) ? initial.options : [];
+      const initArr = initial && Array.isArray(initial.answer) ? initial.answer.map(Number) : [];
+      const initSingle = initial && !Array.isArray(initial.answer) && initial.answer != null ? Number(initial.answer) : (initial ? -1 : 0);
+      body.innerHTML = `<div class="q-opts-edit">
+          ${letters.map((L, i) => {
+            const val = initOpts[i] != null ? initOpts[i] : '';
+            const checked = multi ? initArr.includes(i) : (!multi && initSingle === i);
+            return `<div class="q-opt-edit">
+              <span class="letter">${L}</span>
+              <input class="input small" data-opt="${i}" value="${esc(val)}" placeholder="选项 ${L}${i === 3 ? '（可留空）' : ''}" maxlength="160" />
+              <label class="correct-pick">${multi
+                ? `<input type="checkbox" data-opt-correct ${checked ? 'checked' : ''} /> 正确项`
+                : `<input type="radio" name="bank-ans" value="${i}" ${checked ? 'checked' : ''} /> 正确答案`}</label>
+            </div>`;
+          }).join('')}
+        </div>
+        <div class="small muted" style="margin-top:6px">${multi
+          ? '多选题：至少填写 3 个非空选项，勾选 2 个及以上正确项，并至少留 1 个干扰项（可把 D 留空）。'
+          : '单选题：填写至少 2 个非空选项，并选中 1 个正确答案；不需要的选项留空即可。'}</div>`;
+    };
+    renderBody(existing || null);
+    typeSel.addEventListener('change', () => {
+      const prevOpts = $$('[data-opt]', body).map((el) => el.value);
+      renderBody({ options: prevOpts, answer: typeSel.value === 'multiple' ? [] : 0 });
+    });
+
+    $('#bank-q-save', mask).addEventListener('click', async (ev) => {
+      const type = typeSel.value;
+      const stem = $('#bank-q-stem', mask).value.trim();
+      if (!stem) { toast('请输入题干', 'error'); return; }
+      const analysis = $('#bank-q-analysis', mask).value.trim();
+      let payload = { type, stem, analysis };
+      if (type === 'judge') {
+        const checked = body.querySelector('input[name="bank-ans"]:checked');
+        payload.answer = checked ? Number(checked.value) : -1;
+      } else {
+        payload.options = $$('[data-opt]', body).map((el) => el.value.trim());
+        if (type === 'multiple') {
+          payload.answer = $$('[data-opt-correct]', body).map((cb, i) => (cb.checked ? i : -1)).filter((i) => i >= 0);
+        } else {
+          const checked = body.querySelector('input[name="bank-ans"]:checked');
+          payload.answer = checked ? Number(checked.value) : -1;
+        }
+      }
+      const btn = ev.currentTarget;
+      btn.disabled = true;
+      try {
+        if (editing) await api(`/api/teacher/questions/${existing.id}`, { method: 'PUT', body: payload });
+        else await api(`/api/teacher/classes/${classId}/questions`, { method: 'POST', body: payload });
+        closeModal();
+        toast(editing ? '题目已更新' : '题目已添加到班级题库', 'ok');
         onDone();
       } catch (e) { toast(e.message, 'error'); btn.disabled = false; }
     });
@@ -2166,6 +2459,11 @@
     const latestGroupSet = groupSets[0] || null;
     const discs = d.discussions || [];
     const exams = d.exams || [];
+    const questionBank = d.questionBank || [];
+    const bankCounts = d.questionBankCounts || {};
+    const bankCountText = `单选 ${bankCounts.single || 0} · 多选 ${bankCounts.multiple || 0} · 判断 ${bankCounts.judge || 0}`;
+    const BANK_TYPE_LABEL = { single: '单选题', multiple: '多选题', judge: '判断题' };
+    const BANK_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F'];
     const anWeights = d.analytics.weights || { task: 40, signin: 30, progress: 30 };
     const weightHint = anWeights.exam
       ? `综合成绩 = 任务点 ${anWeights.task}% + 签到 ${anWeights.signin}% + 课程进度 ${anWeights.progress}% + 考试 ${anWeights.exam}%`
@@ -2267,7 +2565,7 @@
             </div>
           </div>
 
-          <div class="card">
+          <div class="card" id="quiz-card">
             <div class="card-head">
               <h2>随堂测验 <span class="muted small" style="font-family:var(--sans)">${d.quizzes.length}</span></h2>
               <button class="btn small primary" id="new-quiz-btn" ${d.courses.length ? '' : 'disabled title="请先为班级绑定课程"'}>＋ 新建随堂测验</button>
@@ -2276,14 +2574,33 @@
               <div class="quiz-row">
                 <div class="quiz-ic">测</div>
                 <div class="grow">
-                  <div class="flex items-center gap8 wrap"><b>${esc(z.title)}</b>${z.status === 'open' ? '<span class="tag green">进行中</span>' : '<span class="tag grey">已结束</span>'}</div>
-                  <div class="small muted">${esc(z.courseTitle || '未关联课程')} · ${z.questionCount} 题 · 及格线 ${z.passScore} 分 · 已交卷 ${z.submittedCount}/${memberTotal}${z.avgScore != null ? ` · 平均 ${z.avgScore} 分` : ''} · 及格 ${z.passCount}/${memberTotal}</div>
+                  <div class="flex items-center gap8 wrap"><b>${esc(z.title)}</b>${z.status === 'open' ? '<span class="tag green">进行中</span>' : '<span class="tag grey">已结束</span>'}${z.typeCounts && (z.typeCounts.multiple || z.typeCounts.judge) ? '<span class="tag teal">多题型</span>' : ''}</div>
+                  <div class="small muted">${esc(z.courseTitle || '未关联课程')} · ${z.questionCount} 题（${quizTypeSummary(z.typeCounts)}） · ${quizRuleText(z)} · 及格线 ${z.passScore} 分 · 已交卷 ${z.submittedCount}/${memberTotal}${z.attemptCount > z.submittedCount ? ` · 累计作答 ${z.attemptCount} 次` : ''}${z.avgScore != null ? ` · 平均 ${z.avgScore} 分` : ''} · 及格 ${z.passCount}/${memberTotal}</div>
                 </div>
                 <div class="flex gap8 wrap">
                   <button class="btn small" data-action="toggle-quiz" data-id="${z.id}" data-status="${z.status === 'open' ? 'closed' : 'open'}">${z.status === 'open' ? '结束测验' : '重新开放'}</button>
                   ${z.submittedCount === 0 ? `<button class="link-btn small" data-action="delete-quiz" data-id="${z.id}" data-title="${esc(z.title)}" style="color:var(--red)">删除</button>` : ''}
                 </div>
-              </div>`).join('')}</div>` : `<div class="empty"><div class="big">◌</div>还没有随堂测验${d.courses.length ? '：点右上角「新建随堂测验」，学员提交后自动判分并计入任务点' : '，请先为班级绑定课程'}</div>`}
+              </div>`).join('')}</div>` : `<div class="empty"><div class="big">◌</div>还没有随堂测验${d.courses.length ? '：点右上角「新建随堂测验」，支持单选 / 多选 / 判断与题库随机抽题' : '，请先为班级绑定课程'}</div>`}
+          </div>
+
+          <div class="card" id="question-bank-card">
+            <div class="card-head">
+              <h2>班级题库 <span class="muted small" style="font-family:var(--sans)">${questionBank.length} 题 · ${bankCountText}</span></h2>
+              <button class="btn small" id="new-question-btn">＋ 添加题目</button>
+            </div>
+            ${questionBank.length ? `<div class="bank-list">${questionBank.map((qq) => `
+              <div class="bank-row">
+                <span class="q-type-tag">${BANK_TYPE_LABEL[qq.type] || '单选题'}</span>
+                <div class="grow">
+                  <div class="bank-stem">${esc(qq.stem)}</div>
+                  <div class="small muted bank-meta">${qq.options.map((o, i) => `${BANK_LETTERS[i] || i + 1}. ${esc(o)}`).join('　')} · <b>答案 ${esc(questionAnswerText(qq))}</b>${qq.analysis ? ` · 解析：${esc(qq.analysis)}` : ''}</div>
+                </div>
+                <div class="flex gap8 wrap">
+                  <button class="btn small" data-action="edit-question" data-id="${qq.id}">编辑</button>
+                  <button class="link-btn small" data-action="delete-question" data-id="${qq.id}" style="color:var(--red)">删除</button>
+                </div>
+              </div>`).join('')}</div>` : `<div class="empty"><div class="big">◌</div>题库还是空的：添加单选 / 多选 / 判断题后，新建随堂测验时可直接随机抽题</div>`}
           </div>
 
           <div class="card">
@@ -2560,7 +2877,23 @@
 
     // 随堂测验：新建 / 结束或重新开放 / 删除
     const newQuizBtn = $('#new-quiz-btn');
-    if (newQuizBtn) newQuizBtn.addEventListener('click', () => openQuizBuilder(Number(id), d.courses, () => renderTeacherClass(id)));
+    if (newQuizBtn) newQuizBtn.addEventListener('click', () => openQuizBuilder(Number(id), d.courses, questionBank, () => renderTeacherClass(id)));
+    // 班级题库：添加 / 编辑 / 删除（v0.0.10）
+    const newQuestionBtn = $('#new-question-btn');
+    if (newQuestionBtn) newQuestionBtn.addEventListener('click', () => openQuestionEditor(Number(id), null, () => renderTeacherClass(id)));
+    $$('[data-action="edit-question"]').forEach((b) => b.addEventListener('click', () => {
+      const qq = questionBank.find((x) => x.id === Number(b.dataset.id));
+      if (qq) openQuestionEditor(Number(id), qq, () => renderTeacherClass(id));
+    }));
+    $$('[data-action="delete-question"]').forEach((b) => b.addEventListener('click', async () => {
+      const qq = questionBank.find((x) => x.id === Number(b.dataset.id));
+      if (!confirm(`确定从班级题库删除「${qq ? qq.stem.slice(0, 24) : '这道题'}」吗？已发布的测验不受影响。`)) return;
+      try {
+        await api(`/api/teacher/questions/${b.dataset.id}`, { method: 'DELETE' });
+        toast('题目已从题库删除', 'ok');
+        renderTeacherClass(id);
+      } catch (e) { toast(e.message, 'error'); }
+    }));
     $$('[data-action="toggle-quiz"]').forEach((b) => b.addEventListener('click', async () => {
       const status = b.dataset.status;
       b.disabled = true;

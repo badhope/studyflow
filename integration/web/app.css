@@ -798,3 +798,43 @@ button.gesture-cell { cursor: pointer; -webkit-tap-highlight-color: transparent;
   .signin-history td { padding-left: 4px; padding-right: 4px; }
   .signin-history th:nth-child(3), .signin-history td:nth-child(3) { white-space: nowrap; }
 }
+
+/* ---- v0.0.10 随堂测验 2.0：多题型 / 题库 / 选项乱序 / 多次作答取最高 ---- */
+.seg-tabs { display: inline-flex; padding: 3px; border-radius: 10px; background: var(--paper-2); border: 1px solid var(--line); gap: 2px; margin-bottom: 12px; max-width: 100%; }
+.seg-btn { border: 0; background: transparent; color: var(--ink-2); font-size: 13px; font-weight: 600; padding: 6px 14px; border-radius: 8px; cursor: pointer; white-space: nowrap; }
+.seg-btn.active { background: var(--surface); color: var(--primary-strong); box-shadow: var(--shadow-sm); }
+.seg-btn .count { margin-left: 2px; font-weight: 500; color: var(--muted); }
+.quiz-settings-row { align-items: center; gap: 8px; }
+.quiz-settings-row .check-inline { margin: 0; }
+.quiz-q-edit [data-q-body], #bank-q-body { margin-top: 8px; }
+.bank-draw-box { padding: 14px; border: 1px dashed var(--line); border-radius: 12px; background: var(--surface-2); }
+.bank-draw-title { font-size: 14px; font-weight: 600; }
+.bank-empty { margin-top: 10px; padding: 14px; border-radius: 10px; background: var(--amber-soft); color: #7a5518; font-size: 13px; line-height: 1.6; }
+.bank-list { display: flex; flex-direction: column; gap: 8px; }
+.bank-row { display: flex; align-items: flex-start; gap: 10px; padding: 11px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); flex-wrap: wrap; }
+.bank-row .grow { min-width: 220px; flex: 1; }
+.bank-stem { font-size: 14px; font-weight: 600; line-height: 1.55; word-break: break-word; }
+.bank-meta { margin-top: 4px; line-height: 1.65; word-break: break-word; }
+.q-type-tag { flex: none; display: inline-flex; align-items: center; margin-top: 2px; padding: 2px 7px; border-radius: 6px; background: var(--paper-2); color: var(--ink-2); font-size: 11px; font-weight: 600; white-space: nowrap; }
+.q-multi-hint { margin-top: 8px; font-size: 12px; color: var(--muted); }
+.q-analysis { margin-top: 10px; padding: 10px 12px; border-left: 3px solid var(--primary); background: var(--primary-soft); border-radius: 8px; font-size: 12.5px; line-height: 1.65; color: var(--ink-2); display: flex; gap: 8px; }
+.q-analysis b { flex: none; color: var(--primary-strong); }
+.quiz-attempts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+.attempt-chip { padding: 2px 9px; border-radius: 999px; background: var(--paper-2); color: var(--ink-2); font-size: 11.5px; }
+.attempt-chip.best { background: var(--primary-soft); color: var(--primary-strong); font-weight: 600; }
+.retake-note { margin: -4px 0 14px; padding: 10px 14px; border: 1px solid #f0ddba; border-radius: 10px; background: #fdf6ea; color: #7a5518; font-size: 12.5px; line-height: 1.6; }
+.quiz-attempt-head { margin: 4px 0 10px; font-family: var(--serif); font-size: 17px; font-weight: 700; color: var(--primary-strong); }
+.quiz-review-note { margin: -6px 0 12px; }
+
+@media (max-width: 560px) {
+  .seg-tabs { display: flex; width: 100%; }
+  .seg-btn { flex: 1; padding: 6px 8px; text-align: center; }
+  .bank-row { padding: 10px; }
+  .bank-row .grow { min-width: 0; flex-basis: 100%; order: 2; }
+  .bank-row .q-type-tag { order: 1; margin-top: 0; }
+  .bank-row > .flex { order: 3; margin-left: auto; }
+  .quiz-settings-row .small.muted { margin-left: 0 !important; }
+  .q-head { flex-wrap: wrap; }
+  .q-head .q-stem { flex-basis: calc(100% - 64px); }
+  .q-analysis { flex-direction: column; gap: 3px; }
+}

@@ -171,7 +171,33 @@ async function ensureSchema() {
       submitted_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (quiz_id, user_id),
       KEY idx_user (user_id)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='自研薄层·随堂测验答卷'`,
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='自研薄层·随堂测验最高分答卷'`,
+    `CREATE TABLE IF NOT EXISTS integration_quiz_attempt (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      quiz_id INT UNSIGNED NOT NULL,
+      user_id INT NOT NULL,
+      attempt_no INT NOT NULL DEFAULT 1,
+      answers JSON NOT NULL,
+      score INT NOT NULL DEFAULT 0,
+      correct_count INT NOT NULL DEFAULT 0,
+      total_count INT NOT NULL DEFAULT 0,
+      submitted_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE KEY uk_quiz_user_attempt (quiz_id, user_id, attempt_no),
+      KEY idx_user (user_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='自研薄层·随堂测验每次作答记录（v0.0.10）'`,
+    `CREATE TABLE IF NOT EXISTS integration_question (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      class_id INT UNSIGNED NOT NULL,
+      teacher_id INT NOT NULL,
+      type VARCHAR(12) NOT NULL DEFAULT 'single' COMMENT 'single / multiple / judge',
+      stem VARCHAR(300) NOT NULL,
+      options JSON NOT NULL,
+      answer JSON NOT NULL,
+      analysis VARCHAR(500) NOT NULL DEFAULT '',
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      KEY idx_class_type (class_id, type)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='自研薄层·班级题库（v0.0.10）'`,
     `CREATE TABLE IF NOT EXISTS integration_homework (
       id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
       class_id INT UNSIGNED NOT NULL,
@@ -351,6 +377,14 @@ async function ensureSchema() {
   await addCol('integration_signin_record', 'lat', 'DECIMAL(10,7) NULL', 'method');
   await addCol('integration_signin_record', 'lng', 'DECIMAL(10,7) NULL', 'lat');
   await addCol('integration_signin_record', 'distance_m', 'INT NULL', 'lng');
+  // v0.0.10 迁移：多次作答取最高分、选项乱序；题库与作答明细表由上方自动建表
+  await addCol('integration_quiz', 'max_attempts', "INT NOT NULL DEFAULT 1 COMMENT '最多作答次数，0 表示不限'", 'pass_score');
+  await addCol('integration_quiz', 'shuffle_options', "TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 表示学员端打乱选项顺序'", 'max_attempts');
+  // 旧单次答卷回填为第 1 次作答记录（靠唯一键幂等，可重复执行）
+  await pool.query(
+    `INSERT IGNORE INTO integration_quiz_attempt (quiz_id, user_id, attempt_no, answers, score, correct_count, total_count, submitted_at)
+     SELECT quiz_id, user_id, 1, answers, score, correct_count, total_count, submitted_at FROM integration_quiz_submission`
+  );
 }
 
 async function addEvent({ userId, role = 'student', classId = null, courseId = null, eventType, payload = null }) {
@@ -658,15 +692,123 @@ async function computeClassAnalytics(classId) {
   return { metrics, students, weights };
 }
 
+// ---- v0.0.10 随堂测验 2.0：多题型 / 题库 / 选项乱序 / 多次作答取最高分 ----
+const QUIZ_TYPES = new Set(['single', 'multiple', 'judge']);
+const QUIZ_TYPE_LABEL = { single: '单选题', multiple: '多选题', judge: '判断题' };
+
+function normalizeStoredQuestion(raw) {
+  const q = raw && typeof raw === 'object' ? raw : {};
+  const type = QUIZ_TYPES.has(q.type) ? q.type : 'single';
+  let options = Array.isArray(q.options) ? q.options.map((o) => String(o == null ? '' : o)) : [];
+  let answer = q.answer;
+  if (type === 'judge') {
+    options = ['正确', '错误'];
+    const n = Array.isArray(answer) ? Number(answer[0]) : Number(answer);
+    answer = n === 1 ? 1 : 0;
+  } else if (type === 'multiple') {
+    const arr = Array.isArray(answer) ? answer : (answer == null ? [] : [answer]);
+    answer = [...new Set(arr.map(Number).filter((n) => Number.isInteger(n)))].sort((a, b) => a - b);
+  } else {
+    answer = Number(answer);
+  }
+  return {
+    ...q, type, stem: String(q.stem || ''), options, answer,
+    analysis: String(q.analysis || ''),
+  };
+}
+
+function normalizeQuestionItem(it, label = '题目') {
+  const src = it && typeof it === 'object' ? it : {};
+  const type = String(src.type || 'single').trim();
+  if (!QUIZ_TYPES.has(type)) return { error: `${label}题型不支持` };
+  const stem = String(src.stem || '').trim().slice(0, 300);
+  if (!stem) return { error: `${label}缺少题干` };
+  const analysis = String(src.analysis || '').trim().slice(0, 500);
+  if (type === 'judge') {
+    let answer;
+    const raw = src.answer;
+    if (typeof raw === 'boolean') answer = raw ? 0 : 1;
+    else if (['正确', '对', 'true', 'A'].includes(String(raw))) answer = 0;
+    else if (['错误', '错', 'false', 'B'].includes(String(raw))) answer = 1;
+    else answer = Number(raw);
+    if (answer !== 0 && answer !== 1) return { error: `${label}未选择正确答案` };
+    return { question: { type, stem, options: ['正确', '错误'], answer, analysis } };
+  }
+  const options = Array.isArray(src.options) ? src.options.map((o) => String(o == null ? '' : o).trim().slice(0, 160)) : [];
+  while (options.length && !options[options.length - 1]) options.pop();
+  if (options.length > 6) return { error: `${label}最多 6 个选项` };
+  if (type === 'multiple') {
+    if (options.length < 3 || options.some((o) => !o)) return { error: `${label}多选题至少填写 3 个非空选项` };
+    const rawAns = Array.isArray(src.answer) ? src.answer : (src.answer == null ? [] : [src.answer]);
+    const answers = [...new Set(rawAns.map(Number).filter((n) => Number.isInteger(n)))].sort((a, b) => a - b);
+    if (answers.some((n) => n < 0 || n >= options.length)) return { error: `${label}答案选项不存在` };
+    if (answers.length < 2) return { error: `${label}多选题至少选择 2 个正确答案` };
+    if (answers.length >= options.length) return { error: `${label}多选题至少保留 1 个错误选项` };
+    return { question: { type, stem, options, answer: answers, analysis } };
+  }
+  if (options.length < 2 || options.some((o) => !o)) return { error: `${label}至少填写 2 个非空选项` };
+  const answer = Number(src.answer);
+  if (!Number.isInteger(answer) || answer < 0 || answer >= options.length) return { error: `${label}未选择正确答案` };
+  return { question: { type: 'single', stem, options, answer, analysis } };
+}
+
+function questionTypeCounts(questions) {
+  const out = { single: 0, multiple: 0, judge: 0 };
+  for (const q of questions || []) out[QUIZ_TYPES.has(q.type) ? q.type : 'single'] += 1;
+  return out;
+}
+
+function mapQuestionBankRow(row) {
+  let options = row.options;
+  if (typeof options === 'string') options = safeJson(options) || [];
+  let answer = row.answer;
+  if (typeof answer === 'string' && /^[\[0-9]/.test(answer.trim())) answer = safeJson(answer);
+  const q = normalizeStoredQuestion({ type: row.type, stem: row.stem, options, answer, analysis: row.analysis });
+  return {
+    id: row.id, classId: row.class_id, ...q,
+    createdAt: row.created_at, updatedAt: row.updated_at || row.created_at,
+  };
+}
+
+// 选项乱序：同一场测验、同一学员、同一题的下标排列固定，刷新与重复作答顺序一致
+function seededRand(seedStr) {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < seedStr.length; i++) {
+    h ^= seedStr.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return () => {
+    h += 0x6D2B79F5;
+    let t = h;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function optionDisplayOrder(quizId, userId, qIndex, count) {
+  const order = Array.from({ length: count }, (_, i) => i);
+  if (count <= 1) return order;
+  const rand = seededRand(`${quizId}:${userId}:${qIndex}`);
+  for (let i = count - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    [order[i], order[j]] = [order[j], order[i]];
+  }
+  if (order.every((v, i) => v === i)) [order[0], order[1]] = [order[1], order[0]];
+  return order;
+}
+
 function mapQuiz(row) {
   let questions = row.questions;
   if (typeof questions === 'string') questions = safeJson(questions) || [];
+  questions = (questions || []).map(normalizeStoredQuestion);
   return {
     id: row.id,
     classId: row.class_id,
     courseId: row.course_id,
     title: row.title,
     passScore: row.pass_score,
+    maxAttempts: row.max_attempts == null ? 1 : Number(row.max_attempts),
+    shuffleOptions: !!(Number(row.shuffle_options || 0)),
     status: row.status,
     questions,
     questionCount: (questions || []).length,
@@ -1392,10 +1534,17 @@ app.get('/api/student/classes/:id', auth('student'), asyncH(async (req, res) => 
   for (const row of quizRows) {
     const quiz = mapQuiz(row);
     const sub = await q1('SELECT score, correct_count, total_count, submitted_at FROM integration_quiz_submission WHERE quiz_id=? AND user_id=?', [quiz.id, uid]);
+    const usedRaw = Number((await q1('SELECT COUNT(*) AS n FROM integration_quiz_attempt WHERE quiz_id=? AND user_id=?', [quiz.id, uid]))?.n || 0);
+    const used = Math.max(usedRaw, sub ? 1 : 0);
+    const canRetake = quiz.status === 'open' && (quiz.maxAttempts === 0 || used < quiz.maxAttempts);
     quiz.courseTitle = row.course_title || '';
     quiz.my = sub
-      ? { submitted: true, score: sub.score, correctCount: sub.correct_count, totalCount: sub.total_count, submittedAt: sub.submitted_at, passed: Number(sub.score) >= Number(quiz.passScore) }
-      : { submitted: false };
+      ? {
+        submitted: true, score: sub.score, correctCount: sub.correct_count, totalCount: sub.total_count, submittedAt: sub.submitted_at,
+        passed: Number(sub.score) >= Number(quiz.passScore), attemptsUsed: used, maxAttempts: quiz.maxAttempts,
+        attemptsLeft: quiz.maxAttempts === 0 ? null : Math.max(0, quiz.maxAttempts - used), canRetake,
+      }
+      : { submitted: false, attemptsUsed: used, maxAttempts: quiz.maxAttempts, canRetake };
     delete quiz.questions;
     quizzes.push(quiz);
   }
@@ -1512,6 +1661,23 @@ app.post('/api/student/events', auth('student'), asyncH(async (req, res) => {
   res.json({ ok: true });
 }));
 
+async function loadQuizAttempts(quizId, userId) {
+  let rows = await q(
+    'SELECT attempt_no, answers, score, correct_count, total_count, submitted_at FROM integration_quiz_attempt WHERE quiz_id=? AND user_id=? ORDER BY attempt_no ASC',
+    [quizId, userId]);
+  if (!rows.length) {
+    const legacy = await q1('SELECT answers, score, correct_count, total_count, submitted_at FROM integration_quiz_submission WHERE quiz_id=? AND user_id=?', [quizId, userId]);
+    if (legacy) rows = [{ ...legacy, attempt_no: 1 }];
+  }
+  return rows.map((a) => {
+    const ans = typeof a.answers === 'string' ? safeJson(a.answers) : a.answers;
+    return {
+      attemptNo: Number(a.attempt_no), answers: ans || [], score: Number(a.score),
+      correctCount: Number(a.correct_count), totalCount: Number(a.total_count), submittedAt: a.submitted_at,
+    };
+  }).sort((a, b) => a.attemptNo - b.attemptNo);
+}
+
 app.get('/api/student/quizzes/:id', auth('student'), asyncH(async (req, res) => {
   const uid = req.user.uid;
   const row = await q1(
@@ -1522,22 +1688,50 @@ app.get('/api/student/quizzes/:id', auth('student'), asyncH(async (req, res) => 
   const member = await q1('SELECT 1 AS ok FROM integration_class_member WHERE class_id=? AND user_id=?', [row.class_id, uid]);
   if (!member) return res.status(403).json({ error: '你不在该班级中' });
   const quiz = mapQuiz(row);
-  const sub = await q1('SELECT answers, score, correct_count, total_count, submitted_at FROM integration_quiz_submission WHERE quiz_id=? AND user_id=?', [quiz.id, uid]);
+  const attempts = await loadQuizAttempts(quiz.id, uid);
+  const used = attempts.length;
+  const latest = used ? attempts[used - 1] : null;
+  const best = used ? [...attempts].sort((a, b) => b.score - a.score || a.attemptNo - b.attemptNo)[0] : null;
+  const attemptsLeft = quiz.maxAttempts === 0 ? null : Math.max(0, quiz.maxAttempts - used);
+  const canSubmit = quiz.status === 'open' && (quiz.maxAttempts === 0 || used < quiz.maxAttempts);
+  const canReview = !canSubmit && !!latest;
   let my = null;
-  if (sub) {
-    const answers = typeof sub.answers === 'string' ? safeJson(sub.answers) : sub.answers;
+  if (best && latest) {
     my = {
-      submitted: true, answers: answers || [], score: sub.score, correctCount: sub.correct_count,
-      totalCount: sub.total_count, submittedAt: sub.submitted_at, passed: Number(sub.score) >= Number(quiz.passScore),
+      submitted: true, score: best.score, correctCount: best.correctCount, totalCount: best.totalCount,
+      submittedAt: best.submittedAt, passed: best.score >= Number(quiz.passScore),
+      attemptNo: best.attemptNo, bestAttemptNo: best.attemptNo, latestAttemptNo: latest.attemptNo,
+      attemptsUsed: used, maxAttempts: quiz.maxAttempts, attemptsLeft, canRetake: canSubmit,
+      attempts: attempts.map((a) => ({
+        attemptNo: a.attemptNo, score: a.score, correctCount: a.correctCount, totalCount: a.totalCount,
+        submittedAt: a.submittedAt, passed: a.score >= Number(quiz.passScore), isBest: a.attemptNo === best.attemptNo,
+      })),
     };
   }
-  // 未交卷时不下发正确答案
-  const questions = quiz.questions.map((qq, i) => ({ index: i, stem: qq.stem, options: qq.options, answer: my ? qq.answer : undefined }));
+  // 还能作答时打乱选项且不下发答案；停止作答后按原始顺序展示答案解析
+  const questions = quiz.questions.map((qq, i) => {
+    let options = qq.options;
+    if (canSubmit && quiz.shuffleOptions && qq.type !== 'judge') {
+      options = optionDisplayOrder(quiz.id, uid, i, qq.options.length).map((idx) => qq.options[idx]);
+    }
+    const out = { index: i, type: qq.type, stem: qq.stem, options };
+    if (canReview) {
+      out.answer = qq.answer;
+      out.analysis = qq.analysis || '';
+    }
+    return out;
+  });
   res.json({
-    quiz: { id: quiz.id, classId: quiz.classId, className: row.class_name, courseId: quiz.courseId, courseTitle: row.course_title || '', title: quiz.title, passScore: quiz.passScore, status: quiz.status, createdAt: quiz.createdAt },
+    quiz: {
+      id: quiz.id, classId: quiz.classId, className: row.class_name, courseId: quiz.courseId, courseTitle: row.course_title || '',
+      title: quiz.title, passScore: quiz.passScore, maxAttempts: quiz.maxAttempts, shuffleOptions: quiz.shuffleOptions,
+      questionCount: quiz.questionCount, status: quiz.status, createdAt: quiz.createdAt,
+    },
     questions,
     my,
-    canSubmit: quiz.status === 'open' && !my,
+    myAnswers: canReview && latest ? latest.answers : null,
+    canSubmit,
+    review: canReview,
   });
 }));
 
@@ -1549,27 +1743,72 @@ app.post('/api/student/quizzes/:id/submit', auth('student'), asyncH(async (req, 
   const member = await q1('SELECT 1 AS ok FROM integration_class_member WHERE class_id=? AND user_id=?', [row.class_id, uid]);
   if (!member) return res.status(403).json({ error: '你不在该班级中' });
   if (row.status !== 'open') return res.status(400).json({ error: '测验已结束，无法提交' });
-  const existed = await q1('SELECT 1 AS x FROM integration_quiz_submission WHERE quiz_id=? AND user_id=?', [quizId, uid]);
-  if (existed) return res.status(409).json({ error: '你已经提交过本次测验' });
   const quiz = mapQuiz(row);
+  const attempts = await loadQuizAttempts(quizId, uid);
+  const used = attempts.length;
+  if (quiz.maxAttempts > 0 && used >= quiz.maxAttempts) {
+    return res.status(409).json({ error: `已达到作答次数上限（最多 ${quiz.maxAttempts} 次）` });
+  }
   const raw = Array.isArray(req.body?.answers) ? req.body.answers : [];
   if (raw.length !== quiz.questions.length) return res.status(400).json({ error: '请完成全部题目后再提交' });
   const answers = [];
   for (let i = 0; i < quiz.questions.length; i++) {
-    const a = Number(raw[i]);
-    if (!Number.isInteger(a) || a < 0 || a >= quiz.questions[i].options.length) return res.status(400).json({ error: `第 ${i + 1} 题答案不正确` });
-    answers.push(a);
+    const qq = quiz.questions[i];
+    const order = (quiz.shuffleOptions && qq.type !== 'judge')
+      ? optionDisplayOrder(quizId, uid, i, qq.options.length)
+      : qq.options.map((_, idx) => idx);
+    const given = raw[i];
+    if (qq.type === 'multiple') {
+      if (!Array.isArray(given) || !given.length) return res.status(400).json({ error: `请完成第 ${i + 1} 题（多选题至少选择 1 项）` });
+      if (given.some((v) => typeof v !== 'number' || !Number.isInteger(v))) return res.status(400).json({ error: `第 ${i + 1} 题答案不正确` });
+      const picked = [...new Set(given)];
+      if (picked.some((n) => n < 0 || n >= qq.options.length)) return res.status(400).json({ error: `第 ${i + 1} 题答案不正确` });
+      answers.push(picked.map((n) => order[n]).sort((a, b) => a - b));
+    } else {
+      if (typeof given !== 'number' || !Number.isInteger(given)) return res.status(400).json({ error: `第 ${i + 1} 题答案不正确` });
+      if (given < 0 || given >= qq.options.length) return res.status(400).json({ error: `第 ${i + 1} 题答案不正确` });
+      answers.push(order[given]);
+    }
   }
   let correct = 0;
-  quiz.questions.forEach((qq, i) => { if (Number(qq.answer) === answers[i]) correct += 1; });
+  quiz.questions.forEach((qq, i) => {
+    if (qq.type === 'multiple') {
+      const mine = Array.isArray(answers[i]) ? answers[i] : [];
+      const right = Array.isArray(qq.answer) ? qq.answer : [];
+      if (mine.length === right.length && mine.every((v, k) => v === right[k])) correct += 1;
+    } else if (Number(answers[i]) === Number(qq.answer)) {
+      correct += 1;
+    }
+  });
   const total = quiz.questions.length;
   const score = total ? Math.round((correct / total) * 100) : 0;
-  const passed = score >= Number(quiz.passScore);
+  const attemptNo = used + 1;
+  const prevBest = await q1('SELECT score FROM integration_quiz_submission WHERE quiz_id=? AND user_id=?', [quizId, uid]);
+  const isBest = !prevBest || score > Number(prevBest.score);
+  const bestScore = Math.max(score, prevBest ? Number(prevBest.score) : 0);
   await q(
-    'INSERT INTO integration_quiz_submission (quiz_id, user_id, answers, score, correct_count, total_count) VALUES (?,?,?,?,?,?)',
-    [quizId, uid, JSON.stringify(answers), score, correct, total]);
-  await addEvent({ userId: uid, role: 'student', classId: row.class_id, courseId: row.course_id || null, eventType: 'quiz_submit', payload: { quizId, title: row.title, score, passed } });
-  res.json({ ok: true, score, correctCount: correct, totalCount: total, passed, passScore: quiz.passScore, answers, correctAnswers: quiz.questions.map((qq) => qq.answer) });
+    'INSERT INTO integration_quiz_attempt (quiz_id, user_id, attempt_no, answers, score, correct_count, total_count) VALUES (?,?,?,?,?,?,?)',
+    [quizId, uid, attemptNo, JSON.stringify(answers), score, correct, total]);
+  if (!prevBest) {
+    await q(
+      'INSERT INTO integration_quiz_submission (quiz_id, user_id, answers, score, correct_count, total_count) VALUES (?,?,?,?,?,?)',
+      [quizId, uid, JSON.stringify(answers), score, correct, total]);
+  } else if (isBest) {
+    await q(
+      'UPDATE integration_quiz_submission SET answers=?, score=?, correct_count=?, total_count=?, submitted_at=NOW() WHERE quiz_id=? AND user_id=?',
+      [JSON.stringify(answers), score, correct, total, quizId, uid]);
+  }
+  const passed = bestScore >= Number(quiz.passScore);
+  const canRetake = quiz.maxAttempts === 0 || attemptNo < quiz.maxAttempts;
+  await addEvent({
+    userId: uid, role: 'student', classId: row.class_id, courseId: row.course_id || null, eventType: 'quiz_submit',
+    payload: { quizId, title: row.title, score, passed, attemptNo, isBest, bestScore },
+  });
+  res.json({
+    ok: true, attemptNo, score, correctCount: correct, totalCount: total, passed,
+    passScore: quiz.passScore, isBest, bestScore, canRetake,
+    answers, correctAnswers: canRetake ? undefined : quiz.questions.map((qq) => qq.answer),
+  });
 }));
 
 // ---- 学员端：正式考试（SurveyKing 引擎，v0.0.6） ----
@@ -2133,13 +2372,20 @@ app.get('/api/teacher/classes/:id', auth('teacher'), asyncH(async (req, res) => 
   const quizzes = [];
   for (const row of quizRows) {
     const quiz = mapQuiz(row);
+    quiz.typeCounts = questionTypeCounts(quiz.questions);
     delete quiz.questions;
     quiz.courseTitle = row.course_title || '';
     const subs = await q(
-      `SELECT s.user_id, u.name, s.score, s.correct_count, s.total_count, s.submitted_at
+      `SELECT s.user_id, u.name, s.score, s.correct_count, s.total_count, s.submitted_at,
+              (SELECT COUNT(*) FROM integration_quiz_attempt a WHERE a.quiz_id=s.quiz_id AND a.user_id=s.user_id) AS attempts_used
          FROM integration_quiz_submission s JOIN users u ON u.id=s.user_id
         WHERE s.quiz_id=? ORDER BY s.score DESC, s.submitted_at`, [quiz.id]);
-    quiz.submissions = subs.map((x) => ({ userId: x.user_id, name: x.name, score: x.score, correctCount: x.correct_count, totalCount: x.total_count, submittedAt: x.submitted_at, passed: Number(x.score) >= Number(quiz.passScore) }));
+    quiz.submissions = subs.map((x) => ({
+      userId: x.user_id, name: x.name, score: x.score, correctCount: x.correct_count, totalCount: x.total_count,
+      submittedAt: x.submitted_at, passed: Number(x.score) >= Number(quiz.passScore),
+      attemptsUsed: Math.max(Number(x.attempts_used || 0), 1),
+    }));
+    quiz.attemptCount = Number((await q1('SELECT COUNT(*) AS n FROM integration_quiz_attempt WHERE quiz_id=?', [quiz.id]))?.n || 0);
     quiz.submittedCount = subs.length;
     quiz.avgScore = subs.length ? Math.round(subs.reduce((a, x) => a + Number(x.score), 0) / subs.length) : null;
     quiz.passCount = subs.filter((x) => Number(x.score) >= Number(quiz.passScore)).length;
@@ -2175,6 +2421,9 @@ app.get('/api/teacher/classes/:id', auth('teacher'), asyncH(async (req, res) => 
   const exams = await listTeacherExams(classId);
   const groupSetRows = await q('SELECT * FROM integration_group_set WHERE class_id=? ORDER BY id DESC LIMIT 5', [classId]);
   const groupSets = groupSetRows.map(groupSetShape);
+  const bankRows = await q('SELECT * FROM integration_question WHERE class_id=? ORDER BY id DESC', [classId]);
+  const questionBank = bankRows.map(mapQuestionBankRow);
+  const questionBankCounts = questionTypeCounts(questionBank);
   const events = await recentEvents({ where: 'WHERE e.class_id=?', params: [classId], limit: 20 });
   res.json({
     cls: { id: cls.id, name: cls.name, term: cls.term, inviteCode: cls.invite_code },
@@ -2183,6 +2432,8 @@ app.get('/api/teacher/classes/:id', auth('teacher'), asyncH(async (req, res) => 
     courses,
     taskPoints: tps,
     quizzes,
+    questionBank,
+    questionBankCounts,
     exams,
     homeworks,
     polls,
@@ -2289,19 +2540,74 @@ function normalizeQuestions(raw) {
   if (raw.length > 20) return { error: '一次最多 20 道题' };
   const out = [];
   for (let i = 0; i < raw.length; i++) {
-    const it = raw[i] || {};
-    const stem = String(it.stem || '').trim().slice(0, 300);
-    if (!stem) return { error: `第 ${i + 1} 题缺少题干` };
-    const options = Array.isArray(it.options) ? it.options.map((o) => String(o == null ? '' : o).trim().slice(0, 160)) : [];
-    while (options.length && !options[options.length - 1]) options.pop();
-    if (options.length < 2 || options.some((o) => !o)) return { error: `第 ${i + 1} 题至少填写 2 个非空选项` };
-    if (options.length > 6) return { error: `第 ${i + 1} 题最多 6 个选项` };
-    const answer = Number(it.answer);
-    if (!Number.isInteger(answer) || answer < 0 || answer >= options.length) return { error: `第 ${i + 1} 题未选择正确答案` };
-    out.push({ stem, options, answer });
+    const r = normalizeQuestionItem(raw[i], `第 ${i + 1} 题`);
+    if (r.error) return r;
+    out.push(r.question);
   }
   return { questions: out };
 }
+
+// ---- 教师端：班级题库（v0.0.10） ----
+app.get('/api/teacher/classes/:id/questions', auth('teacher'), asyncH(async (req, res) => {
+  const classId = Number(req.params.id);
+  const own = await classOwnedBy(classId, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  const rows = await q('SELECT * FROM integration_question WHERE class_id=? ORDER BY id DESC', [classId]);
+  const questions = rows.map(mapQuestionBankRow);
+  res.json({ questions, counts: questionTypeCounts(questions) });
+}));
+
+app.post('/api/teacher/classes/:id/questions', auth('teacher'), asyncH(async (req, res) => {
+  const classId = Number(req.params.id);
+  const own = await classOwnedBy(classId, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  const norm = normalizeQuestionItem(req.body || {}, '题目');
+  if (norm.error) return res.status(400).json({ error: norm.error });
+  const qq = norm.question;
+  const r = await q(
+    'INSERT INTO integration_question (class_id, teacher_id, type, stem, options, answer, analysis) VALUES (?,?,?,?,?,?,?)',
+    [classId, req.user.uid, qq.type, qq.stem, JSON.stringify(qq.options), JSON.stringify(qq.answer), qq.analysis]);
+  await addEvent({
+    userId: req.user.uid, role: 'teacher', classId, eventType: 'question_create',
+    payload: { questionId: r.insertId, type: qq.type, stem: qq.stem.slice(0, 60) },
+  });
+  const row = await q1('SELECT * FROM integration_question WHERE id=?', [r.insertId]);
+  res.json({ ok: true, question: mapQuestionBankRow(row) });
+}));
+
+app.put('/api/teacher/questions/:id', auth('teacher'), asyncH(async (req, res) => {
+  const qid = Number(req.params.id);
+  const row = await q1('SELECT * FROM integration_question WHERE id=?', [qid]);
+  if (!row) return res.status(404).json({ error: '题目不存在' });
+  const own = await classOwnedBy(row.class_id, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  const norm = normalizeQuestionItem(req.body || {}, '题目');
+  if (norm.error) return res.status(400).json({ error: norm.error });
+  const qq = norm.question;
+  await q(
+    'UPDATE integration_question SET type=?, stem=?, options=?, answer=?, analysis=? WHERE id=?',
+    [qq.type, qq.stem, JSON.stringify(qq.options), JSON.stringify(qq.answer), qq.analysis, qid]);
+  await addEvent({
+    userId: req.user.uid, role: 'teacher', classId: row.class_id, eventType: 'question_update',
+    payload: { questionId: qid, type: qq.type, stem: qq.stem.slice(0, 60) },
+  });
+  const updated = await q1('SELECT * FROM integration_question WHERE id=?', [qid]);
+  res.json({ ok: true, question: mapQuestionBankRow(updated) });
+}));
+
+app.delete('/api/teacher/questions/:id', auth('teacher'), asyncH(async (req, res) => {
+  const qid = Number(req.params.id);
+  const row = await q1('SELECT * FROM integration_question WHERE id=?', [qid]);
+  if (!row) return res.status(404).json({ error: '题目不存在' });
+  const own = await classOwnedBy(row.class_id, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  await q('DELETE FROM integration_question WHERE id=?', [qid]);
+  await addEvent({
+    userId: req.user.uid, role: 'teacher', classId: row.class_id, eventType: 'question_delete',
+    payload: { questionId: qid, stem: String(row.stem || '').slice(0, 60) },
+  });
+  res.json({ ok: true });
+}));
 
 app.post('/api/teacher/classes/:id/quizzes', auth('teacher'), asyncH(async (req, res) => {
   const classId = Number(req.params.id);
@@ -2314,18 +2620,51 @@ app.post('/api/teacher/classes/:id/quizzes', auth('teacher'), asyncH(async (req,
   if (!bound) return res.status(400).json({ error: '请选择本班级已绑定的课程' });
   const rawPass = Number(req.body?.passScore);
   const passScore = Number.isFinite(rawPass) ? Math.min(100, Math.max(0, Math.round(rawPass))) : 60;
-  const norm = normalizeQuestions(req.body?.questions);
-  if (norm.error) return res.status(400).json({ error: norm.error });
+  const maxRaw = req.body?.maxAttempts == null ? 1 : Number(req.body.maxAttempts);
+  if (!Number.isInteger(maxRaw) || maxRaw < 0 || maxRaw > 9) return res.status(400).json({ error: '作答次数应为 0–9 次（0 表示不限）' });
+  const maxAttempts = maxRaw;
+  const shuffleOptions = req.body?.shuffleOptions ? 1 : 0;
+  const drawRaw = req.body?.drawCount == null ? 0 : Number(req.body.drawCount);
+  if (!Number.isInteger(drawRaw) || drawRaw < 0 || drawRaw > 20) return res.status(400).json({ error: '抽题数量应为 0–20 的整数' });
+
+  const manualRaw = Array.isArray(req.body?.questions) ? req.body.questions : [];
+  let manual = [];
+  if (manualRaw.length) {
+    const norm = normalizeQuestions(manualRaw);
+    if (norm.error) return res.status(400).json({ error: norm.error });
+    manual = norm.questions;
+  }
+  let drawn = [];
+  if (drawRaw > 0) {
+    const bankRows = await q('SELECT * FROM integration_question WHERE class_id=?', [classId]);
+    if (bankRows.length < drawRaw) return res.status(400).json({ error: `题库当前只有 ${bankRows.length} 道题，无法抽取 ${drawRaw} 道` });
+    const pool = bankRows.map(mapQuestionBankRow);
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = crypto.randomInt(i + 1);
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+    drawn = pool.slice(0, drawRaw).map((it) => ({
+      type: it.type, stem: it.stem, options: it.options, answer: it.answer, analysis: it.analysis || '',
+    }));
+  }
+  const questions = [...manual, ...drawn];
+  if (questions.length < 1) return res.status(400).json({ error: '至少需要 1 道题（可手动出题或从题库抽题）' });
+  if (questions.length > 20) return res.status(400).json({ error: '一次最多 20 道题' });
+  const typeCounts = questionTypeCounts(questions);
   const r = await q(
-    'INSERT INTO integration_quiz (class_id, course_id, teacher_id, title, pass_score, questions) VALUES (?,?,?,?,?,?)',
-    [classId, courseId, req.user.uid, title, passScore, JSON.stringify(norm.questions)]);
+    'INSERT INTO integration_quiz (class_id, course_id, teacher_id, title, pass_score, max_attempts, shuffle_options, questions) VALUES (?,?,?,?,?,?,?,?)',
+    [classId, courseId, req.user.uid, title, passScore, maxAttempts, shuffleOptions, JSON.stringify(questions)]);
   const quizId = r.insertId;
   await q(
     'INSERT IGNORE INTO integration_task_point (class_id, course_id, source, source_id, title) VALUES (?,?,?,?,?)',
     [classId, courseId, 'integration_quiz', quizId, `测验及格：${title}`]);
-  await addEvent({ userId: req.user.uid, role: 'teacher', classId, courseId, eventType: 'quiz_create', payload: { quizId, title, questionCount: norm.questions.length, passScore } });
+  await addEvent({
+    userId: req.user.uid, role: 'teacher', classId, courseId, eventType: 'quiz_create',
+    payload: { quizId, title, questionCount: questions.length, passScore, maxAttempts, shuffleOptions: !!shuffleOptions, drawnFromBank: drawn.length, typeCounts },
+  });
   const row = await q1('SELECT * FROM integration_quiz WHERE id=?', [quizId]);
   const quiz = mapQuiz(row);
+  quiz.typeCounts = typeCounts;
   delete quiz.questions;
   res.json({ ok: true, quiz });
 }));
@@ -2351,6 +2690,7 @@ app.delete('/api/teacher/quizzes/:id', auth('teacher'), asyncH(async (req, res) 
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
   const n = Number((await q1('SELECT COUNT(*) AS n FROM integration_quiz_submission WHERE quiz_id=?', [quizId]))?.n || 0);
   if (n > 0) return res.status(400).json({ error: '已有学员提交本次测验，不能删除，可选择结束测验' });
+  await q('DELETE FROM integration_quiz_attempt WHERE quiz_id=?', [quizId]);
   await q('DELETE FROM integration_quiz WHERE id=?', [quizId]);
   await q("DELETE FROM integration_task_point WHERE class_id=? AND source='integration_quiz' AND source_id=?", [row.class_id, quizId]);
   await addEvent({ userId: req.user.uid, role: 'teacher', classId: row.class_id, eventType: 'quiz_delete', payload: { quizId, title: row.title } });
