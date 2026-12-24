@@ -14,7 +14,7 @@ import { mockReply } from './mock.js';
 import { streamModel, ModelError } from './model.js';
 
 export const ENGINE_NAME = '学习不通 AI 引擎';
-export const ENGINE_VERSION = '0.0.15';
+export const ENGINE_VERSION = '0.0.16';
 
 function sendJson(res, status, body, extraHeaders = {}) {
   if (res.writableEnded) return;

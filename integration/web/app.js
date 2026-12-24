@@ -3815,7 +3815,7 @@
   // ------------------------------------------------------------------ AI 助手（StudyFlow 学习引擎）
   const aiState = {
     roleKey: null, status: null, conversations: [], activeId: null, messages: [],
-    classes: [], classId: null, streaming: false, abort: null, meta: null,
+    classes: [], classId: null, streaming: false, abort: null, meta: null, actionBusy: null,
   };
 
   function aiTimeShort(v) {
@@ -3905,8 +3905,8 @@
       return [
         { title: '班级学情速览', desc: clsName ? `先看「${clsName}」哪里最需要你出手` : '所带班级的整体状态与优先事项', prompt: clsName ? `帮我看看「${clsName}」的整体学情，哪里最需要优先关注？` : '帮我看一下所带班级的整体学情，哪些班需要优先关注？' },
         { title: '需要关注的学员', desc: '谁在掉队，原因是什么', prompt: clsName ? `「${clsName}」有哪些学员需要重点关注？原因是什么？` : '我班上有哪些学员需要重点关注？原因是什么？' },
-        { title: '待批改清单', desc: '作业与考试主观题别压着', prompt: '我现在还有哪些作业和考试主观题待批改？请按提交时间列出来。' },
-        { title: '拟一份课堂小测', desc: '5 道题，附答案与解析', prompt: '帮我围绕最近课程内容拟 5 道随堂小测题，并附答案与解析。' },
+        { title: '给预警学员发提醒', desc: '先拟好内容，你确认后再发送', prompt: clsName ? `给「${clsName}」的预警学员发一条学情提醒` : '给预警学员发一条学情提醒' },
+        { title: '用题库拟小测草稿', desc: '抽 4 道题，生成未开放的草稿', prompt: clsName ? `帮我用「${clsName}」的班级题库拟一份随堂测验草稿，4 道题，选项乱序，3 次取最高` : '帮我用班级题库拟一份随堂测验草稿，4 道题，选项乱序，3 次取最高' },
       ];
     }
     return [
@@ -3925,7 +3925,7 @@
       <div class="ai-welcome-mark">问</div>
       <h2>${greeting()}，${esc(who)}。今天想先解决哪件事？</h2>
       <p class="ai-welcome-lead">${state.me.role === 'teacher'
-        ? '我会读你所带班级的实时学情：预警、待批改、测验掌握情况，再给出今天就能做的动作。'
+        ? '我会读你所带班级的实时学情：预警、待批改、测验掌握情况，再给出今天就能做的动作。需要代发提醒、批量评分或组小测草稿时，我会先列出方案，等你确认后再执行。'
         : '我会读你的课程进度、任务点、作业、测验与考试记录，帮你把下一步排清楚；讲题时只讲思路，不替你交答案。'}</p>
       <div class="ai-suggest-grid">
         ${prompts.map((p, i) => `<button type="button" class="ai-suggest" data-ai-prompt="${esc(p.prompt)}">
@@ -3934,7 +3934,44 @@
           <span class="ai-suggest-arrow">→</span>
         </button>`).join('')}
       </div>
-      <p class="ai-welcome-foot">${clsName ? `当前回答范围：${esc(clsName)}，可在上方切换` : '当前回答范围：全部班级'} · 只读取你有权限看到的数据</p>
+      <p class="ai-welcome-foot">${clsName ? `当前回答范围：${esc(clsName)}，可在上方切换` : '当前回答范围：全部班级'} · 只读取你有权限看到的数据${state.me.role === 'teacher' ? '；写操作须你点确认后才会执行' : ''}</p>
+    </div>`;
+  }
+
+  function aiActionHtml(action, isLive = false) {
+    if (!action) return '';
+    const st = action.status || 'pending';
+    const busy = isLive || (aiState.actionBusy && Number(aiState.actionBusy) === Number(action.id));
+    const badge = st === 'pending' ? '待你确认' : st === 'executed' ? '已执行' : st === 'cancelled' ? '已取消' : st === 'expired' ? '已过期' : st === 'executing' ? '处理中' : st;
+    const details = Array.isArray(action.details) ? action.details : [];
+    const confirmLabel = action.type === 'remind_students' ? '确认发送提醒' : action.type === 'grade_homework_batch' ? '确认执行批改' : '确认生成草稿';
+    let tail = '';
+    if (st === 'executed') {
+      const res = action.result || {};
+      tail = `<div class="ai-action-result"><b>已完成</b><p>${esc(res.message || '动作已执行。')}</p>${res.link ? `<a class="btn small" href="${esc(res.link)}">去班级页查看 →</a>` : ''}</div>`;
+    } else if (st === 'cancelled') {
+      tail = '<p class="ai-action-done-note">已取消，平台数据没有改动。</p>';
+    } else if (st === 'expired') {
+      tail = '<p class="ai-action-done-note">方案已过期，平台数据没有改动。可以重新发一次。</p>';
+    } else if (st === 'executing') {
+      tail = '<p class="ai-action-done-note">正在执行，请稍候…</p>';
+    }
+    const acting = aiState.actionBusy && Number(aiState.actionBusy) === Number(action.id);
+    const actions = st === 'pending'
+      ? `<div class="ai-action-actions">
+          <button type="button" class="btn primary" data-ai-action-confirm="${action.id}" ${busy ? 'disabled' : ''}>${acting ? '正在处理…' : esc(confirmLabel)}</button>
+          <button type="button" class="btn" data-ai-action-cancel="${action.id}" ${busy ? 'disabled' : ''}>取消</button>
+        </div>
+        <p class="ai-action-note">${isLive ? '等回答写完后就可以确认。' : '只有你点确认后，平台才会真正执行；点取消不会改动任何数据。'}</p>`
+      : '';
+    return `<div class="ai-action-card ${esc(st)}"${isLive ? '' : ` data-ai-action-id="${action.id}"`}>
+      <div class="ai-action-head">
+        <span class="ai-action-kicker">${esc(action.typeLabel || '待确认动作')}</span>
+        <span class="ai-action-badge ${esc(st)}">${esc(badge)}</span>
+      </div>
+      <p class="ai-action-summary">${esc(action.summary || '')}</p>
+      ${details.length ? `<dl class="ai-action-details">${details.map((d) => `<div><dt>${esc(d.label || '')}</dt><dd>${esc(String(d.value == null ? '' : d.value))}</dd></div>`).join('')}</dl>` : ''}
+      ${actions}${tail}
     </div>`;
   }
 
@@ -3949,14 +3986,15 @@
     if (meta.contextLabel) tags.push(`参考：${meta.contextLabel}`);
     if (meta.mock) tags.push('演示模式');
     if (meta.aborted || m.aborted) tags.push('已停止生成');
-    const body = isLive && !m.content
-      ? '<div class="ai-typing"><i></i><i></i><i></i><span>正在整理…</span></div>'
-      : (isLive ? `<div id="ai-live-body">${renderAiMarkdown(m.content)}</div>` : renderAiMarkdown(m.content));
+    const body = isLive
+      ? `<div id="ai-live-body">${m.content ? renderAiMarkdown(m.content) : '<div class="ai-typing"><i></i><i></i><i></i><span>正在整理…</span></div>'}</div>`
+      : renderAiMarkdown(m.content);
     return `<div class="ai-msg assistant">
       <div class="ai-avatar">问</div>
       <div class="ai-msg-main">
         <div class="ai-msg-name">学习不通 AI${!meta.mock && meta.model ? ` · ${esc(meta.model)}` : ''}</div>
         <div class="ai-bubble">${body}</div>
+        ${meta.action ? aiActionHtml(meta.action, isLive) : ''}
         ${tags.length ? `<div class="ai-msg-tags">${tags.map((t) => `<span>${esc(t)}</span>`).join('')}</div>` : ''}
       </div>
     </div>`;
@@ -3978,12 +4016,41 @@
     }
     const lastIdx = aiState.messages.length - 1;
     el.innerHTML = aiState.messages.map((m, i) => aiMessageHtml(m, i === lastIdx && aiState.streaming, i === lastIdx && aiState.streaming ? aiState.meta : null)).join('');
+    $$('[data-ai-action-confirm]', el).forEach((b) => b.addEventListener('click', () => resolveAiAction(Number(b.dataset.aiActionConfirm), 'confirm')));
+    $$('[data-ai-action-cancel]', el).forEach((b) => b.addEventListener('click', () => resolveAiAction(Number(b.dataset.aiActionCancel), 'cancel')));
     scrollAiThread(true);
+  }
+
+  async function resolveAiAction(actionId, kind) {
+    if (aiState.streaming) { toast('当前回答还没结束，等一等再确认', 'error'); return; }
+    if (aiState.actionBusy) return;
+    const msg = aiState.messages.find((m) => m.meta && m.meta.action && Number(m.meta.action.id) === Number(actionId));
+    if (!msg) return;
+    aiState.actionBusy = Number(actionId);
+    paintAiThread();
+    try {
+      const r = await api(`/api/assistant/actions/${actionId}/${kind === 'confirm' ? 'confirm' : 'cancel'}`, { method: 'POST', body: {} });
+      msg.meta.action = r.action;
+      if (kind === 'confirm') toast((r.action.result && r.action.result.message) || '动作已执行', 'ok');
+      else toast('已取消，平台数据没有改动', 'ok');
+    } catch (e) {
+      toast(e.message || '操作失败', 'error');
+      try {
+        const d = await api(`/api/assistant/conversations/${aiState.activeId}`);
+        const fresh = (d.messages || []).find((m) => m.meta && m.meta.action && Number(m.meta.action.id) === Number(actionId));
+        if (fresh) msg.meta.action = fresh.meta.action;
+      } catch { /* 刷新失败保留原状态 */ }
+    } finally {
+      aiState.actionBusy = null;
+      paintAiThread();
+    }
   }
 
   function paintAiConversations() {
     const list = $('#ai-conv-list');
     if (!list) return;
+    const side = list.closest('.assistant-side');
+    if (side) side.classList.toggle('is-empty', !aiState.conversations.length);
     if (!aiState.conversations.length) {
       list.innerHTML = '<div class="ai-conv-empty">还没有对话。<br/>问出第一个问题，这里会替你留着记录。</div>';
       return;
@@ -4188,7 +4255,12 @@
               const c = aiState.conversations.find((x) => Number(x.id) === Number(convId));
               if (c) c.title = evt.meta.conversationTitle;
             }
-            if (evt.meta.classId) aiState.classId = evt.meta.classId;
+            if (evt.meta.classId) { aiState.classId = evt.meta.classId; syncAiClassSelect(); }
+            if (evt.meta.action) {
+              const lastMsg = aiState.messages[aiState.messages.length - 1];
+              if (lastMsg) lastMsg.meta = { ...(lastMsg.meta || {}), action: evt.meta.action };
+              paintAiThread();
+            }
             paintAiConversations();
             paintAiStatus();
           }

@@ -36,6 +36,11 @@ export function extractFacts(platformContext) {
   return { data, facts: Array.from(new Set(facts)) };
 }
 
+function actionLine(data, prefix) {
+  const line = String(data || '').split('\n').find((x) => x.trim().startsWith(prefix));
+  return line ? line.trim().slice(prefix.length).trim() : '';
+}
+
 /**
  * 生成演示回答。
  * @param {{ message: string, platformContext?: string }} input
@@ -44,6 +49,32 @@ export function mockReply({ message, platformContext = '' }) {
   const prompt = String(message || '').trim();
   const { data, facts } = extractFacts(platformContext);
   const isTeacher = data.includes('# 教师班级学情数据');
+  const demoNote = '> 当前是 **本地演示模式**（未接入真实模型）。下面是从「学习不通」实时学情里整理出的演示回答；接入真实模型后，会给出更完整的讲解与建议。';
+
+  if (data.includes('## 可执行动作提案（待教师确认）')) {
+    const summary = actionLine(data, '- 方案摘要：');
+    let detail = actionLine(data, '- 方案明细：');
+    if (detail.length > 260) detail = `${detail.slice(0, 260)}…`;
+    const lines = [demoNote, '', '**已为你拟好方案，还没有执行**'];
+    if (summary) lines.push(`- 方案摘要：${summary}`);
+    if (detail) lines.push(`- 方案明细：${detail}`);
+    lines.push('');
+    lines.push('**需要你确认**');
+    lines.push('请核对下方卡片里的对象和内容。点「确认执行」后平台才会真正写入数据；点「取消」则保持不变。');
+    return lines.join('\n');
+  }
+  if (data.includes('## 动作提案未生成')) {
+    const reason = actionLine(data, '- 原因：');
+    const lines = [demoNote, '', '**这次还不能生成可执行方案**'];
+    if (reason) lines.push(`- ${reason}`);
+    lines.push('- 平台数据没有任何改动。');
+    lines.push('');
+    lines.push('**接下来可以这样做**');
+    lines.push(isTeacher
+      ? '1. 先确认上方「回答范围」选中了具体班级。\n2. 写清学员姓名或作业名称，例如「给王五发提醒，提醒他补齐任务点」「把作业《用循环打印九九乘法表》待批改的提交统一打 85 分」。'
+      : '可以继续直接提问，我会结合你的学习数据回答。');
+    return lines.join('\n');
+  }
 
   const keys = KEYWORD_GROUPS.filter(([re]) => re.test(prompt)).flatMap(([, ks]) => ks);
   const wantsPending = WANTS_PENDING_RE.test(prompt);

@@ -40,8 +40,9 @@ xuexitong-platform/
 │   ├── ai-assistant-acceptance.md # v0.0.13 AI 助手 / 正式更名 / 学情上下文验收记录
 │   ├── teacher-efficiency-acceptance.md # v0.0.14 教师效率与学情闭环验收记录
 │   ├── ai-engine-refactor-acceptance.md # v0.0.15 StudyFlow 引擎重构 / 开源发布验收记录
+│   ├── teacher-ai-actions-acceptance.md # v0.0.16 AI 教师动作提案（二次确认后执行）验收记录
 │   └── screenshots/          # 验收截图（网关 / 管理后台 / PC / H5 / SurveyKing / 工作台 / AI 助手）
-├── integration/              # 自研教学薄层（v0.0.15 对接 StudyFlow 引擎）：统一登录 / 班级 / 任务点 / 签到 / 随机分组 / 随堂测验 2.0 / 作业（含附件、批量评分、成绩汇总 CSV）/ 投票（含匿名）/ 讨论 / 抢答 / 正式考试（SurveyKing + 简答人工阅卷 + 题库选题 + 跨考试成绩汇总 CSV）/ 切屏监测 / 学情预警与站内提醒 / 课堂投屏 / 学习不通 AI 助手（会话 + 学情上下文 + SSE 代理）
+├── integration/              # 自研教学薄层（v0.0.16 对接 StudyFlow 引擎与教师动作提案）：统一登录 / 班级 / 任务点 / 签到 / 随机分组 / 随堂测验 2.0 / 作业（含附件、批量评分、成绩汇总 CSV）/ 投票（含匿名）/ 讨论 / 抢答 / 正式考试（SurveyKing + 简答人工阅卷 + 题库选题 + 跨考试成绩汇总 CSV）/ 切屏监测 / 学情预警与站内提醒 / 课堂投屏 / 学习不通 AI 助手（会话 + 学情上下文 + SSE 代理 + 提醒 / 批量评分 / 小测草稿动作提案，教师确认后执行）
 │   ├── server/               # Node 22 + Express + MySQL 服务（端口 9705，含 Dockerfile）
 │   └── web/                  # 无构建单页前端「学习不通 · AI 学习工作台」
 ├── scripts/
@@ -176,7 +177,13 @@ AI 助手默认以**本地演示模式**（`AI_MOCK=1`）启动，无需模型 K
   - [x] 平台适配与更名：`SCIFLOW_URL` → `AI_ENGINE_URL`，compose 服务 `sciflow` → `ai-engine`（去掉 SQLite 数据卷、`DATABASE_PATH`、`AUTH_MODE`、`AGENT_TOOLS`），健康检查 `start_period` 90s → 10s；工作台登录页 / 首页 / 助手页统一写「StudyFlow 学习引擎」；`/api/assistant/status` 返回 `engine: StudyFlow`，仅在引擎在线且当前模式可用（演示或真实模型已配置）时标记在线
   - [x] 公开仓库继承：`badhope/sciflow` 更名 `badhope/studyflow`，保留 12 stars / 1 fork（不删仓、不丢星）；清理旧 SciFlow 分支、Release、标签与 Pages，`main` 替换为当前学习不通平台（含 `v0.0.1`–`v0.0.15` 标签与完整提交历史）；刷新仓库简介、主页与 Topics；Gitee / GitCode 同名镜像同步
   - [x] 验收：引擎 `node --test` 7/7；v0.0.15 专项 `/tmp/api_v15.py` 16/16（含未配置模型降级、SSE、平台真实问答链路）；v0.0.14 回归 58/58 API + 64/64 E2E；v0.0.13 回归 63/63 API；文档与许可证台账同步
-- [ ] 自研薄层下一步：AI 助手接入真实模型与教师写操作（小测草稿 / 批量评语，需二次确认）、正式考试选项乱序 / 多次取最高、Docker 实测
+- [x] **v0.0.16 AI 教师助手：动作提案 + 教师二次确认后执行**（2026-12-25，见 `docs/teacher-ai-actions-acceptance.md`）：
+  - [x] 写操作闭环：平台按教师指令确定性生成待确认方案，模型只解释方案、不直接写库；教师点卡片「确认执行」后才真正写入（`pending → executing → executed` 原子流转），取消 / 24 小时过期 / 重复确认均 409 且不改数据
+  - [x] 三类动作：代发学情提醒（指定学员 / 预警学员 / 全班，自定义内容或按学情自动生成）；作业批量评分（仅待批改或全部提交、统一分数与评语，已批改保持原分）；班级题库小测草稿（4 道抽题、选项乱序、N 次取最高 / 不限次数、及格线；先建 `closed` 草稿，教师「重新开放」时才补任务点）
+  - [x] 安全与一致性：新增第 28 张集成表 `integration_ai_action`；动作按教师本人隔离，卡片 / 接口不暴露题目答案等内部 payload；删除会话同步清理动作；动作绑定班级后会话与顶部「回答范围」、参考标签同步；结果链接 `#/teacher/class/<id>` 可直达班级页
+  - [x] StudyFlow 引擎适配：提示词新增动作提案「已拟好未执行 / 无法生成」规则；演示回复新增对应分支；`node --test` 8/8；真实模型沿用同一注入协议（当前环境仍为演示模式，未连线上 Key）
+  - [x] 人类界面与验收：教师助手 4 个动作导向快捷提问；动作卡片大标题、大按钮、手机整宽；欢迎页压缩后 1440×960 四张快捷卡完整可见；手机空会话隐藏侧栏、对话区增高；49 项 API 专项 + 30 项 Playwright 检查通过；截图 10 张入库 `docs/screenshots/hub-v16-*.png`
+- [ ] 自研薄层下一步：AI 助手接入真实模型并实测动作提案的提示遵循（教师写操作确认卡片已在演示模式全链路落地）、正式考试选项乱序 / 多次取最高、Docker 实测
 - [ ] 生产化：MySQL 替代 SurveyKing H2、HTTPS、域名、备份脚本
 - [ ] 在 Docker 环境实测 compose（含 RustFS）与 kkFileView / SRS / LiveKit / RAGFlow / ruoyi-vue-pro
 

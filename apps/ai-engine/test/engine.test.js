@@ -81,6 +81,27 @@ test('演示网关：学生未读提醒可被检索，教师角色与待批改�
   assert.match(general, /我能帮你做什么/);
 });
 
+test('演示网关：动作提案提示教师确认，不声称已执行；无法生成时说明原因', () => {
+  const withAction = `${TEACHER_CONTEXT}
+## 可执行动作提案（待教师确认）
+- 提案类型：代发学情提醒
+- 方案摘要：给「王五」发送学情提醒：老师提醒你：补齐任务点
+- 方案明细：班级：2026 秋季 Python 1 班；提醒对象：王五（1 人）
+- 当前状态：待教师确认，尚未执行`;
+  const r = mockReply({ message: '给王五发提醒，提醒他补齐任务点', platformContext: withAction });
+  assert.match(r, /已为你拟好方案，还没有执行/);
+  assert.match(r, /王五/);
+  assert.match(r, /确认执行.*平台才会真正写入数据/);
+
+  const blocked = `${TEACHER_CONTEXT}
+## 动作提案未生成
+- 原因：没认出是哪份作业。`;
+  const b = mockReply({ message: '把作业打 80 分', platformContext: blocked });
+  assert.match(b, /还不能生成可执行方案/);
+  assert.match(b, /没认出是哪份作业/);
+  assert.match(b, /平台数据没有任何改动/);
+});
+
 test('消息组装：平台数据进入 system message，历史与本轮提问保持顺序', () => {
   const messages = buildMessages({
     systemMessage: `系统提示\n\n学习不通平台实时数据：\n${STUDENT_CONTEXT}`,

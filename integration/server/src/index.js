@@ -4,7 +4,7 @@
  *
  * 定位：把 PlayEdu（课程/视频/进度）与 SurveyKing（考试/题库）粘成「学习不通 · AI 学习工作台」。
  * 覆盖：统一登录（复用 PlayEdu 学员/管理员账号）、班级与选课、任务点、课堂互动（签到 / 测验 / 作业 / 投票 / 讨论 / 抢答 / 投屏）、
- *          正式考试（SurveyKing + 简答阅卷）、学情预警、AI 助手（v0.0.13 会话 / 学情上下文；v0.0.15 对接轻量 StudyFlow 引擎 SSE 代理）。
+ *          正式考试（SurveyKing + 简答阅卷）、学情预警、AI 助手（v0.0.13 会话 / 学情上下文；v0.0.15 对接轻量 StudyFlow 引擎 SSE 代理；v0.0.16 教师动作提案，二次确认后执行）。
  *
  * 本轮落地（v0.0.5）：作业（提交 / 批改 / 任务点）、课堂投票（实时结果）、主题讨论（发帖 / 回复）。
  * v0.0.4：二维码签到、随堂测验（自动判分 + 测验及格任务点）、学情预警与综合成绩。
@@ -394,6 +394,25 @@ async function ensureSchema() {
       KEY idx_rem_student (student_id, read_at, created_at),
       KEY idx_rem_class (class_id, created_at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·学情提醒（v0.0.14）'`,
+    `CREATE TABLE IF NOT EXISTS integration_ai_action (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      conversation_id INT UNSIGNED NOT NULL,
+      user_id INT NOT NULL,
+      user_role VARCHAR(16) NOT NULL DEFAULT 'teacher',
+      class_id INT UNSIGNED NOT NULL,
+      action_type VARCHAR(32) NOT NULL COMMENT 'remind_students / grade_homework_batch / create_quiz_draft',
+      summary VARCHAR(500) NOT NULL,
+      details_json JSON NULL,
+      payload_json JSON NOT NULL,
+      status VARCHAR(16) NOT NULL DEFAULT 'pending' COMMENT 'pending / executing / executed / cancelled / failed / expired',
+      result_json JSON NULL,
+      expires_at DATETIME NOT NULL,
+      executed_at DATETIME NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      KEY idx_ai_action_conv (conversation_id, id),
+      KEY idx_ai_action_owner (user_role, user_id, status)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·AI 教师动作提案（v0.0.16，须二次确认才执行）'`,
   ];
   for (const sql of tables) await pool.query(sql);
   // v0.0.7 迁移：project_id 允许为空（全主观题考试不建 SurveyKing 项目）；补主观题阅卷与切屏监测字段
@@ -2970,6 +2989,12 @@ app.post('/api/teacher/quizzes/:id/status', auth('teacher'), asyncH(async (req, 
   const status = String(req.body?.status || '');
   if (!['open', 'closed'].includes(status)) return res.status(400).json({ error: '状态不正确' });
   await q('UPDATE integration_quiz SET status=? WHERE id=?', [status, quizId]);
+  if (status === 'open') {
+    // 草稿（closed）从 AI 助手创建时不带任务点；开放时幂等补齐任务点
+    await q(
+      'INSERT IGNORE INTO integration_task_point (class_id, course_id, source, source_id, title) VALUES (?,?,?,?,?)',
+      [row.class_id, row.course_id, 'integration_quiz', quizId, `测验及格：${row.title}`]);
+  }
   await addEvent({ userId: req.user.uid, role: 'teacher', classId: row.class_id, courseId: row.course_id || null, eventType: status === 'closed' ? 'quiz_close' : 'quiz_reopen', payload: { quizId, title: row.title } });
   res.json({ ok: true, status });
 }));
@@ -3872,6 +3897,362 @@ async function resolveAssistantClass(user, classId) {
   return row;
 }
 
+// ---- v0.0.16 AI 教师动作提案：平台只生成方案，教师二次确认后才执行 ----
+const AI_ACTION_LABELS = {
+  remind_students: '代发学情提醒',
+  grade_homework_batch: '批量批改作业',
+  create_quiz_draft: '创建随堂测验草稿',
+};
+function parseAiJson(v, fallback) {
+  if (v && typeof v === 'object') return v;
+  if (typeof v === 'string' && v.trim()) {
+    try { const x = JSON.parse(v); return x && typeof x === 'object' ? x : fallback; } catch { return fallback; }
+  }
+  return fallback;
+}
+function mapAiAction(row) {
+  if (!row) return null;
+  const expMs = row.expires_at ? new Date(String(row.expires_at).replace(' ', 'T')).getTime() : 0;
+  return {
+    id: Number(row.id),
+    type: row.action_type,
+    typeLabel: AI_ACTION_LABELS[row.action_type] || row.action_type,
+    status: row.status,
+    classId: Number(row.class_id),
+    className: row.class_name || '',
+    summary: row.summary,
+    details: parseAiJson(row.details_json, []),
+    result: parseAiJson(row.result_json, null),
+    createdAt: row.created_at,
+    expiresAt: row.expires_at,
+    executedAt: row.executed_at || null,
+    expiresInMs: row.status === 'pending' ? Math.max(0, expMs - Date.now()) : 0,
+  };
+}
+async function getAiActionOut(id) {
+  const row = await q1(
+    `SELECT a.*, c.name AS class_name FROM integration_ai_action a
+       LEFT JOIN integration_class c ON c.id=a.class_id WHERE a.id=?`, [Number(id)]);
+  return mapAiAction(row);
+}
+async function loadAiActionRow(id) {
+  return q1('SELECT * FROM integration_ai_action WHERE id=?', [Number(id)]);
+}
+function aiQuotedParts(text) {
+  const out = [];
+  const re = /《([^》]{1,120})》|「([^」]{1,120})」|“([^”]{1,120})”|"([^"]{1,120})"/g;
+  let m;
+  while ((m = re.exec(String(text || ''))) !== null) out.push((m[1] || m[2] || m[3] || m[4] || '').trim());
+  return out.filter(Boolean);
+}
+function parseRemindIntent(text) {
+  const t = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!t.includes('提醒')) return null;
+  if (/(哪些|什么|有没有|是否|提醒记录|提醒过|发过什么|看看|看一下|查一下|查询)/.test(t)) return null;
+  if (/(了吗|了没|提醒记录)[?？]?\s*$/.test(t)) return null;
+  const imperative = /(发|发送)[^，。,.!?？]{0,12}提醒/.test(t)
+    || /^(帮我|请|麻烦|替我)?\s*提醒(一下|下)?[^，。,.!?？]{1,20}/.test(t)
+    || /(帮我|请|麻烦|替我)[^，。,.!?？]{0,12}(发|发送|代发)[^，。,.!?？]{0,8}提醒/.test(t)
+    || /提醒一下|提醒下/.test(t);
+  return imperative ? { kind: 'remind' } : null;
+}
+function parseHomeworkBatchIntent(text) {
+  const t = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!t.includes('作业')) return null;
+  if (/(哪些|什么|多少|平均分|怎么样|为什么|怎么|如何|是否|有没有|几分)/.test(t)) return null;
+  if (/(了吗|了没|吗)[?？]?\s*$/.test(t)) return null;
+  const scoreMatch = t.match(/(?:打|给|评为?|定为?|统一|记)\s*(\d{1,3})\s*分/) || t.match(/(\d{1,3})\s*分/);
+  if (!scoreMatch) return null;
+  if (!/(批改|评分|打分|统一|评语|给分|打\s*\d+\s*分)/.test(t)) return null;
+  const score = Number(scoreMatch[1]);
+  if (!Number.isInteger(score) || score < 0 || score > 100) return { kind: 'grade', notice: '统一分数需为 0–100 的整数，我没有生成批改方案。' };
+  return { kind: 'grade', score };
+}
+function parseQuizIntent(text) {
+  const t = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!/(随堂测验|随堂小测|小测|测验)/.test(t)) return null;
+  if (!/(拟|出|生成|组|建|做|准备)/.test(t)) return null;
+  if (!/(草稿|班级题库|题库)/.test(t)) return null;
+  if (/(哪些|什么|怎么|如何|为什么|有没有|是否|成绩|平均分|提交|答卷)/.test(t)) return null;
+  return { kind: 'quiz' };
+}
+function extractRemindBody(text, targetNames) {
+  const quotes = aiQuotedParts(text);
+  if (quotes.length) return quotes[quotes.length - 1].slice(0, 260);
+  const idx = text.lastIndexOf('提醒');
+  let rest = idx >= 0 ? text.slice(idx + 2) : '';
+  rest = rest.replace(/^(内容是|内容为|消息是|消息为|说)[：:，,\s]*/, '');
+  rest = rest.replace(/^[一下他她你您学员同学\s，,：:、-]+/, '').trim();
+  for (const name of targetNames) rest = rest.split(name).join('');
+  rest = rest.replace(/^(给|向|对|发|一条|一个|一条提醒)/, '').trim();
+  rest = rest.replace(/^[：:，,\s]+/, '').trim();
+  rest = rest.replace(/[。.!！？?]+$/, '').trim();
+  if (!rest) return '';
+  if (/^(预警学员|需要关注的学员|需关注的学员|高风险学员|重点关注学员|全班|全体学员|所有学员|所有同学|他们|她们|大家)$/.test(rest)) return '';
+  if (/^(学员|同学)$/.test(rest)) return '';
+  return rest.slice(0, 260);
+}
+async function resolveActionClass(user, requestedClassId, message) {
+  const classes = await q('SELECT id, name FROM integration_class WHERE teacher_id=? ORDER BY id DESC', [user.uid]);
+  if (requestedClassId) {
+    const hit = classes.find((c) => Number(c.id) === Number(requestedClassId));
+    if (hit) return hit;
+  }
+  if (classes.length === 1) return classes[0];
+  const byName = classes.filter((c) => c.name && message.includes(c.name)).sort((a, b) => b.name.length - a.name.length)[0];
+  return byName || null;
+}
+async function createTeacherActionProposal(user, conversationId, cls, data) {
+  const r = await q(
+    `INSERT INTO integration_ai_action
+       (conversation_id, user_id, user_role, class_id, action_type, summary, details_json, payload_json, expires_at)
+     VALUES (?,?,?,?,?,?,?,?, DATE_ADD(NOW(), INTERVAL 24 HOUR))`,
+    [conversationId, user.uid, user.role, cls.id, data.type, data.summary.slice(0, 500),
+      JSON.stringify(data.details || []), JSON.stringify(data.payload || {})]);
+  const action = await getAiActionOut(r.insertId);
+  return { action };
+}
+async function buildTeacherActionProposal(user, conversationId, message, builtClassId) {
+  const text = String(message || '').replace(/\s+/g, ' ').trim();
+  if (!text) return null;
+  const plan = parseRemindIntent(text) || parseHomeworkBatchIntent(text) || parseQuizIntent(text);
+  if (!plan) return null;
+  const cls = await resolveActionClass(user, builtClassId, text);
+  if (!cls) return { notice: '请先在上方「回答范围」里选中一个具体班级，再让我代发提醒、批量评分或生成小测草稿。' };
+  if (plan.notice) return { notice: plan.notice };
+
+  if (plan.kind === 'remind') {
+    const members = await q(
+      `SELECT u.id, u.name FROM integration_class_member m JOIN users u ON u.id=m.user_id
+        WHERE m.class_id=? ORDER BY u.id`, [cls.id]);
+    if (!members.length) return { notice: '这个班级还没有学员，无法发送学情提醒。' };
+    const mentioned = [...members].filter((m) => m.name && text.includes(m.name))
+      .sort((a, b) => String(b.name).length - String(a.name).length);
+    const analytics = await computeClassAnalytics(cls.id);
+    const anMap = new Map(analytics.students.map((x) => [Number(x.id), x]));
+    let targets = [];
+    if (mentioned.length) {
+      targets = mentioned.map((m) => ({ id: Number(m.id), name: m.name, riskReasons: anMap.get(Number(m.id))?.riskReasons || [] }));
+    } else if (/(预警|需要关注|需关注|高风险|重点关注|掉队)/.test(text)) {
+      targets = analytics.students.filter((s) => s.risk && s.risk !== 'ok')
+        .map((s) => ({ id: Number(s.id), name: s.name, riskReasons: s.riskReasons || [] }));
+      if (!targets.length) return { notice: '当前没有触发学情预警的学员，所以没有生成提醒方案。' };
+    } else if (/(全班|全体|所有学员|所有同学)/.test(text)) {
+      targets = members.map((m) => ({ id: Number(m.id), name: m.name, riskReasons: [] }));
+    } else {
+      return { notice: '没找到要提醒的学员。请写清姓名（例如「给王五发提醒」），或说「给预警学员发提醒」。' };
+    }
+    const rawBody = extractRemindBody(text, targets.map((t) => t.name));
+    const customMessage = rawBody ? (rawBody.startsWith('老师') ? rawBody : `老师提醒你：${rawBody}`).slice(0, 300) : '';
+    const items = targets.map((t) => {
+      const reasons = Array.isArray(t.riskReasons) ? t.riskReasons.filter(Boolean) : [];
+      const fallback = `老师提醒你关注「${cls.name}」的学习情况：${reasons.length ? reasons.slice(0, 3).join('；') + '。' : '请及时查看并补齐未完成的课程任务。'}有困难可以随时找老师。`;
+      return { userId: t.id, name: t.name, message: (customMessage || fallback).slice(0, 300) };
+    });
+    const names = items.map((x) => x.name).join('、');
+    const summary = customMessage
+      ? `给「${names}」（${items.length} 人）发送学情提醒：${customMessage}`
+      : `给「${names}」（${items.length} 人）发送学情提醒（按各自学情自动生成内容）`;
+    const details = [
+      { label: '班级', value: cls.name },
+      { label: '提醒对象', value: `${names}（${items.length} 人）` },
+      { label: '提醒内容', value: items.map((x) => (items.length > 1 ? `${x.name}：${x.message}` : x.message)).join('\n') },
+    ];
+    return createTeacherActionProposal(user, conversationId, cls, {
+      type: 'remind_students', summary, details,
+      payload: { items, customMessage },
+    });
+  }
+
+  if (plan.kind === 'grade') {
+    // 明确写了作业名（《…》或「作业：…」）但匹配不到时，不能回退到唯一待批改的作业，否则会误改别的作业。
+    const namedTitle = [
+      ...[...text.matchAll(/《([^》]{1,120})》/g)].map((m) => m[1].trim()),
+      (text.match(/作业\s*[「“"]([^」”"]{1,120})[」”"]/) || [])[1],
+    ].filter(Boolean);
+    const hws = await q('SELECT * FROM integration_homework WHERE class_id=? ORDER BY id DESC', [cls.id]);
+    if (!hws.length) return { notice: '这个班级还没有发布过作业。' };
+    let hw = [...hws].sort((a, b) => String(b.title).length - String(a.title).length)
+      .find((h) => text.includes(h.title) || namedTitle.some((q) => q === h.title || q.includes(h.title) || (q.length >= 2 && h.title.includes(q))));
+    if (!hw && namedTitle.length) {
+      return { notice: `没找到名为「${namedTitle[0]}」的作业。请核对作业名称，例如「把作业《用循环打印九九乘法表》待批改的提交统一打 85 分」。` };
+    }
+    if (!hw) {
+      const candidates = [];
+      for (const h of hws) {
+        const n = Number((await q1('SELECT COUNT(*) AS n FROM integration_homework_submission WHERE homework_id=? AND score IS NULL', [h.id]))?.n || 0);
+        if (n > 0) candidates.push(h);
+      }
+      if (candidates.length === 1) hw = candidates[0];
+    }
+    if (!hw) return { notice: '没认出是哪份作业。请写清作业名称，例如「把作业《用循环打印九九乘法表》待批改的提交统一打 85 分」。' };
+    const scopeAll = /(所有提交|全部提交|所有学员|全部学员|都已|包括已批改|不管是否批改)/.test(text);
+    const subs = await q(
+      `SELECT s.user_id, u.name, s.score FROM integration_homework_submission s
+         JOIN users u ON u.id=s.user_id
+        WHERE s.homework_id=? ${scopeAll ? '' : 'AND s.score IS NULL'} ORDER BY u.id`, [hw.id]);
+    if (!subs.length) return { notice: `作业「${hw.title}」目前没有${scopeAll ? '学员提交' : '待批改的提交'}，没有生成批改方案。` };
+    const cm = text.match(/评语[：:是为]?\s*(.+)$/);
+    let comment = cm ? cm[1].trim().replace(/^[「“"']|[」”"']$/g, '') : '';
+    comment = comment.slice(0, 500);
+    const passed = plan.score >= Number(hw.pass_score || 0);
+    const names = subs.map((s) => s.name).join('、');
+    const summary = `给作业「${hw.title}」的 ${subs.length} 份${scopeAll ? '提交' : '待批改提交'}统一打 ${plan.score} 分${comment ? `，评语「${comment}」` : ''}`;
+    const details = [
+      { label: '班级', value: cls.name },
+      { label: '作业', value: hw.title },
+      { label: '批改对象', value: `${names}（${subs.length} 份）` },
+      { label: '分数', value: `${plan.score} 分（及格线 ${hw.pass_score}，${passed ? '及格' : '未及格'}）` },
+      { label: '评语', value: comment || '不填写评语' },
+    ];
+    return createTeacherActionProposal(user, conversationId, cls, {
+      type: 'grade_homework_batch', summary, details,
+      payload: {
+        homeworkId: Number(hw.id), title: hw.title, score: plan.score, comment,
+        passScore: Number(hw.pass_score || 0), passed, scopeAll, userIds: subs.map((s) => Number(s.user_id)),
+      },
+    });
+  }
+
+  if (plan.kind === 'quiz') {
+    const bankRows = await q('SELECT * FROM integration_question WHERE class_id=? ORDER BY id DESC', [cls.id]);
+    if (!bankRows.length) return { notice: '这个班级的题库还是空的，所以没有生成小测方案。可以先到班级页的「班级题库」添加题目，再让我组卷。' };
+    const bank = bankRows.map(mapQuestionBankRow);
+    const nMatch = text.match(/(\d{1,2})\s*道/);
+    const want = nMatch ? Math.max(1, Math.min(20, Number(nMatch[1]))) : Math.min(5, bank.length);
+    const count = Math.min(want, bank.length);
+    const pool = [...bank];
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = crypto.randomInt(i + 1);
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+    const picked = pool.slice(0, count).map((it) => ({
+      type: it.type, stem: it.stem, options: it.options, answer: it.answer, analysis: it.analysis || '',
+    }));
+    const typeCounts = questionTypeCounts(picked);
+    const courseRow = await q1(
+      `SELECT co.id, co.title FROM integration_class_course cc JOIN courses co ON co.id=cc.course_id
+        WHERE cc.class_id=? AND co.deleted_at IS NULL ORDER BY cc.created_at, co.id LIMIT 1`, [cls.id]);
+    if (!courseRow) return { notice: '这个班级还没有绑定课程，先在班级页绑定课程后再让我生成小测草稿。' };
+    let title = '';
+    const tm = text.match(/标题[：:是为]?\s*[「“"《]?([^」”"》。\n]{1,60})/);
+    if (tm) title = tm[1].trim();
+    if (!title) {
+      const d = new Date();
+      title = `AI 小测草稿 · ${d.getMonth() + 1}月${d.getDate()}日`;
+    }
+    title = title.slice(0, 60);
+    let maxAttempts = 3;
+    if (/不限(次数)?/.test(text)) maxAttempts = 0;
+    else {
+      const am = text.match(/(\d+)\s*次/);
+      if (am) maxAttempts = Math.max(0, Math.min(9, Number(am[1])));
+    }
+    const shuffleOptions = /(不乱序|不打乱|保持原序)/.test(text) ? 0 : 1;
+    let passScore = 60;
+    const pm = text.match(/及格线\s*(\d{1,3})\s*分?/);
+    if (pm) passScore = Math.max(0, Math.min(100, Number(pm[1])));
+    const summary = `从「${cls.name}」题库抽取 ${count} 道题，生成小测草稿「${title}」（未开放；选项${shuffleOptions ? '乱序' : '保持原序'}，${maxAttempts === 0 ? '不限作答次数' : `${maxAttempts} 次取最高`}）`;
+    const details = [
+      { label: '班级', value: cls.name },
+      { label: '小测标题', value: title },
+      { label: '题目', value: `${count} 道（单选 ${typeCounts.single} / 多选 ${typeCounts.multiple} / 判断 ${typeCounts.judge}）${want > count ? `；题库共 ${bank.length} 题，已全部抽取` : ''}` },
+      { label: '规则', value: `及格线 ${passScore} 分；选项${shuffleOptions ? '乱序' : '保持原序'}；${maxAttempts === 0 ? '不限次数取最高' : `${maxAttempts} 次取最高`}` },
+      { label: '关联课程', value: courseRow.title },
+      { label: '生成状态', value: '草稿（未开放）。确认后出现在教师班级页，点「重新开放」才会发给学员' },
+    ];
+    return createTeacherActionProposal(user, conversationId, cls, {
+      type: 'create_quiz_draft', summary, details,
+      payload: {
+        title, courseId: Number(courseRow.id), passScore, maxAttempts, shuffleOptions, questions: picked,
+      },
+    });
+  }
+  return null;
+}
+async function executeTeacherAiAction(row, user) {
+  const payload = parseAiJson(row.payload_json, {});
+  const cls = await q1('SELECT id, name FROM integration_class WHERE id=? AND teacher_id=?', [row.class_id, user.uid]);
+  if (!cls) throw new HttpError(403, '该班级已不属于你，无法执行这个动作');
+  if (row.action_type === 'remind_students') {
+    const items = Array.isArray(payload.items) ? payload.items : [];
+    if (!items.length) throw new HttpError(400, '提醒方案里没有学员');
+    let sent = 0;
+    const sentIds = [];
+    for (const it of items) {
+      const uid = Number(it.userId);
+      const member = await q1('SELECT 1 AS x FROM integration_class_member WHERE class_id=? AND user_id=?', [cls.id, uid]);
+      if (!member) continue;
+      const msg = String(it.message || '').trim().slice(0, 300);
+      if (!msg) continue;
+      await q('INSERT INTO integration_reminder (class_id, student_id, teacher_id, message) VALUES (?,?,?,?)', [cls.id, uid, user.uid, msg]);
+      sent += 1;
+      sentIds.push(uid);
+    }
+    if (!sent) throw new HttpError(409, '方案里的学员都已不在这个班级，没有发送提醒');
+    await addEvent({
+      userId: user.uid, role: 'teacher', classId: cls.id, eventType: 'reminder_send',
+      payload: { count: sent, allRisk: false, userIds: sentIds, viaAssistant: true, actionId: Number(row.id) },
+    });
+    const names = items.filter((x) => sentIds.includes(Number(x.userId))).map((x) => x.name).join('、');
+    return { message: `已向 ${sent} 名学员发送提醒：${names}`, sent, userIds: sentIds, link: `#/teacher/class/${cls.id}` };
+  }
+  if (row.action_type === 'grade_homework_batch') {
+    const hw = await q1('SELECT * FROM integration_homework WHERE id=? AND class_id=?', [payload.homeworkId, cls.id]);
+    if (!hw) throw new HttpError(404, '这份作业已不存在，无法执行批改');
+    const ids = [...new Set((payload.userIds || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+    if (!ids.length) throw new HttpError(400, '批改方案里没有提交');
+    const ph = ids.map(() => '?').join(',');
+    const rows = await q(`SELECT user_id, score FROM integration_homework_submission WHERE homework_id=? AND user_id IN (${ph})`, [hw.id, ...ids]);
+    const targets = rows.filter((r) => payload.scopeAll || r.score == null);
+    if (!targets.length) throw new HttpError(409, '这些提交已经批改过或不存在，请重新生成批改方案');
+    const tids = targets.map((r) => Number(r.user_id));
+    const score = Number(payload.score);
+    if (!Number.isInteger(score) || score < 0 || score > 100) throw new HttpError(400, '分数不合法');
+    const comment = String(payload.comment || '').slice(0, 500);
+    const tph = tids.map(() => '?').join(',');
+    await pool.query(
+      `UPDATE integration_homework_submission SET score=?, comment=?, graded_at=NOW()
+        WHERE homework_id=? AND user_id IN (${tph})`, [score, comment, hw.id, ...tids]);
+    const passed = score >= Number(hw.pass_score || 0);
+    await addEvent({
+      userId: user.uid, role: 'teacher', classId: cls.id, courseId: hw.course_id || null,
+      eventType: 'homework_grade_batch',
+      payload: { homeworkId: Number(hw.id), title: hw.title, count: tids.length, score, passed, userIds: tids, viaAssistant: true, actionId: Number(row.id) },
+    });
+    return {
+      message: `已把「${hw.title}」的 ${tids.length} 份提交评为 ${score} 分${comment ? '，评语已写入' : ''}`,
+      count: tids.length, score, passed, link: `#/teacher/class/${cls.id}`,
+    };
+  }
+  if (row.action_type === 'create_quiz_draft') {
+    const questions = Array.isArray(payload.questions) ? payload.questions : [];
+    if (!questions.length) throw new HttpError(400, '小测方案里没有题目');
+    const title = String(payload.title || '').trim().slice(0, 120);
+    const courseId = Number(payload.courseId || 0);
+    const bound = await q1('SELECT 1 AS x FROM integration_class_course WHERE class_id=? AND course_id=?', [cls.id, courseId]);
+    if (!bound) throw new HttpError(400, '关联课程已不在班级中，请重新生成小测方案');
+    const passScore = Math.max(0, Math.min(100, Number(payload.passScore ?? 60)));
+    const maxAttempts = Math.max(0, Math.min(9, Number(payload.maxAttempts ?? 3)));
+    const shuffleOptions = payload.shuffleOptions ? 1 : 0;
+    const r = await q(
+      `INSERT INTO integration_quiz (class_id, course_id, teacher_id, title, pass_score, max_attempts, shuffle_options, questions, status)
+       VALUES (?,?,?,?,?,?,?,?,'closed')`,
+      [cls.id, courseId, user.uid, title, passScore, maxAttempts, shuffleOptions, JSON.stringify(questions)]);
+    const quizId = r.insertId;
+    const typeCounts = questionTypeCounts(questions);
+    await addEvent({
+      userId: user.uid, role: 'teacher', classId: cls.id, courseId, eventType: 'quiz_create',
+      payload: { quizId, title, questionCount: questions.length, passScore, maxAttempts, shuffleOptions: !!shuffleOptions, drawnFromBank: questions.length, typeCounts, draft: true, viaAssistant: true, actionId: Number(row.id) },
+    });
+    return {
+      message: `小测草稿「${title}」已创建（共 ${questions.length} 题，未开放）。到班级页「随堂测验」里点「重新开放」即可发给学员。`,
+      quizId, title, questionCount: questions.length, link: `#/teacher/class/${cls.id}`,
+    };
+  }
+  throw new HttpError(400, '不支持的动作类型');
+}
+
 async function buildStudentAssistantContext(user, requestedClassId) {
   const uid = user.uid;
   const target = await resolveAssistantClass(user, requestedClassId);
@@ -4189,13 +4570,22 @@ app.get('/api/assistant/conversations/:id', auth(), asyncH(async (req, res) => {
   if (!out) return res.status(404).json({ error: '对话不存在或已删除' });
   const messages = await q(
     'SELECT id, role, content, meta, created_at FROM integration_ai_message WHERE conversation_id=? ORDER BY id ASC', [out.id]);
+  const actionRows = await q(
+    `SELECT a.*, cl.name AS class_name FROM integration_ai_action a
+       LEFT JOIN integration_class cl ON cl.id=a.class_id
+      WHERE a.conversation_id=? AND a.user_role=? AND a.user_id=? ORDER BY a.id ASC`,
+    [out.id, req.user.role, req.user.uid]);
+  const actionMap = new Map(actionRows.map((a) => [Number(a.id), mapAiAction(a)]));
   res.json({
     conversation: mapAiConversation(out),
-    messages: messages.map((m) => ({
-      id: m.id, role: m.role, content: m.content,
-      meta: typeof m.meta === 'string' ? safeJson(m.meta) : m.meta,
-      createdAt: m.created_at,
-    })),
+    messages: messages.map((m) => {
+      const rawMeta = typeof m.meta === 'string' ? safeJson(m.meta) : m.meta;
+      const meta = rawMeta && typeof rawMeta === 'object' ? { ...rawMeta } : rawMeta;
+      if (meta && meta.actionId && actionMap.has(Number(meta.actionId))) {
+        meta.action = actionMap.get(Number(meta.actionId));
+      }
+      return { id: m.id, role: m.role, content: m.content, meta, createdAt: m.created_at };
+    }),
   });
 }));
 
@@ -4217,9 +4607,57 @@ app.patch('/api/assistant/conversations/:id', auth(), asyncH(async (req, res) =>
 app.delete('/api/assistant/conversations/:id', auth(), asyncH(async (req, res) => {
   const conv = await getOwnedAiConversation(req.params.id, req.user);
   if (!conv) return res.status(404).json({ error: '对话不存在或已删除' });
+  await q('DELETE FROM integration_ai_action WHERE conversation_id=?', [conv.id]);
   await q('DELETE FROM integration_ai_message WHERE conversation_id=?', [conv.id]);
   await q('DELETE FROM integration_ai_conversation WHERE id=?', [conv.id]);
   res.json({ ok: true });
+}));
+
+// 教师动作提案：确认执行 / 取消（v0.0.16，必须二次确认）
+app.post('/api/assistant/actions/:id/confirm', auth('teacher'), asyncH(async (req, res) => {
+  const uid = req.user.uid;
+  const row = await loadAiActionRow(req.params.id);
+  if (!row || row.user_role !== 'teacher' || Number(row.user_id) !== Number(uid)) {
+    return res.status(404).json({ error: '动作提案不存在或已删除' });
+  }
+  if (row.status === 'executed') return res.status(409).json({ error: '这个动作已经执行过了，不会重复执行' });
+  if (row.status === 'cancelled') return res.status(409).json({ error: '这个动作已经取消，如需执行请重新发起' });
+  if (row.status !== 'pending') return res.status(409).json({ error: '这个动作正在处理中或状态已改变，请刷新后再看' });
+  const expMs = row.expires_at ? new Date(String(row.expires_at).replace(' ', 'T')).getTime() : 0;
+  if (expMs && expMs <= Date.now()) {
+    await q("UPDATE integration_ai_action SET status='expired' WHERE id=? AND status='pending'", [row.id]);
+    return res.status(409).json({ error: '这个方案已过期（24 小时有效），请重新让我生成一份' });
+  }
+  const lock = await q("UPDATE integration_ai_action SET status='executing' WHERE id=? AND status='pending'", [row.id]);
+  if (Number(lock.affectedRows || 0) !== 1) return res.status(409).json({ error: '这个动作正在处理中或状态已改变，请刷新后再看' });
+  try {
+    const result = await executeTeacherAiAction(row, req.user);
+    await q(
+      "UPDATE integration_ai_action SET status='executed', result_json=?, executed_at=NOW() WHERE id=?",
+      [JSON.stringify(result), row.id]);
+    const action = await getAiActionOut(row.id);
+    res.json({ ok: true, action });
+  } catch (e) {
+    await q("UPDATE integration_ai_action SET status='pending' WHERE id=? AND status='executing'", [row.id]).catch(() => {});
+    throw e;
+  }
+}));
+
+app.post('/api/assistant/actions/:id/cancel', auth('teacher'), asyncH(async (req, res) => {
+  const row = await loadAiActionRow(req.params.id);
+  if (!row || row.user_role !== 'teacher' || Number(row.user_id) !== Number(req.user.uid)) {
+    return res.status(404).json({ error: '动作提案不存在或已删除' });
+  }
+  if (row.status === 'executed') return res.status(409).json({ error: '这个动作已经执行过了，无法取消' });
+  if (row.status === 'cancelled') {
+    const action = await getAiActionOut(row.id);
+    return res.json({ ok: true, action });
+  }
+  if (row.status !== 'pending') return res.status(409).json({ error: '这个动作正在处理中或状态已改变，请刷新后再看' });
+  const r = await q("UPDATE integration_ai_action SET status='cancelled' WHERE id=? AND status='pending'", [row.id]);
+  if (Number(r.affectedRows || 0) !== 1) return res.status(409).json({ error: '这个动作状态已改变，请刷新后再看' });
+  const action = await getAiActionOut(row.id);
+  res.json({ ok: true, action });
 }));
 
 // 发送消息：SSE 流式代理到 StudyFlow 引擎，并把助手回复落库。
@@ -4248,6 +4686,31 @@ app.post('/api/assistant/conversations/:id/messages', auth(), asyncH(async (req,
     [title, built.classId, conv.id]);
 
   const st = await getAiEngineStatus();
+  let actionRow = null;
+  let contextExtra = '';
+  if (user.role === 'teacher' && st.online) {
+    try {
+      const proposal = await buildTeacherActionProposal(user, conv.id, message, built.classId);
+      if (proposal && proposal.action) {
+        actionRow = proposal.action;
+        // 动作把范围收敛到具体班级后，会话本身也绑定到这个班；返回/刷新时「回答范围」和侧栏都保持一致。
+        if (actionRow.classId && Number(actionRow.classId) !== Number(built.classId || 0)) {
+          built.classId = Number(actionRow.classId);
+          built.className = actionRow.className || built.className || '';
+          built.label = built.className ? `班级学情 · ${ctxText(built.className, 20)}` : built.label;
+          await q('UPDATE integration_ai_conversation SET class_id=?, updated_at=NOW() WHERE id=?', [built.classId, conv.id]);
+        }
+        const detailsText = (actionRow.details || [])
+          .map((d) => `${d.label}：${String(d.value || '').replace(/\n/g, '；')}`).join('；');
+        contextExtra = `\n\n## 可执行动作提案（待教师确认）\n- 提案类型：${actionRow.typeLabel}\n- 方案摘要：${actionRow.summary}\n- 方案明细：${detailsText}\n- 当前状态：待教师确认，尚未执行。平台已生成待确认卡片；只有教师点击卡片上的「确认执行」后才会真正写入数据。请用一两句话说明方案，并提醒教师核对下方卡片后确认，不要声称已经执行。`;
+      } else if (proposal && proposal.notice) {
+        contextExtra = `\n\n## 动作提案未生成\n- 原因：${proposal.notice}\n- 说明：平台尚未改动任何数据。请向教师说明原因并给出下一步建议，不要声称已经执行，也不要编造成功结果。`;
+      }
+    } catch (e) {
+      console.warn('[hub] build assistant action failed:', e.message);
+    }
+  }
+  const contextWithAction = built.context + contextExtra;
   res.status(200);
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -4259,6 +4722,7 @@ app.post('/api/assistant/conversations/:id/messages', auth(), asyncH(async (req,
     mock: !!st.mock, model: st.model || '', online: !!st.online,
     contextLabel: built.label, className: built.className || '', classId: built.classId,
     conversationTitle: title,
+    ...(actionRow ? { action: actionRow } : {}),
   } });
   if (!st.online) {
     send({ error: 'AI 引擎暂不可用，请稍后再试' });
@@ -4280,7 +4744,7 @@ app.post('/api/assistant/conversations/:id/messages', auth(), asyncH(async (req,
     const upstream = await fetch(`${AI_ENGINE_URL}/api/chat/stream`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-      body: JSON.stringify({ message, history, platformContext: built.context }),
+      body: JSON.stringify({ message, history, platformContext: contextWithAction }),
       signal: ac.signal,
     });
     if (!upstream.ok || !upstream.body) {
@@ -4319,7 +4783,7 @@ app.post('/api/assistant/conversations/:id/messages', auth(), asyncH(async (req,
   }
   if (fullText.trim()) {
     try {
-      const metaOut = { mock: !!st.mock, model: st.model || '', contextLabel: built.label, classId: built.classId, aborted: clientClosed || undefined, error: upstreamErr || undefined };
+      const metaOut = { mock: !!st.mock, model: st.model || '', contextLabel: built.label, classId: built.classId, actionId: actionRow ? actionRow.id : undefined, aborted: clientClosed || undefined, error: upstreamErr || undefined };
       await q('INSERT INTO integration_ai_message (conversation_id, role, content, meta) VALUES (?,?,?,?)',
         [conv.id, 'assistant', fullText, JSON.stringify(metaOut)]);
       await q('UPDATE integration_ai_conversation SET updated_at=NOW() WHERE id=?', [conv.id]);
