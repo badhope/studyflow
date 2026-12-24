@@ -838,3 +838,30 @@ button.gesture-cell { cursor: pointer; -webkit-tap-highlight-color: transparent;
   .q-head .q-stem { flex-basis: calc(100% - 64px); }
   .q-analysis { flex-direction: column; gap: 3px; }
 }
+
+/* ---- v0.0.11 作业附件：上传选择、附件列表与下载 chips ---- */
+.quiz-submit-bar.hw-submit-bar { position: static; margin-top: 12px; }
+.hw-file-picker { margin-top: 12px; padding: 12px 14px; border: 1px dashed var(--line); border-radius: 10px; background: var(--surface-2); display: flex; flex-direction: column; gap: 8px; }
+.hw-file-input { width: 100%; height: auto; min-height: 36px; padding: 7px 8px; background: var(--surface); font-size: 12px; }
+.file-pick-list { display: flex; flex-wrap: wrap; gap: 6px; min-height: 24px; align-items: center; }
+.file-pick { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line); font-size: 12px; max-width: 100%; }
+.file-pick-name { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hw-files-block { margin-top: 12px; }
+.hw-files-label { margin-bottom: 6px; font-weight: 600; }
+.file-chips { display: flex; flex-direction: column; gap: 6px; }
+.file-chip { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--ink); text-decoration: none; font-size: 12.5px; transition: border-color .15s, background .15s; max-width: 100%; min-width: 0; }
+.file-chip:hover { border-color: var(--primary); background: var(--primary-soft); }
+.file-ic { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 24px; border-radius: 6px; background: var(--primary-soft); color: var(--primary-strong); font-size: 10px; font-weight: 700; letter-spacing: .3px; }
+.file-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.file-size { flex: none; color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+.file-dl { flex: none; color: var(--primary-strong); font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+.grade-answer + .hw-files-block { margin-top: 8px; }
+
+@media (max-width: 560px) {
+  .hw-file-picker { padding: 10px; }
+  .file-chip { gap: 6px; padding: 7px 8px; font-size: 12px; }
+  .file-ic { width: 30px; height: 22px; font-size: 9px; }
+  .file-size { font-size: 11px; }
+  .file-dl { font-size: 11px; }
+  .file-pick-name { max-width: 160px; }
+}

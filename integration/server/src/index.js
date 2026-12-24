@@ -15,9 +15,11 @@
 const http = require('http');
 const crypto = require('crypto');
 const path = require('path');
+const fs = require('fs');
 const express = require('express');
 const mysql = require('mysql2/promise');
 const QRCode = require('qrcode');
+const multer = require('multer');
 
 const PORT = Number(process.env.PORT || 9705);
 const DB_NAME = process.env.DB_NAME || 'playedu';
@@ -29,6 +31,11 @@ const PUBLIC_HUB_URL = (process.env.PUBLIC_HUB_URL || 'http://portal.study.local
 const SURVEYKING_URL = (process.env.SURVEYKING_URL || 'http://127.0.0.1:1991').replace(/\/$/, '');
 const SURVEYKING_ADMIN_USER = process.env.SURVEYKING_ADMIN_USER || 'admin';
 const SURVEYKING_ADMIN_PASSWORD = process.env.SURVEYKING_ADMIN_PASSWORD || '123456';
+const UPLOAD_DIR = path.resolve(process.env.UPLOAD_DIR || path.join(__dirname, '..', 'uploads'));
+const MAX_FILE_SIZE = 10 * 1024 * 1024;
+const MAX_TOTAL_UPLOAD = 20 * 1024 * 1024;
+const MAX_FILES_PER_SUBMIT = 3;
+const ALLOWED_UPLOAD_EXTS = new Set(['.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.txt', '.md', '.csv', '.zip', '.rar', '.7z', '.png', '.jpg', '.jpeg', '.webp', '.gif']);
 const LINKS = {
   pc: process.env.PLAYEDU_PC_URL || 'http://study.localhost:8088',
   admin: process.env.PLAYEDU_ADMIN_URL || 'http://admin.study.localhost:8088',
@@ -223,6 +230,23 @@ async function ensureSchema() {
       PRIMARY KEY (homework_id, user_id),
       KEY idx_user (user_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='自研薄层·作业提交与批改'`,
+    `CREATE TABLE IF NOT EXISTS integration_file (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      class_id INT UNSIGNED NOT NULL,
+      homework_id INT UNSIGNED NOT NULL,
+      uploader_role VARCHAR(10) NOT NULL DEFAULT 'student' COMMENT 'teacher / student',
+      uploader_id INT NOT NULL,
+      user_id INT NULL COMMENT '学员提交附件归属学员；教师参考附件为空',
+      kind VARCHAR(20) NOT NULL COMMENT 'homework_ref / homework_submission',
+      original_name VARCHAR(200) NOT NULL,
+      mime_type VARCHAR(100) NOT NULL DEFAULT 'application/octet-stream',
+      size INT UNSIGNED NOT NULL,
+      storage_name VARCHAR(80) NOT NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE KEY uk_storage_name (storage_name),
+      KEY idx_hw_kind (homework_id, kind),
+      KEY idx_hw_user (homework_id, user_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='自研薄层·作业附件元数据（v0.0.11）'`,
     `CREATE TABLE IF NOT EXISTS integration_poll (
       id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
       class_id INT UNSIGNED NOT NULL,
@@ -828,6 +852,113 @@ const mapHomework = (row) => ({
   id: row.id, classId: row.class_id, courseId: row.course_id, title: row.title, content: row.content || '',
   deadline: row.deadline || null, passScore: row.pass_score, status: row.status, createdAt: row.created_at,
 });
+
+// ---- v0.0.11 作业附件：校验、落盘、读取与清理 ----
+class HttpError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+function decodeUploadName(raw) {
+  let s = String(raw || '附件').normalize('NFC');
+  if (/[^\x00-\x7F]/.test(s) && !/[\u4e00-\u9fff]/.test(s)) {
+    const dec = Buffer.from(s, 'latin1').toString('utf8');
+    if (!dec.includes('\uFFFD')) s = dec;
+  }
+  return s;
+}
+function safeUploadName(raw) {
+  let s = decodeUploadName(raw).replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').replace(/\s+/g, ' ').trim();
+  if (!s || s === '.' || s === '..') s = '附件';
+  const ext = path.extname(s).slice(0, 12);
+  const base = ext ? s.slice(0, -ext.length) : s;
+  return (base.slice(0, Math.max(1, 120 - ext.length)) + ext) || '附件';
+}
+function prepareUploadedFiles(rawFiles) {
+  const files = Array.isArray(rawFiles) ? rawFiles : [];
+  if (files.length > MAX_FILES_PER_SUBMIT) throw new HttpError(400, `最多上传 ${MAX_FILES_PER_SUBMIT} 个附件`);
+  let total = 0;
+  return files.map((f, idx) => {
+    if (!f || !f.buffer || !f.size) throw new HttpError(400, `第 ${idx + 1} 个附件是空文件`);
+    if (f.size > MAX_FILE_SIZE) throw new HttpError(400, '单个附件不能超过 10MB');
+    total += f.size;
+    if (total > MAX_TOTAL_UPLOAD) throw new HttpError(400, '附件总大小不能超过 20MB');
+    const originalName = safeUploadName(f.originalname || '附件');
+    const ext = path.extname(originalName).toLowerCase();
+    if (!ALLOWED_UPLOAD_EXTS.has(ext)) {
+      throw new HttpError(400, `不支持的文件类型：${originalName}（支持 PDF / Office / 文本 / 压缩包 / 图片）`);
+    }
+    const mimeType = String(f.mimetype || 'application/octet-stream').slice(0, 100) || 'application/octet-stream';
+    const storageName = crypto.randomBytes(16).toString('hex') + ext;
+    return { originalName, ext, mimeType, size: f.size, buffer: f.buffer, storageName };
+  });
+}
+const uploadMw = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_FILE_SIZE, files: MAX_FILES_PER_SUBMIT } })
+  .array('files', MAX_FILES_PER_SUBMIT);
+function parseHomeworkFiles(req, res, next) {
+  if (!req.is('multipart/form-data')) return next();
+  uploadMw(req, res, (err) => {
+    if (!err) return next();
+    if (err.code === 'LIMIT_FILE_SIZE') return res.status(400).json({ error: '单个附件不能超过 10MB' });
+    if (err.code === 'LIMIT_FILE_COUNT') return res.status(400).json({ error: `最多上传 ${MAX_FILES_PER_SUBMIT} 个附件` });
+    if (err.code === 'LIMIT_UNEXPECTED_FILE') {
+      if (err.field === 'files') return res.status(400).json({ error: `最多上传 ${MAX_FILES_PER_SUBMIT} 个附件` });
+      return res.status(400).json({ error: '附件字段不正确，请使用 files 字段上传' });
+    }
+    return res.status(400).json({ error: '附件上传失败：' + (err.message || '格式错误') });
+  });
+}
+const fileShape = (r) => ({
+  id: r.id, name: r.original_name, mime: r.mime_type, size: Number(r.size || 0), uploadedAt: r.created_at,
+});
+async function storeUploadedFiles(files, meta) {
+  if (!files || !files.length) return [];
+  fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+  const written = [];
+  const ids = [];
+  try {
+    for (const f of files) {
+      const abs = path.join(UPLOAD_DIR, f.storageName);
+      await fs.promises.writeFile(abs, f.buffer, { flag: 'wx' });
+      written.push(abs);
+      const r = await q(
+        'INSERT INTO integration_file (class_id, homework_id, uploader_role, uploader_id, user_id, kind, original_name, mime_type, size, storage_name) VALUES (?,?,?,?,?,?,?,?,?,?)',
+        [meta.classId, meta.homeworkId, meta.uploaderRole, meta.uploaderId, meta.userId == null ? null : meta.userId, meta.kind, f.originalName, f.mimeType, f.size, f.storageName]
+      );
+      ids.push(r.insertId);
+    }
+    if (!ids.length) return [];
+    const rows = await q(`SELECT * FROM integration_file WHERE id IN (${ids.map(() => '?').join(',')}) ORDER BY id`, ids);
+    return rows.map(fileShape);
+  } catch (e) {
+    for (const abs of written) { try { await fs.promises.unlink(abs); } catch { /* ignore */ } }
+    if (ids.length) {
+      try { await q(`DELETE FROM integration_file WHERE id IN (${ids.map(() => '?').join(',')})`, ids); } catch { /* ignore */ }
+    }
+    throw e;
+  }
+}
+async function deleteFileRecords(rows) {
+  if (!rows || !rows.length) return;
+  for (const r of rows) {
+    const name = path.basename(String(r.storage_name || ''));
+    if (!name) continue;
+    try { await fs.promises.unlink(path.join(UPLOAD_DIR, name)); } catch (e) { if (e.code !== 'ENOENT') console.warn('[hub] unlink failed:', e.message); }
+  }
+  const ids = rows.map((r) => r.id).filter(Boolean);
+  if (ids.length) await q(`DELETE FROM integration_file WHERE id IN (${ids.map(() => '?').join(',')})`, ids);
+}
+async function listHomeworkRefFiles(homeworkId) {
+  const rows = await q("SELECT * FROM integration_file WHERE homework_id=? AND kind='homework_ref' ORDER BY id", [homeworkId]);
+  return rows.map(fileShape);
+}
+async function listSubmissionFileRows(homeworkId, userId = null) {
+  const rows = userId == null
+    ? await q("SELECT * FROM integration_file WHERE homework_id=? AND kind='homework_submission' ORDER BY id", [homeworkId])
+    : await q("SELECT * FROM integration_file WHERE homework_id=? AND kind='homework_submission' AND user_id=? ORDER BY id", [homeworkId, userId]);
+  return rows;
+}
+async function listSubmissionFiles(homeworkId, userId) {
+  return (await listSubmissionFileRows(homeworkId, userId)).map(fileShape);
+}
 const mapDiscussion = (d) => ({
   id: d.id, classId: d.class_id, userId: d.user_id, authorRole: d.author_role,
   authorName: d.author_name || (d.author_role === 'teacher' ? '教师' : '学员'),
@@ -1393,6 +1524,36 @@ app.get('/api/media/:rid', asyncH(async (req, res) => {
   res.end(buf);
 }));
 
+// ---- v0.0.11 作业附件下载（教师需为班级所有者；学员仅可下载本班作业要求附件与自己的提交附件） ----
+app.get('/api/files/:id', auth(), asyncH(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(404).json({ error: '附件不存在' });
+  const f = await q1('SELECT * FROM integration_file WHERE id=?', [id]);
+  if (!f) return res.status(404).json({ error: '附件不存在' });
+  if (req.user.role === 'teacher') {
+    const own = await classOwnedBy(f.class_id, req.user.uid);
+    if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  } else if (req.user.role === 'student') {
+    const member = await q1('SELECT 1 AS ok FROM integration_class_member WHERE class_id=? AND user_id=?', [f.class_id, req.user.uid]);
+    if (!member) return res.status(403).json({ error: '你不在该班级中' });
+    if (f.kind !== 'homework_ref' && Number(f.user_id) !== Number(req.user.uid)) return res.status(403).json({ error: '只能下载自己的作业附件' });
+  } else {
+    return res.status(403).json({ error: '没有权限下载该附件' });
+  }
+  const abs = path.join(UPLOAD_DIR, path.basename(String(f.storage_name || '')));
+  try {
+    const st = await fs.promises.stat(abs);
+    if (!st.isFile()) throw new Error('not a file');
+  } catch {
+    return res.status(404).json({ error: '附件文件不存在或已被清理' });
+  }
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.download(abs, f.original_name, (err) => {
+    if (err && !res.headersSent) res.status(500).json({ error: '附件下载失败' });
+  });
+}));
+
 // ---- 学员端 ----
 app.get('/api/student/overview', auth('student'), asyncH(async (req, res) => {
   const uid = req.user.uid;
@@ -1560,6 +1721,8 @@ app.get('/api/student/classes/:id', auth('student'), asyncH(async (req, res) => 
     hw.my = sub
       ? { submitted: true, content: sub.content, submittedAt: sub.submitted_at, score: sub.score, comment: sub.comment || '', gradedAt: sub.graded_at || null, graded: sub.score != null, passed: sub.score != null && Number(sub.score) >= Number(hw.passScore) }
       : { submitted: false };
+    hw.attachments = await listHomeworkRefFiles(hw.id);
+    hw.my.attachments = sub ? await listSubmissionFiles(hw.id, uid) : [];
     hw.overdue = !!(hw.deadline && new Date(hw.deadline).getTime() < nowTs);
     homeworks.push(hw);
   }
@@ -2088,17 +2251,17 @@ app.get('/api/student/homeworks/:id', auth('student'), asyncH(async (req, res) =
   const hw = mapHomework(row);
   const sub = await q1('SELECT content, submitted_at, score, comment, graded_at FROM integration_homework_submission WHERE homework_id=? AND user_id=?', [hwId, uid]);
   const my = sub
-    ? { submitted: true, content: sub.content, submittedAt: sub.submitted_at, score: sub.score, comment: sub.comment || '', gradedAt: sub.graded_at || null, graded: sub.score != null, passed: sub.score != null && Number(sub.score) >= Number(hw.passScore) }
+    ? { submitted: true, content: sub.content, submittedAt: sub.submitted_at, score: sub.score, comment: sub.comment || '', gradedAt: sub.graded_at || null, graded: sub.score != null, passed: sub.score != null && Number(sub.score) >= Number(hw.passScore), attachments: await listSubmissionFiles(hwId, uid) }
     : null;
   const overdue = !!(hw.deadline && new Date(hw.deadline).getTime() < Date.now());
   res.json({
-    homework: { ...hw, className: row.class_name, courseTitle: row.course_title || '', overdue },
+    homework: { ...hw, className: row.class_name, courseTitle: row.course_title || '', overdue, attachments: await listHomeworkRefFiles(hwId) },
     my,
     canSubmit: hw.status === 'open' && !overdue && !(my && my.graded),
   });
 }));
 
-app.post('/api/student/homeworks/:id/submit', auth('student'), asyncH(async (req, res) => {
+app.post('/api/student/homeworks/:id/submit', auth('student'), parseHomeworkFiles, asyncH(async (req, res) => {
   const uid = req.user.uid;
   const hwId = Number(req.params.id);
   const row = await q1('SELECT * FROM integration_homework WHERE id=?', [hwId]);
@@ -2108,17 +2271,26 @@ app.post('/api/student/homeworks/:id/submit', auth('student'), asyncH(async (req
   if (row.status !== 'open') return res.status(400).json({ error: '作业已结束，无法提交' });
   if (row.deadline && new Date(row.deadline).getTime() < Date.now()) return res.status(400).json({ error: '作业已截止，无法提交' });
   const content = String(req.body?.content || '').trim();
-  if (!content) return res.status(400).json({ error: '请填写作业内容' });
   if (content.length > 5000) return res.status(400).json({ error: '作业内容最多 5000 字' });
+  let files;
+  try { files = prepareUploadedFiles(req.files || []); } catch (e) { return res.status(e.status || 400).json({ error: e.message }); }
+  if (!content && !files.length) return res.status(400).json({ error: '请填写作答内容或上传附件' });
   const existed = await q1('SELECT score FROM integration_homework_submission WHERE homework_id=? AND user_id=?', [hwId, uid]);
   if (existed && existed.score != null) return res.status(400).json({ error: '作业已批改，不能修改' });
+  const oldFileRows = existed ? await listSubmissionFileRows(hwId, uid) : [];
   if (existed) {
     await q('UPDATE integration_homework_submission SET content=?, submitted_at=NOW(), score=NULL, comment=NULL, graded_at=NULL WHERE homework_id=? AND user_id=?', [content, hwId, uid]);
   } else {
     await q('INSERT INTO integration_homework_submission (homework_id, user_id, content) VALUES (?,?,?)', [hwId, uid, content]);
   }
-  await addEvent({ userId: uid, role: 'student', classId: row.class_id, courseId: row.course_id || null, eventType: 'homework_submit', payload: { homeworkId: hwId, title: row.title, resubmit: !!existed } });
-  res.json({ ok: true, resubmit: !!existed });
+  let newFiles = [];
+  if (files.length) {
+    newFiles = await storeUploadedFiles(files, { classId: row.class_id, homeworkId: hwId, uploaderRole: 'student', uploaderId: uid, userId: uid, kind: 'homework_submission' });
+    if (oldFileRows.length) await deleteFileRecords(oldFileRows);
+  }
+  const finalFiles = files.length ? newFiles : oldFileRows.map(fileShape);
+  await addEvent({ userId: uid, role: 'student', classId: row.class_id, courseId: row.course_id || null, eventType: 'homework_submit', payload: { homeworkId: hwId, title: row.title, resubmit: !!existed, attachmentCount: finalFiles.length } });
+  res.json({ ok: true, resubmit: !!existed, attachments: finalFiles });
 }));
 
 app.post('/api/student/polls/:id/vote', auth('student'), asyncH(async (req, res) => {
@@ -2398,14 +2570,22 @@ app.get('/api/teacher/classes/:id', auth('teacher'), asyncH(async (req, res) => 
   for (const row of hwRows) {
     const hw = mapHomework(row);
     hw.courseTitle = row.course_title || '';
+    hw.attachments = await listHomeworkRefFiles(hw.id);
     const subs = await q(
       `SELECT s.user_id, u.name, s.content, s.submitted_at, s.score, s.comment, s.graded_at
          FROM integration_homework_submission s JOIN users u ON u.id=s.user_id
         WHERE s.homework_id=? ORDER BY s.submitted_at`, [hw.id]);
+    const subFiles = await listSubmissionFileRows(hw.id);
+    const subFileMap = new Map();
+    for (const f of subFiles) {
+      if (!subFileMap.has(f.user_id)) subFileMap.set(f.user_id, []);
+      subFileMap.get(f.user_id).push(fileShape(f));
+    }
     hw.submissions = subs.map((x) => ({
       userId: x.user_id, name: x.name, content: x.content, submittedAt: x.submitted_at,
       score: x.score, comment: x.comment || '', gradedAt: x.graded_at || null,
       graded: x.score != null, passed: x.score != null && Number(x.score) >= Number(hw.passScore),
+      attachments: subFileMap.get(x.user_id) || [],
     }));
     hw.submittedCount = subs.length;
     const graded = hw.submissions.filter((s) => s.graded);
@@ -2953,7 +3133,7 @@ app.delete('/api/teacher/exams/:id', auth('teacher'), asyncH(async (req, res) =>
 }));
 
 // ---- 教师端：作业 / 课堂投票 / 主题讨论（v0.0.5） ----
-app.post('/api/teacher/classes/:id/homeworks', auth('teacher'), asyncH(async (req, res) => {
+app.post('/api/teacher/classes/:id/homeworks', auth('teacher'), parseHomeworkFiles, asyncH(async (req, res) => {
   const classId = Number(req.params.id);
   const own = await classOwnedBy(classId, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
@@ -2967,6 +3147,8 @@ app.post('/api/teacher/classes/:id/homeworks', auth('teacher'), asyncH(async (re
   const deadline = normDeadline(req.body?.deadline);
   if (deadline === undefined) return res.status(400).json({ error: '截止时间格式不正确' });
   const content = String(req.body?.content || '').trim().slice(0, 5000);
+  let files;
+  try { files = prepareUploadedFiles(req.files || []); } catch (e) { return res.status(e.status || 400).json({ error: e.message }); }
   const r = await q(
     'INSERT INTO integration_homework (class_id, course_id, teacher_id, title, content, deadline, pass_score) VALUES (?,?,?,?,?,?,?)',
     [classId, courseId, req.user.uid, title, content, deadline, passScore]);
@@ -2974,9 +3156,17 @@ app.post('/api/teacher/classes/:id/homeworks', auth('teacher'), asyncH(async (re
   await q(
     'INSERT IGNORE INTO integration_task_point (class_id, course_id, source, source_id, title) VALUES (?,?,?,?,?)',
     [classId, courseId, 'integration_homework', hwId, `作业及格：${title}`]);
-  await addEvent({ userId: req.user.uid, role: 'teacher', classId, courseId, eventType: 'homework_create', payload: { homeworkId: hwId, title, passScore, deadline } });
+  let attachments = [];
+  try {
+    attachments = await storeUploadedFiles(files, { classId, homeworkId: hwId, uploaderRole: 'teacher', uploaderId: req.user.uid, userId: null, kind: 'homework_ref' });
+  } catch (e) {
+    await q('DELETE FROM integration_homework WHERE id=?', [hwId]);
+    await q("DELETE FROM integration_task_point WHERE class_id=? AND source='integration_homework' AND source_id=?", [classId, hwId]);
+    throw e;
+  }
+  await addEvent({ userId: req.user.uid, role: 'teacher', classId, courseId, eventType: 'homework_create', payload: { homeworkId: hwId, title, passScore, deadline, attachmentCount: attachments.length } });
   const row = await q1('SELECT * FROM integration_homework WHERE id=?', [hwId]);
-  res.json({ ok: true, homework: mapHomework(row) });
+  res.json({ ok: true, homework: { ...mapHomework(row), attachments } });
 }));
 
 app.post('/api/teacher/homeworks/:id/status', auth('teacher'), asyncH(async (req, res) => {
@@ -3018,8 +3208,10 @@ app.delete('/api/teacher/homeworks/:id', auth('teacher'), asyncH(async (req, res
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
   const n = Number((await q1('SELECT COUNT(*) AS n FROM integration_homework_submission WHERE homework_id=?', [hwId]))?.n || 0);
   if (n > 0) return res.status(400).json({ error: '已有学员提交本次作业，不能删除，可选择结束作业' });
+  const fileRows = await q('SELECT * FROM integration_file WHERE homework_id=?', [hwId]);
   await q('DELETE FROM integration_homework WHERE id=?', [hwId]);
   await q("DELETE FROM integration_task_point WHERE class_id=? AND source='integration_homework' AND source_id=?", [row.class_id, hwId]);
+  await deleteFileRecords(fileRows);
   await addEvent({ userId: req.user.uid, role: 'teacher', classId: row.class_id, eventType: 'homework_delete', payload: { homeworkId: hwId, title: row.title } });
   res.json({ ok: true });
 }));
@@ -3406,12 +3598,14 @@ app.use(express.static(WEB_DIR, { index: 'index.html', maxAge: 0 }));
 app.get(['/', '/login', '/student', '/teacher', '/class/*'], (req, res) => res.sendFile(path.join(WEB_DIR, 'index.html')));
 
 app.use((err, req, res, next) => {
-  console.error('[hub] error:', err);
   if (res.headersSent) return next(err);
-  res.status(500).json({ error: '服务器内部错误：' + (err.message || 'unknown') });
+  const status = Number(err && err.status) || 500;
+  if (status >= 500) console.error('[hub] error:', err);
+  res.status(status).json({ error: status >= 500 ? '服务器内部错误：' + (err.message || 'unknown') : (err.message || '请求不正确') });
 });
 
 (async () => {
+  fs.mkdirSync(UPLOAD_DIR, { recursive: true });
   await ensureSchema();
   http.createServer(app).listen(PORT, '0.0.0.0', () => {
     console.log(`[hub] integration service listening on :${PORT}`);

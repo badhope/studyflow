@@ -38,6 +38,74 @@
   const todayText = () => { const d = new Date(); const w = ['日', '一', '二', '三', '四', '五', '六'][d.getDay()]; return `${d.getMonth() + 1} 月 ${d.getDate()} 日 · 星期${w}`; };
   const initial = (name) => (name || '?').trim().slice(0, 1).toUpperCase();
 
+  // ------------------------------------------------------------------ v0.0.11 作业附件工具
+  const HW_ACCEPT = '.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.md,.csv,.zip,.rar,.7z,.png,.jpg,.jpeg,.webp,.gif';
+  const HW_MAX_FILES = 3;
+  const HW_MAX_FILE = 10 * 1024 * 1024;
+  const HW_MAX_TOTAL = 20 * 1024 * 1024;
+  const HW_EXTS = new Set(['.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.txt', '.md', '.csv', '.zip', '.rar', '.7z', '.png', '.jpg', '.jpeg', '.webp', '.gif']);
+  const fmtBytes = (n) => {
+    n = Number(n || 0);
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`;
+    return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  };
+  const fileExt = (name) => {
+    const s = String(name || '');
+    const i = s.lastIndexOf('.');
+    return i >= 0 ? s.slice(i).toLowerCase() : '';
+  };
+  const fileTag = (name) => {
+    const e = fileExt(name);
+    if (e === '.pdf') return 'PDF';
+    if (['.doc', '.docx'].includes(e)) return 'DOC';
+    if (['.xls', '.xlsx', '.csv'].includes(e)) return 'XLS';
+    if (['.ppt', '.pptx'].includes(e)) return 'PPT';
+    if (['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(e)) return 'IMG';
+    if (['.zip', '.rar', '.7z'].includes(e)) return 'ZIP';
+    if (['.txt', '.md'].includes(e)) return 'TXT';
+    return 'FILE';
+  };
+  function fileChipsHtml(files, emptyText = '') {
+    if (!files || !files.length) return emptyText ? `<div class="small muted">${esc(emptyText)}</div>` : '';
+    return `<div class="file-chips">${files.map((f) => `
+      <a class="file-chip" href="/api/files/${Number(f.id)}" target="_blank" rel="noopener" download="${esc(f.name)}" title="下载 ${esc(f.name)}">
+        <span class="file-ic">${esc(fileTag(f.name))}</span>
+        <span class="file-name">${esc(f.name)}</span>
+        <span class="file-size">${fmtBytes(f.size)}</span>
+        <span class="file-dl">下载</span>
+      </a>`).join('')}</div>`;
+  }
+  function validateHomeworkFiles(files) {
+    if (files.length > HW_MAX_FILES) return `最多上传 ${HW_MAX_FILES} 个附件`;
+    let total = 0;
+    for (const f of files) {
+      if (!HW_EXTS.has(fileExt(f.name))) return `不支持的文件类型：${f.name}（支持 PDF / Office / 文本 / 压缩包 / 图片）`;
+      if (!f.size) return `第 ${files.indexOf(f) + 1} 个附件是空文件`;
+      if (f.size > HW_MAX_FILE) return '单个附件不能超过 10MB';
+      total += f.size;
+      if (total > HW_MAX_TOTAL) return '附件总大小不能超过 20MB';
+    }
+    return '';
+  }
+  function wireHomeworkFiles(input, listEl) {
+    const paint = () => {
+      const files = Array.from(input.files || []);
+      listEl.innerHTML = files.length
+        ? files.map((f) => `<span class="file-pick"><span class="file-ic">${esc(fileTag(f.name))}</span><span class="file-pick-name">${esc(f.name)}</span><span class="muted">${fmtBytes(f.size)}</span></span>`).join('')
+        : '<span class="small muted">未选择附件</span>';
+    };
+    input.addEventListener('change', paint);
+    paint();
+    return () => Array.from(input.files || []);
+  }
+  function hwFormData(fields, files) {
+    const fd = new FormData();
+    Object.entries(fields).forEach(([k, v]) => fd.append(k, v == null ? '' : String(v)));
+    files.forEach((f) => fd.append('files', f, f.name));
+    return fd;
+  }
+
   // ------------------------------------------------------------------ v0.0.9 签到方式与随机分组工具
   const SIGNIN_MODE_TEXT = { code: '签到码', gesture: '手势', location: '定位' };
   const signinModeText = (m) => SIGNIN_MODE_TEXT[m] || '签到码';
@@ -131,11 +199,12 @@
   }
 
   async function api(path, { method = 'GET', body } = {}) {
+    const isForm = typeof FormData !== 'undefined' && body instanceof FormData;
     const res = await fetch(path, {
       method,
       credentials: 'same-origin',
-      headers: body ? { 'Content-Type': 'application/json' } : undefined,
-      body: body ? JSON.stringify(body) : undefined,
+      headers: body && !isForm ? { 'Content-Type': 'application/json' } : undefined,
+      body: body ? (isForm ? body : JSON.stringify(body)) : undefined,
     });
     let data = null;
     try { data = await res.json(); } catch { /* ignore */ }
@@ -251,8 +320,8 @@
       case 'exam_grade': return `${who} 批改了 ${p.userName ? ` ${esc(p.userName)} ` : '学员'}的考试「${esc(p.title || '')}」，总分 ${p.score ?? '-'} / ${p.totalScore ?? '-'} 分${p.passed ? '（及格）' : ''}`;
       case 'exam_reset': return `${who} 重置了${p.userName ? ` ${esc(p.userName)} ` : '学员'}的考试「${esc(p.title || '')}」，可重新作答`;
       case 'exam_delete': return `${who} 删除了正式考试「${esc(p.title || '')}」`;
-      case 'homework_create': return `${who} 发布了作业「${esc(p.title || '')}」`;
-      case 'homework_submit': return `${who} ${p.resubmit ? '重新提交' : '提交'}了作业「${esc(p.title || '')}」`;
+      case 'homework_create': return `${who} 发布了作业「${esc(p.title || '')}」${p.attachmentCount ? `（含 ${p.attachmentCount} 个附件）` : ''}`;
+      case 'homework_submit': return `${who} ${p.resubmit ? '重新提交' : '提交'}了作业「${esc(p.title || '')}」${p.attachmentCount ? `（含 ${p.attachmentCount} 个附件）` : ''}`;
       case 'homework_grade': return `${who} 批改了作业「${esc(p.title || '')}」，得分 ${p.score ?? '-'} 分`;
       case 'homework_close': return `${who} 结束了作业「${esc(p.title || '')}」`;
       case 'homework_reopen': return `${who} 重新开放了作业「${esc(p.title || '')}」`;
@@ -687,7 +756,7 @@
                   <div class="flex items-center gap8 wrap"><b>${esc(z.title)}</b>
                     ${my.graded ? (my.passed ? '<span class="tag green">已及格</span>' : '<span class="tag red">未及格</span>') : my.submitted ? '<span class="tag teal">已交 · 待批改</span>' : closed ? '<span class="tag grey">已结束</span>' : '<span class="tag amber">待完成</span>'}
                   </div>
-                  <div class="small muted">${esc(z.courseTitle || '未关联课程')} · ${z.deadline ? `截止 ${fmtDateTime(z.deadline)}` : '不限截止时间'} · 及格线 ${z.passScore} 分${my.graded ? ` · 我的成绩 <b>${my.score}</b> 分` : ''}</div>
+                  <div class="small muted">${esc(z.courseTitle || '未关联课程')} · ${z.deadline ? `截止 ${fmtDateTime(z.deadline)}` : '不限截止时间'} · 及格线 ${z.passScore} 分${(z.attachments && z.attachments.length) ? ` · 作业附件 ${z.attachments.length}` : ''}${(my.attachments && my.attachments.length) ? ` · 我的附件 ${my.attachments.length}` : ''}${my.graded ? ` · 我的成绩 <b>${my.score}</b> 分` : ''}</div>
                 </div>
                 <button class="btn small ${!my.submitted && !closed ? 'primary' : ''}" data-hw-id="${z.id}">${my.submitted ? (my.graded ? '查看作业' : '查看 / 修改') : closed ? '查看' : '去做作业 →'}</button>
               </div>`;
@@ -828,6 +897,15 @@
     const closed = hw.status !== 'open' || hw.overdue;
     const leftTime = hw.deadline ? `截止 ${fmtDateTime(hw.deadline)}` : '不限截止时间';
     const text = (s) => esc(s || '').replace(/\n/g, '<br/>');
+    const refFiles = hw.attachments || [];
+    const myFiles = (my && my.attachments) || [];
+    const myBlock = submitted ? `
+      <div class="section-title">我的提交</div>
+      <div class="card">
+        ${my.content ? `<div class="hw-text">${text(my.content)}</div>` : '<div class="small muted">未填写文字内容，仅提交附件。</div>'}
+        ${myFiles.length ? `<div class="hw-files-block"><div class="small muted hw-files-label">我的附件</div>${fileChipsHtml(myFiles)}</div>` : ''}
+        <div class="small muted" style="margin-top:10px">提交于 ${fmtDateTime(my.submittedAt)}</div>
+      </div>` : '';
     appEl.innerHTML = `
     ${topbar()}
     <main class="page quiz-page">
@@ -840,7 +918,12 @@
         </div>
         <div class="hero-actions">${graded ? `<span class="tag ${my.passed ? 'green' : 'red'}" style="padding:8px 16px;font-size:14px">${my.passed ? '已及格' : '未及格'} · ${my.score} 分</span>` : submitted ? '<span class="tag teal" style="padding:8px 16px;font-size:14px">已提交 · 待批改</span>' : closed ? '<span class="tag grey" style="padding:8px 16px;font-size:14px">未提交</span>' : '<span class="tag amber" style="padding:8px 16px;font-size:14px">待完成</span>'}</div>
       </div>
-      ${hw.content ? `<div class="card hw-desc"><div class="card-head"><h2>作业要求</h2></div><div class="hw-text">${text(hw.content)}</div></div>` : ''}
+      ${(hw.content || refFiles.length) ? `
+        <div class="card hw-desc">
+          <div class="card-head"><h2>作业要求</h2></div>
+          ${hw.content ? `<div class="hw-text">${text(hw.content)}</div>` : ''}
+          ${refFiles.length ? `<div class="hw-files-block"><div class="small muted hw-files-label">老师附件 · 点击下载</div>${fileChipsHtml(refFiles)}</div>` : ''}
+        </div>` : ''}
       ${graded ? `
         <div class="quiz-result ${my.passed ? 'pass' : 'fail'}">
           <div class="big-score">${my.score}<small>分</small></div>
@@ -850,8 +933,7 @@
           </div>
         </div>
         ${my.comment ? `<div class="card hw-comment"><div class="card-head"><h2>教师评语</h2></div><div class="hw-text">${text(my.comment)}</div></div>` : ''}
-        <div class="section-title">我的提交</div>
-        <div class="card"><div class="hw-text">${text(my.content)}</div><div class="small muted" style="margin-top:10px">提交于 ${fmtDateTime(my.submittedAt)}</div></div>
+        ${myBlock}
         <div class="flex justify-between items-center mt16">
           <span class="small muted">作业已批改，不能再修改</span>
           <button class="btn primary" id="back-class-2">返回班级空间 →</button>
@@ -859,18 +941,27 @@
       ` : canSubmit ? `
         <form id="hw-form" autocomplete="off">
           <div class="card">
-            <div class="card-head"><h2>${submitted ? '修改作业内容' : '填写作业内容'}</h2><span class="hint">${hw.deadline ? leftTime : '支持文字作答，截止前可反复修改'}</span></div>
+            <div class="card-head"><h2>${submitted ? '修改作业内容' : '填写作业内容'}</h2><span class="hint">${hw.deadline ? leftTime : '支持文字与附件，截止前可反复修改'}</span></div>
             <textarea class="input hw-input" id="hw-content" rows="10" maxlength="5000" placeholder="在这里写下你的作业内容……">${esc(my ? my.content : '')}</textarea>
-            <div class="small muted" style="margin-top:8px">${submitted ? `上次提交于 ${fmtDateTime(my.submittedAt)}；老师批改前可重新提交，重交会覆盖上次内容。` : '提交后、老师批改前可以随时回来修改；老师批改后成绩将计入任务点。'}</div>
+            ${submitted && myFiles.length ? `<div class="hw-files-block"><div class="small muted hw-files-label">上次提交的附件</div>${fileChipsHtml(myFiles)}<div class="small muted" style="margin-top:6px">选择新附件后将替换上面的附件；不选择则保留原附件。</div></div>` : ''}
+            <div class="hw-file-picker">
+              <div class="flex justify-between items-center gap8 wrap">
+                <label class="small" for="hw-files" style="font-weight:600">作答附件（选填）</label>
+                <span class="small muted">最多 3 个，单个 ≤10MB，合计 ≤20MB；支持 PDF / Office / 文本 / 压缩包 / 图片</span>
+              </div>
+              <input class="input small hw-file-input" id="hw-files" type="file" multiple accept="${HW_ACCEPT}" />
+              <div class="file-pick-list" id="hw-file-list"></div>
+            </div>
+            <div class="small muted" style="margin-top:8px">${submitted ? `上次提交于 ${fmtDateTime(my.submittedAt)}；老师批改前可重新提交，重交会覆盖上次内容${myFiles.length ? '；选择新附件会替换原附件，不选则保留原附件' : ''}。` : '提交后、老师批改前可以随时回来修改；老师批改后成绩将计入任务点。可只写文字，也可文字 + 附件，至少填一项。'}</div>
           </div>
-          <div class="quiz-submit-bar">
-            <span class="small muted">作答字数不超过 5000 字</span>
+          <div class="quiz-submit-bar hw-submit-bar">
+            <span class="small muted">文字不超过 5000 字，附件最多 3 个</span>
             <button class="btn primary" type="submit" style="padding:10px 26px">${submitted ? '重新提交作业' : '提交作业'}</button>
           </div>
         </form>
       ` : `
         <div class="card"><div class="empty"><div class="big">${submitted ? '✓' : '◌'}</div>${submitted ? '你已提交本次作业，等待老师批改' : hw.status !== 'open' ? '作业已结束，你未提交' : '已过截止时间，无法提交'}</div></div>
-        ${submitted ? `<div class="section-title">我的提交</div><div class="card"><div class="hw-text">${text(my.content)}</div><div class="small muted" style="margin-top:10px">提交于 ${fmtDateTime(my.submittedAt)}</div></div>` : ''}
+        ${submitted ? myBlock : ''}
         <div class="flex justify-end mt16"><button class="btn primary" id="back-class-2">返回班级空间 →</button></div>
       `}
     </main>`;
@@ -879,15 +970,24 @@
     const b1 = $('#back-class'); if (b1) b1.addEventListener('click', back);
     const b2 = $('#back-class-2'); if (b2) b2.addEventListener('click', back);
     const form = $('#hw-form');
+    let getPickedFiles = () => [];
+    const fileInput = $('#hw-files');
+    const fileList = $('#hw-file-list');
+    if (fileInput && fileList) getPickedFiles = wireHomeworkFiles(fileInput, fileList);
     if (form) form.addEventListener('submit', async (ev) => {
       ev.preventDefault();
       const content = ($('#hw-content').value || '').trim();
-      if (!content) { toast('请填写作业内容', 'error'); return; }
+      const files = getPickedFiles();
+      if (!content && !files.length) { toast('请填写作答内容或上传附件', 'error'); return; }
+      const fileErr = validateHomeworkFiles(files);
+      if (fileErr) { toast(fileErr, 'error'); return; }
       const btn = form.querySelector('button[type=submit]');
       btn.disabled = true;
       try {
-        const r = await api(`/api/student/homeworks/${id}/submit`, { method: 'POST', body: { content } });
-        toast(r.resubmit ? '已重新提交作业' : '作业提交成功', 'ok');
+        const body = files.length ? hwFormData({ content }, files) : { content };
+        const r = await api(`/api/student/homeworks/${id}/submit`, { method: 'POST', body });
+        const n = (r.attachments || []).length;
+        toast((r.resubmit ? '已重新提交作业' : '作业提交成功') + (n ? `（含 ${n} 个附件）` : ''), 'ok');
         renderStudentHomework(id);
       } catch (e) { toast(e.message, 'error'); btn.disabled = false; }
     });
@@ -2166,7 +2266,15 @@
             <input class="input small" id="hw-deadline" type="datetime-local" style="width:190px" />
           </div>
           <textarea class="input hw-input" id="hw-desc" rows="6" maxlength="5000" placeholder="作业要求与说明（选填）：学员在作业页可以看到这段要求"></textarea>
-          <div class="small muted" style="margin-top:8px">发布后自动生成任务点「作业及格：标题」，学员提交并由老师批改达到及格线后自动完成；截止时间留空表示不限时。</div>
+          <div class="hw-file-picker">
+            <div class="flex justify-between items-center gap8 wrap">
+              <label class="small" for="hw-files" style="font-weight:600">作业附件（选填）</label>
+              <span class="small muted">最多 3 个，单个 ≤10MB，合计 ≤20MB；支持 PDF / Office / 文本 / 压缩包 / 图片</span>
+            </div>
+            <input class="input small hw-file-input" id="hw-files" type="file" multiple accept="${HW_ACCEPT}" />
+            <div class="file-pick-list" id="hw-file-list"></div>
+          </div>
+          <div class="small muted" style="margin-top:8px">发布后自动生成任务点「作业及格：标题」，学员提交并由老师批改达到及格线后自动完成；截止时间留空表示不限时。附件会随作业要求一起展示给学员下载。</div>
         </div>
         <div class="modal-foot"><button class="btn" data-close>取消</button><button class="btn primary" id="hw-create-confirm">发布作业</button></div>
       </div>`;
@@ -2175,24 +2283,28 @@
     mask.querySelector('.modal').addEventListener('click', (ev) => ev.stopPropagation());
     mask.addEventListener('click', (ev) => { if (ev.target === mask) closeModal(); });
     $$('[data-close]', mask).forEach((b) => b.addEventListener('click', closeModal));
+    const getHwFiles = wireHomeworkFiles($('#hw-files', mask), $('#hw-file-list', mask));
     $('#hw-create-confirm', mask).addEventListener('click', async () => {
       const title = $('#hw-title', mask).value.trim();
       if (!title) { toast('请输入作业标题', 'error'); return; }
+      const files = getHwFiles();
+      const fileErr = validateHomeworkFiles(files);
+      if (fileErr) { toast(fileErr, 'error'); return; }
       const btn = $('#hw-create-confirm', mask);
       btn.disabled = true;
       try {
-        const r = await api(`/api/teacher/classes/${classId}/homeworks`, {
-          method: 'POST',
-          body: {
-            title,
-            courseId: Number($('#hw-course', mask).value),
-            passScore: Number($('#hw-pass', mask).value),
-            deadline: $('#hw-deadline', mask).value || null,
-            content: $('#hw-desc', mask).value.trim(),
-          },
-        });
+        const fields = {
+          title,
+          courseId: Number($('#hw-course', mask).value),
+          passScore: Number($('#hw-pass', mask).value),
+          deadline: $('#hw-deadline', mask).value || null,
+          content: $('#hw-desc', mask).value.trim(),
+        };
+        const body = files.length ? hwFormData(fields, files) : fields;
+        const r = await api(`/api/teacher/classes/${classId}/homeworks`, { method: 'POST', body });
+        const n = (r.homework.attachments || []).length;
         closeModal();
-        toast(`作业「${r.homework.title}」已发布，任务点已自动加入`, 'ok');
+        toast(`作业「${r.homework.title}」已发布${n ? `（含 ${n} 个附件）` : ''}，任务点已自动加入`, 'ok');
         onDone();
       } catch (e) { toast(e.message, 'error'); btn.disabled = false; }
     });
@@ -2208,13 +2320,15 @@
         <div class="modal-body">
           <div class="small muted" style="margin-bottom:10px">${esc(hw.courseTitle || '未关联课程')} · 及格线 ${hw.passScore} 分 · 已交 ${hw.submittedCount}/${memberTotal} · 已批改 ${hw.gradedCount}${hw.avgScore != null ? ` · 平均 ${hw.avgScore} 分` : ''} · 及格 ${hw.passCount} 人${hw.deadline ? ` · 截止 ${fmtDateTime(hw.deadline)}` : ' · 不限截止时间'}${hw.status !== 'open' ? ' · <span style="color:var(--red)">已结束</span>' : ''}</div>
           ${hw.content ? `<div class="hw-text" style="background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:14px"><b class="small">作业要求：</b><br/>${esc(hw.content).replace(/\n/g, '<br/>')}</div>` : ''}
+          ${(hw.attachments || []).length ? `<div class="hw-files-block" style="margin-bottom:14px"><div class="small muted hw-files-label">老师附件（学员可见）</div>${fileChipsHtml(hw.attachments)}</div>` : ''}
           ${subs.length ? subs.map((s) => `
             <div class="grade-row" data-user="${s.userId}">
               <div class="flex items-center justify-between gap8 wrap">
                 <div class="person"><span class="av">${esc(initial(s.name))}</span><div><b>${esc(s.name)}</b><span>${fmtDateTime(s.submittedAt)} 提交</span></div></div>
                 ${s.graded ? `<span class="tag ${s.passed ? 'green' : 'red'}">${s.passed ? '已及格' : '未及格'} · ${s.score} 分</span>` : '<span class="tag amber">待批改</span>'}
               </div>
-              <div class="hw-text grade-answer">${esc(s.content).replace(/\n/g, '<br/>')}</div>
+              <div class="hw-text grade-answer">${s.content ? esc(s.content).replace(/\n/g, '<br/>') : '<span class="small muted">未填写文字内容，仅提交附件。</span>'}</div>
+              ${(s.attachments || []).length ? `<div class="hw-files-block"><div class="small muted hw-files-label">学员附件 · 点击下载</div>${fileChipsHtml(s.attachments)}</div>` : ''}
               <div class="inline-form" style="margin-top:8px">
                 <input class="input small" data-grade-score type="number" min="0" max="100" placeholder="分数 0–100" value="${s.score != null ? s.score : ''}" style="width:110px" />
                 <input class="input small" data-grade-comment placeholder="评语（选填）" value="${esc(s.comment || '')}" maxlength="500" style="flex:1;min-width:180px" />
@@ -2643,7 +2757,7 @@
                 <div class="hw-ic">作</div>
                 <div class="grow">
                   <div class="flex items-center gap8 wrap"><b>${esc(z.title)}</b>${z.status === 'open' ? (z.overdue ? '<span class="tag amber">已截止</span>' : '<span class="tag green">进行中</span>') : '<span class="tag grey">已结束</span>'}</div>
-                  <div class="small muted">${esc(z.courseTitle || '未关联课程')} · ${z.deadline ? `截止 ${fmtDateTime(z.deadline)}` : '不限截止时间'} · 及格线 ${z.passScore} 分 · 已交 ${z.submittedCount}/${memberTotal} · 已批改 ${z.gradedCount}${z.avgScore != null ? ` · 平均 ${z.avgScore} 分` : ''}${z.passCount ? ` · 及格 ${z.passCount} 人` : ''}</div>
+                  <div class="small muted">${esc(z.courseTitle || '未关联课程')} · ${z.deadline ? `截止 ${fmtDateTime(z.deadline)}` : '不限截止时间'} · 及格线 ${z.passScore} 分${(z.attachments && z.attachments.length) ? ` · 作业附件 ${z.attachments.length}` : ''} · 已交 ${z.submittedCount}/${memberTotal} · 已批改 ${z.gradedCount}${z.avgScore != null ? ` · 平均 ${z.avgScore} 分` : ''}${z.passCount ? ` · 及格 ${z.passCount} 人` : ''}</div>
                 </div>
                 <div class="flex gap8 wrap">
                   <button class="btn small primary" data-action="grade-hw" data-id="${z.id}">批改 / 查看</button>
