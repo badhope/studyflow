@@ -12,7 +12,7 @@
     const qs = bootParams.toString();
     history.replaceState(null, '', location.pathname + (qs ? `?${qs}` : '') + location.hash);
   }
-  const state = { me: null, links: null, timer: null, pickResult: null, modal: null, pendingSignin: scannedSignin };
+  const state = { me: null, links: null, timer: null, rushTimer: null, pickResult: null, modal: null, pendingSignin: scannedSignin };
 
   // ------------------------------------------------------------------ 工具
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -67,6 +67,7 @@
 
   function clearTimer() {
     if (state.timer) { clearInterval(state.timer); state.timer = null; }
+    if (state.rushTimer) { clearInterval(state.rushTimer); state.rushTimer = null; }
     if (state.examGuard) { try { state.examGuard(); } catch { /* ignore */ } state.examGuard = null; }
   }
   function closeModal() {
@@ -144,7 +145,7 @@
       case 'homework_close': return `${who} 结束了作业「${esc(p.title || '')}」`;
       case 'homework_reopen': return `${who} 重新开放了作业「${esc(p.title || '')}」`;
       case 'homework_delete': return `${who} 删除了作业「${esc(p.title || '')}」`;
-      case 'poll_create': return `${who} 发起了投票「${esc(p.question || '')}」`;
+      case 'poll_create': return `${who} 发起了${p.anonymous ? '匿名' : ''}投票「${esc(p.question || '')}」`;
       case 'poll_vote': return `${who} 参与了投票「${esc(p.question || '')}」`;
       case 'poll_close': return `${who} 结束了投票「${esc(p.question || '')}」`;
       case 'poll_reopen': return `${who} 重新开放了投票「${esc(p.question || '')}」`;
@@ -152,6 +153,13 @@
       case 'discussion_create': return `${who} 发起了主题讨论「${esc(p.title || '')}」`;
       case 'discussion_reply': return `${who} 回复了主题讨论「${esc(p.title || '')}」`;
       case 'discussion_delete': return `${who} 删除了主题讨论「${esc(p.title || '')}」`;
+      case 'discussion_like': return `${who} 赞了主题讨论「${esc(p.title || '')}」`;
+      case 'discussion_pin': return `${who} ${p.pinned ? '置顶' : '取消置顶'}了主题讨论「${esc(p.title || '')}」`;
+      case 'discussion_essence': return `${who} ${p.essence ? '将主题讨论设为精华' : '取消了主题讨论精华'}「${esc(p.title || '')}」`;
+      case 'rush_create': return `${who} 发起了课堂抢答「${esc(p.question || '')}」`;
+      case 'rush_respond': return `${who} 抢答「${esc(p.question || '')}」，拿到第 ${p.rank ?? '-'} 名`;
+      case 'rush_close': return `${who} 结束了课堂抢答「${esc(p.question || '')}」`;
+      case 'rush_delete': return `${who} 删除了课堂抢答「${esc(p.question || '')}」`;
       case 'course_click': return `${who} 打开了课程${e.courseTitle ? `《${esc(e.courseTitle)}》` : ''}`;
       default: return `${who} · ${esc(e.eventType)}`;
     }
@@ -167,24 +175,39 @@
       </li>`).join('')}</ul>`;
   }
 
-  function discussionListHtml(list, emptyText = '还没有主题讨论') {
+  function discussionListHtml(list, emptyText = '还没有主题讨论', role = 'student') {
     if (!list || !list.length) return `<div class="empty"><div class="big">◌</div>${esc(emptyText)}</div>`;
     return `<div class="disc-list">${list.map((x) => `
       <div class="disc-row" data-disc-id="${x.id}" role="button" tabindex="0">
         <div class="disc-ic ${x.authorRole === 'teacher' ? 'teacher' : ''}">${x.authorRole === 'teacher' ? '师' : '生'}</div>
         <div class="grow">
-          <div class="flex items-center gap8 wrap"><b>${esc(x.title)}</b><span class="tag ${x.authorRole === 'teacher' ? 'teal' : 'grey'}">${x.authorRole === 'teacher' ? '教师' : '学员'}</span></div>
+          <div class="flex items-center gap8 wrap">
+            <b>${esc(x.title)}</b>
+            ${x.pinned ? '<span class="tag teal">置顶</span>' : ''}
+            ${x.essence ? '<span class="tag amber">精华</span>' : ''}
+            <span class="tag ${x.authorRole === 'teacher' ? 'teal' : 'grey'}">${x.authorRole === 'teacher' ? '教师' : '学员'}</span>
+          </div>
           <div class="small muted">${esc(x.authorName)} · ${fmtDateTime(x.createdAt)} · ${x.replyCount} 条回复${x.content ? ` · ${esc(x.content.slice(0, 46))}${x.content.length > 46 ? '…' : ''}` : ''}</div>
         </div>
-        <span class="link-btn small">查看 / 回复 →</span>
+        <div class="disc-right">
+          <button class="link-btn small disc-like ${x.liked ? 'liked' : ''}" data-like-disc="${x.id}" data-like-role="${role}" title="点赞">${x.liked ? '♥' : '♡'} ${x.likeCount || 0}</button>
+          <span class="link-btn small">查看 / 回复 →</span>
+        </div>
       </div>`).join('')}</div>`;
   }
   function pollResultsHtml(p) {
-    return `<div class="poll-results">${p.options.map((o, i) => `
-      <div class="poll-res ${p.myVote != null && i === p.myVote ? 'mine' : ''}">
-        <div class="flex justify-between gap8 small"><span>${esc(o.text)}${p.myVote != null && i === p.myVote ? ' <span class="tag teal">我的选择</span>' : ''}</span><span class="muted">${o.votes} 票 · ${o.percent}%</span></div>
+    return `<div class="poll-results">${p.options.map((o, i) => {
+      const mine = !p.anonymous && p.myVote != null && i === p.myVote;
+      return `
+      <div class="poll-res ${mine ? 'mine' : ''}">
+        <div class="flex justify-between gap8 small"><span>${esc(o.text)}${mine ? ' <span class="tag teal">我的选择</span>' : ''}</span><span class="muted">${o.votes} 票 · ${o.percent}%</span></div>
         <div class="bar"><i style="width:${o.percent}%"></i></div>
-      </div>`).join('')}</div>`;
+      </div>`;
+    }).join('')}</div>`;
+  }
+  function rushBoardHtml(responses) {
+    if (!responses || !responses.length) return '<li class="empty-line">还没有人抢答，等待第一位…</li>';
+    return responses.map((x) => `<li><span class="rk rk-${x.rank <= 3 ? x.rank : 'n'}">${x.rank}</span><b>${esc(x.name)}</b><span class="muted small">${(Number(x.elapsedMs || 0) / 1000).toFixed(1)} 秒</span></li>`).join('');
   }
 
   // ------------------------------------------------------------------ 登录页
@@ -283,6 +306,12 @@
           <input class="input code-input" maxlength="6" placeholder="签到码" aria-label="签到码" />
           <button class="btn warm" data-action="student-signin">立即签到</button>`}
         </div>`).join('');
+      const rushBanner = (ov.activeRushes || []).map((r) => `
+        <div class="quiz-banner rush">
+          <span class="qmark">抢</span>
+          <div class="txt"><b>课堂抢答进行中 · ${esc(r.className)}</b><span>${esc(r.question)} · 已抢答 ${r.respondedCount} 人${r.myRank ? ` · 你已获得第 ${r.myRank} 名` : ' · 手快有奖，立即作答'}</span></div>
+          ${r.myRank ? `<span class="tag green">已抢答 · 第 ${r.myRank} 名</span>` : `<button class="btn warm" data-rush-id="${r.id}">立即抢答</button>`}
+        </div>`).join('');
       const pendingQuizzes = ov.pendingQuizzes || [];
       const quizBanner = pendingQuizzes.length ? `
         <div class="quiz-banner">
@@ -321,6 +350,7 @@
           </div>
         </div>
         ${activeBanner}
+        ${rushBanner}
         ${examBanner}
         ${quizBanner}
         ${hwBanner}
@@ -373,6 +403,14 @@
           renderStudentHome();
         } catch (e) { toast(e.message, 'error'); b.disabled = false; }
       }));
+      $$('[data-rush-id]').forEach((b) => b.addEventListener('click', async () => {
+        b.disabled = true;
+        try {
+          const r = await api(`/api/student/rush/${b.dataset.rushId}/respond`, { method: 'POST' });
+          toast(r.already ? `你已抢答过：第 ${r.rank} 名` : `抢答成功：第 ${r.rank} 名`, 'ok');
+          renderStudentHome();
+        } catch (e) { toast(e.message, 'error'); b.disabled = false; }
+      }));
     } catch (e) {
       if (state.me) appEl.innerHTML = `${topbar()}<main class="page"><div class="card"><div class="empty">${esc(e.message)}</div></div></main>`;
     }
@@ -385,6 +423,22 @@
       const cls = d.cls;
       const activeSignins = d.signins.filter((s) => s.active);
       const exams = d.exams || [];
+      const rushes = d.rushes || [];
+      const activeRush = rushes.find((r) => r.status === 'open');
+      const pastRushes = rushes.filter((r) => r.status !== 'open').slice(0, 3);
+      const rushHtml = `
+        ${activeRush ? `
+          <div class="rush-live">
+            <div class="rush-question">${esc(activeRush.question)}</div>
+            <div class="flex justify-between items-center gap8 wrap small">
+              <span class="muted">已抢答 <b>${activeRush.respondedCount}</b> 人${activeRush.myRank ? ` · 你第 ${activeRush.myRank} 名` : ''}</span>
+              ${activeRush.myRank ? `<span class="tag green">抢答成功 · 第 ${activeRush.myRank} 名</span>` : '<span class="tag amber">进行中</span>'}
+            </div>
+            ${activeRush.myRank ? '' : `<button class="btn warm" data-rush-id="${activeRush.id}" style="width:100%">抢答！手快有奖</button>`}
+            ${activeRush.responses.length ? `<ol class="rush-board">${rushBoardHtml(activeRush.responses.slice(0, 3))}</ol>` : ''}
+          </div>` : `<div class="empty"><div class="big">◌</div>暂无进行中的抢答</div>`}
+        ${pastRushes.length ? `<div class="rush-past">${pastRushes.map((r) => `
+          <div class="rush-past-row"><span class="grow">${esc(r.question)}</span>${r.myRank ? `<span class="tag teal">第 ${r.myRank} 名</span>` : '<span class="tag grey">未参与</span>'}<span class="small muted">${r.respondedCount} 人</span></div>`).join('')}</div>` : ''}`;
       const banners = activeSignins.map((s) => `
         <div class="signin-banner">
           <span class="pulse"></span>
@@ -433,6 +487,9 @@
                   </div>
                 </div>
               </article>`).join('') : `<div class="card"><div class="empty"><div class="big">◌</div>老师还没有为班级添加课程</div></div>`}
+
+            <div class="section-title" style="margin-top:24px">课堂抢答 <span class="count">${rushes.length}</span></div>
+            <div class="card rush-card">${rushHtml}</div>
 
             <div class="section-title" style="margin-top:24px">随堂测验 <span class="count">${(d.quizzes || []).length}</span></div>
             ${(d.quizzes || []).length ? `<div class="card quiz-list">${d.quizzes.map((z) => {
@@ -487,17 +544,21 @@
               <div class="section-title" style="margin:0">主题讨论 <span class="count">${(d.discussions || []).length}</span></div>
               <button class="btn small" id="student-new-discussion">＋ 发起讨论</button>
             </div>
-            <div class="card">${discussionListHtml(d.discussions, '还没有主题讨论，来发起第一个话题吧')}</div>
+            <div class="card">${discussionListHtml(d.discussions, '还没有主题讨论，来发起第一个话题吧', 'student')}</div>
           </section>
           <aside class="stack">
             <div class="card">
               <div class="card-head"><h2>课堂投票</h2><span class="hint">${(d.polls || []).length} 个</span></div>
               ${(d.polls || []).length ? (d.polls || []).map((p) => `
                 <div class="poll-item">
-                  <div class="flex justify-between items-center gap8"><b>${esc(p.question)}</b>${p.status === 'open' ? '<span class="tag amber">进行中</span>' : '<span class="tag grey">已结束</span>'}</div>
-                  ${p.myVote != null || p.status !== 'open' ? `${pollResultsHtml(p)}<div class="small muted">共 ${p.totalVotes} 人投票${p.myVote != null ? ` · 你投了「${esc(p.options[p.myVote].text)}」` : ' · 你未参与'}</div>`
+                  <div class="flex justify-between items-center gap8">
+                    <b>${esc(p.question)}</b>
+                    <div class="flex gap8">${p.anonymous ? '<span class="tag teal">匿名</span>' : ''}${p.status === 'open' ? '<span class="tag amber">进行中</span>' : '<span class="tag grey">已结束</span>'}</div>
+                  </div>
+                  ${p.myVoted || p.myVote != null || p.status !== 'open' ? `${pollResultsHtml(p)}<div class="small muted">共 ${p.totalVotes} 人投票${p.anonymous ? ` · 匿名投票${p.myVoted ? ' · 你已投票' : ' · 你未参与'}` : `${p.myVote != null ? ` · 你投了「${esc(p.options[p.myVote].text)}」` : ' · 你未参与'}`}</div>`
                     : `<form class="poll-form" data-poll-form="${p.id}">
                         ${p.options.map((o, i) => `<label class="poll-opt"><input type="radio" name="poll-${p.id}" value="${i}" /><span>${esc(o.text)}</span></label>`).join('')}
+                        ${p.anonymous ? '<div class="small muted">匿名投票：投完才能看到票数，不展示谁投了什么</div>' : ''}
                         <button class="btn small primary" type="submit">投一票</button>
                       </form>`}
                 </div>`).join('') : `<div class="empty"><div class="big">◌</div>老师还没有发起投票</div>`}
@@ -515,7 +576,7 @@
             </div>
             <div class="card">
               <div class="card-head"><h2>学习提示</h2></div>
-              <p class="small muted" style="line-height:1.9">· 视频课时需要看完（进度 100%）才会被计入任务点；<br/>· 点「去学习」会在学习端打开对应课程；<br/>· 老师发起签到时，输入投屏上的签到码，或用手机扫投屏二维码直达签到；<br/>· 随堂测验提交后立即出分，达到及格线即自动完成对应任务点，不可重复作答；<br/>· 作业提交后、老师批改前可反复修改；老师批改达到及格线后自动完成「作业及格」任务点；<br/>· 正式考试由 SurveyKing 引擎计时判分：点「进入考试」即开始计时，交卷立即出分并展示逐题得分与正确答案，达到及格线自动完成「考试及格」任务点；<br/>· 课堂投票每人一票，投完即时看到各选项得票；主题讨论师生均可发帖与回复。</p>
+              <p class="small muted" style="line-height:1.9">· 视频课时需要看完（进度 100%）才会被计入任务点；<br/>· 点「去学习」会在学习端打开对应课程；<br/>· 老师发起签到时，输入投屏上的签到码，或用手机扫投屏二维码直达签到；<br/>· 随堂测验提交后立即出分，达到及格线即自动完成对应任务点，不可重复作答；<br/>· 作业提交后、老师批改前可反复修改；老师批改达到及格线后自动完成「作业及格」任务点；<br/>· 正式考试由 SurveyKing 引擎计时判分：点「进入考试」即开始计时，交卷立即出分并展示逐题得分与正确答案，达到及格线自动完成「考试及格」任务点；<br/>· 课堂投票每人一票，投完即时看到各选项得票，匿名投票不展示谁投了什么；课堂抢答由老师发起，点击「抢答！」按提交顺序获得名次；主题讨论支持点赞、置顶与精华。</p>
             </div>
           </aside>
         </div>
@@ -531,6 +592,23 @@
       $$('[data-exam-id]').forEach((b) => b.addEventListener('click', () => { location.hash = `#/student/exam/${b.dataset.examId}`; }));
       $$('[data-hw-id]').forEach((b) => b.addEventListener('click', () => { location.hash = `#/student/homework/${b.dataset.hwId}`; }));
       $$('.disc-row').forEach((r) => r.addEventListener('click', () => openDiscussionModal('student', Number(r.dataset.discId), () => renderStudentClass(id))));
+      $$('[data-like-disc]').forEach((b) => b.addEventListener('click', async (ev) => {
+        ev.stopPropagation();
+        b.disabled = true;
+        try {
+          const r = await api(`/api/${b.dataset.likeRole || 'student'}/discussions/${b.dataset.likeDisc}/like`, { method: 'POST' });
+          toast(r.liked ? '已点赞' : '已取消点赞', 'ok');
+          renderStudentClass(id);
+        } catch (e) { toast(e.message, 'error'); b.disabled = false; }
+      }));
+      $$('[data-rush-id]').forEach((b) => b.addEventListener('click', async () => {
+        b.disabled = true;
+        try {
+          const r = await api(`/api/student/rush/${b.dataset.rushId}/respond`, { method: 'POST' });
+          toast(r.already ? `你已抢答过：第 ${r.rank} 名` : `抢答成功：第 ${r.rank} 名`, 'ok');
+          renderStudentClass(id);
+        } catch (e) { toast(e.message, 'error'); b.disabled = false; }
+      }));
       const newDiscBtn = $('#student-new-discussion');
       if (newDiscBtn) newDiscBtn.addEventListener('click', () => openDiscussionBuilder('student', Number(id), () => renderStudentClass(id)));
       $$('[data-poll-form]').forEach((f) => f.addEventListener('submit', async (ev) => {
@@ -1748,6 +1826,7 @@
           <div class="poll-edit-opts">
             ${letters.map((L, i) => `<div class="poll-opt-edit"><span class="letter">${L}</span><input class="input small" data-poll-opt="${i}" placeholder="选项 ${L}${i >= 2 ? '（可留空）' : ''}" maxlength="120" /></div>`).join('')}
           </div>
+          <label class="check-line"><input type="checkbox" id="poll-anonymous" /><span><b>匿名投票</b> <span class="muted">— 只展示各选项票数与占比，不展示谁投了什么，也不显示「我的选择」</span></span></label>
           <div class="small muted" style="margin-top:8px">至少填写 2 个选项，最多 6 个；每位学员只能投一票，投票后实时显示各选项得票和占比。</div>
         </div>
         <div class="modal-foot"><button class="btn" data-close>取消</button><button class="btn primary" id="poll-create-confirm">发起投票</button></div>
@@ -1765,7 +1844,7 @@
       const btn = $('#poll-create-confirm', mask);
       btn.disabled = true;
       try {
-        await api(`/api/teacher/classes/${classId}/polls`, { method: 'POST', body: { question, options } });
+        await api(`/api/teacher/classes/${classId}/polls`, { method: 'POST', body: { question, options, anonymous: $('#poll-anonymous', mask).checked } });
         closeModal();
         toast('投票已发起，学员端实时可见', 'ok');
         onDone();
@@ -1813,7 +1892,7 @@
         <div class="modal-head"><h3 id="disc-modal-title">主题讨论</h3><button class="link-btn" data-close>关闭</button></div>
         <div class="modal-body"><div class="empty">加载中…</div></div>
         <div class="modal-foot">
-          ${role === 'teacher' ? '<button class="link-btn" id="disc-delete" style="color:var(--red);margin-right:auto">删除讨论</button>' : ''}
+          ${role === 'teacher' ? `<div class="disc-tools"><button class="btn small" id="disc-pin">置顶</button><button class="btn small" id="disc-essence">设为精华</button><button class="link-btn" id="disc-delete" style="color:var(--red)">删除讨论</button></div>` : ''}
           <button class="btn" data-close>关闭</button>
         </div>
       </div>`;
@@ -1830,11 +1909,18 @@
       disc = r.discussion;
       const titleEl = mask.querySelector('#disc-modal-title');
       if (titleEl) titleEl.textContent = disc.title;
+      const pinBtn = mask.querySelector('#disc-pin');
+      if (pinBtn) pinBtn.textContent = disc.pinned ? '取消置顶' : '置顶';
+      const essBtn = mask.querySelector('#disc-essence');
+      if (essBtn) essBtn.textContent = disc.essence ? '取消精华' : '设为精华';
       const body = mask.querySelector('.modal-body');
       body.innerHTML = `
         <div class="disc-detail-head">
+          ${disc.pinned ? '<span class="tag teal">置顶</span>' : ''}
+          ${disc.essence ? '<span class="tag amber">精华</span>' : ''}
           <span class="tag ${disc.authorRole === 'teacher' ? 'teal' : 'grey'}">${disc.authorRole === 'teacher' ? '教师' : '学员'}</span>
           <span class="small muted">${esc(disc.authorName)} · ${fmtDateTime(disc.createdAt)} · ${disc.replies.length} 条回复</span>
+          <button class="btn small disc-like-btn ${disc.liked ? 'liked' : ''}" id="disc-like-btn">${disc.liked ? '♥ 已赞' : '♡ 点赞'} ${disc.likeCount || 0}</button>
         </div>
         ${disc.content ? `<div class="hw-text disc-content">${esc(disc.content).replace(/\n/g, '<br/>')}</div>` : ''}
         <div class="section-title" style="margin:16px 0 8px;font-size:15px">回复 <span class="count">${disc.replies.length}</span></div>
@@ -1865,12 +1951,36 @@
           onChanged();
         } catch (e) { toast(e.message, 'error'); btn.disabled = false; }
       });
+      const likeBtn = body.querySelector('#disc-like-btn');
+      if (likeBtn) likeBtn.addEventListener('click', async () => {
+        likeBtn.disabled = true;
+        try {
+          const r = await api(`/api/${role}/discussions/${discId}/like`, { method: 'POST' });
+          toast(r.liked ? '已点赞' : '已取消点赞', 'ok');
+          await renderDetail();
+          onChanged();
+        } catch (e) { toast(e.message, 'error'); likeBtn.disabled = false; }
+      });
     };
 
     renderDetail().catch((e) => {
       const body = mask.querySelector('.modal-body');
       if (body) body.innerHTML = `<div class="empty"><div class="big">!</div>${esc(e.message)}</div>`;
     });
+
+    const markBtn = async (body, okMsg) => {
+      if (!disc) return;
+      try {
+        await api(`/api/teacher/discussions/${discId}/mark`, { method: 'POST', body });
+        toast(okMsg, 'ok');
+        await renderDetail();
+        onChanged();
+      } catch (e) { toast(e.message, 'error'); }
+    };
+    const pinBtn = mask.querySelector('#disc-pin');
+    if (pinBtn) pinBtn.addEventListener('click', () => { if (!disc) return; markBtn({ pinned: !disc.pinned }, disc.pinned ? '已取消置顶' : '已置顶'); });
+    const essBtn = mask.querySelector('#disc-essence');
+    if (essBtn) essBtn.addEventListener('click', () => { if (!disc) return; markBtn({ essence: !disc.essence }, disc.essence ? '已取消精华' : '已设为精华'); });
 
     const delBtn = mask.querySelector('#disc-delete');
     if (delBtn) delBtn.addEventListener('click', async () => {
@@ -1907,6 +2017,9 @@
     const atRisk = d.members.filter((m) => m.risk && m.risk !== 'ok').sort((a, b) => (a.risk === 'high' ? 0 : 1) - (b.risk === 'high' ? 0 : 1));
     const hws = d.homeworks || [];
     const polls = d.polls || [];
+    const rushes = d.rushes || [];
+    const activeRush = rushes.find((r) => r.status === 'open');
+    const pastRushes = rushes.filter((r) => r.status !== 'open').slice(0, 3);
     const discs = d.discussions || [];
     const exams = d.exams || [];
     const anWeights = d.analytics.weights || { task: 40, signin: 30, progress: 30 };
@@ -1924,7 +2037,10 @@
           <h1>${esc(cls.name)}</h1>
           <p class="sub">${esc(cls.term || '本学期')} · 班级码 <span class="code-chip">${esc(cls.inviteCode)}</span> · ${memberTotal} 名学员 · ${d.courses.length} 门课程 · ${d.taskPoints.length} 个任务点</p>
         </div>
-        <div class="hero-actions"><button class="btn" id="back-top">返回班级列表</button></div>
+        <div class="hero-actions">
+          <a class="btn primary" href="/#/screen/${cls.id}?key=${encodeURIComponent(cls.inviteCode)}" target="_blank" rel="noopener">课堂投屏 ↗</a>
+          <button class="btn" id="back-top">返回班级列表</button>
+        </div>
       </div>
       <div class="grid-2">
         <section class="stack">
@@ -2081,7 +2197,7 @@
               <h2>主题讨论 <span class="muted small" style="font-family:var(--sans)">${discs.length}</span></h2>
               <button class="btn small primary" id="new-disc-btn">＋ 发起讨论</button>
             </div>
-            ${discussionListHtml(discs, '还没有主题讨论：点右上角「发起讨论」，学员和老师都可以发帖与回复')}
+            ${discussionListHtml(discs, '还没有主题讨论：点右上角「发起讨论」，学员和老师都可以发帖与回复', 'teacher')}
           </div>
         </section>
 
@@ -2090,16 +2206,39 @@
             <div class="card-head"><h2>课堂投票 <span class="muted small" style="font-family:var(--sans)">${polls.length}</span></h2><button class="btn small primary" id="new-poll-btn">＋ 发起投票</button></div>
             ${polls.length ? polls.map((p) => `
               <div class="poll-item">
-                <div class="flex justify-between items-center gap8"><b>${esc(p.question)}</b>${p.status === 'open' ? '<span class="tag amber">进行中</span>' : '<span class="tag grey">已结束</span>'}</div>
+                <div class="flex justify-between items-center gap8">
+                  <b>${esc(p.question)}</b>
+                  <div class="flex gap8">${p.anonymous ? '<span class="tag teal">匿名</span>' : ''}${p.status === 'open' ? '<span class="tag amber">进行中</span>' : '<span class="tag grey">已结束</span>'}</div>
+                </div>
                 ${pollResultsHtml(p)}
                 <div class="flex justify-between items-center gap8" style="margin-top:6px">
-                  <span class="small muted">共 ${p.totalVotes} 人投票</span>
+                  <span class="small muted">共 ${p.totalVotes} 人投票${p.anonymous ? ' · 匿名' : ''}</span>
                   <div class="flex gap8">
                     <button class="btn small" data-action="toggle-poll" data-id="${p.id}" data-status="${p.status === 'open' ? 'closed' : 'open'}">${p.status === 'open' ? '结束投票' : '重新开放'}</button>
                     ${p.totalVotes === 0 ? `<button class="link-btn small" data-action="delete-poll" data-id="${p.id}" data-question="${esc(p.question)}" style="color:var(--red)">删除</button>` : ''}
                   </div>
                 </div>
               </div>`).join('') : `<div class="empty"><div class="big">◌</div>还没有投票：点右上角「发起投票」，学员端实时投票并展示结果</div>`}
+          </div>
+
+          <div class="card rush-card" id="teacher-rush-card">
+            <div class="card-head"><h2>课堂抢答</h2><span class="hint">${activeRush ? '实时榜单 · 每 2 秒刷新' : '手快有奖 · 按提交顺序排名'}</span></div>
+            ${activeRush ? `
+              <div class="rush-live" id="rush-live" data-rush-id="${activeRush.id}">
+                <div class="rush-question">${esc(activeRush.question)}</div>
+                <div class="flex justify-between items-center small">
+                  <span class="muted">已抢答 <b id="rush-count">${activeRush.respondedCount}</b> 人</span>
+                  <span class="tag amber"><span class="pulse inline"></span>进行中</span>
+                </div>
+                <ol class="rush-board" id="rush-board">${rushBoardHtml(activeRush.responses)}</ol>
+                <button class="btn small" id="close-rush" style="width:100%">结束抢答</button>
+              </div>` : `
+              <form id="rush-form" class="stack">
+                <input class="input small" id="rush-question" placeholder="抢答题，例如：说出一个 Python 不可变类型" maxlength="240" />
+                <button class="btn primary" type="submit">发起抢答</button>
+              </form>`}
+            ${pastRushes.length ? `<div class="rush-past">${pastRushes.map((r) => `
+              <div class="rush-past-row"><span class="grow">${esc(r.question)}</span><span class="small muted">${r.respondedCount} 人</span>${r.respondedCount === 0 ? `<button class="link-btn small" data-action="delete-rush" data-id="${r.id}" style="color:var(--red)">删除</button>` : ''}</div>`).join('')}</div>` : ''}
           </div>
 
           <div class="card">
@@ -2315,6 +2454,66 @@
     const newDiscBtn = $('#new-disc-btn');
     if (newDiscBtn) newDiscBtn.addEventListener('click', () => openDiscussionBuilder('teacher', Number(id), () => renderTeacherClass(id)));
     $$('.disc-row').forEach((r) => r.addEventListener('click', () => openDiscussionModal('teacher', Number(r.dataset.discId), () => renderTeacherClass(id))));
+    $$('[data-like-disc]').forEach((b) => b.addEventListener('click', async (ev) => {
+      ev.stopPropagation();
+      b.disabled = true;
+      try {
+        const r = await api(`/api/${b.dataset.likeRole || 'teacher'}/discussions/${b.dataset.likeDisc}/like`, { method: 'POST' });
+        toast(r.liked ? '已点赞' : '已取消点赞', 'ok');
+        renderTeacherClass(id);
+      } catch (e) { toast(e.message, 'error'); b.disabled = false; }
+    }));
+
+    // 课堂抢答（v0.0.8）
+    const rushForm = $('#rush-form');
+    if (rushForm) rushForm.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const question = ($('#rush-question').value || '').trim();
+      if (!question) { toast('请输入抢答题', 'error'); return; }
+      const btn = rushForm.querySelector('button[type=submit]');
+      btn.disabled = true;
+      try {
+        await api(`/api/teacher/classes/${id}/rush`, { method: 'POST', body: { question } });
+        toast('抢答已发起，学员端实时可见', 'ok');
+        renderTeacherClass(id);
+      } catch (e) { toast(e.message, 'error'); btn.disabled = false; }
+    });
+    const closeRushBtn = $('#close-rush');
+    if (closeRushBtn) closeRushBtn.addEventListener('click', async () => {
+      const live = $('#rush-live');
+      if (!live) return;
+      closeRushBtn.disabled = true;
+      try {
+        await api(`/api/teacher/rush/${live.dataset.rushId}/close`, { method: 'POST' });
+        toast('抢答已结束', 'ok');
+        renderTeacherClass(id);
+      } catch (e) { toast(e.message, 'error'); closeRushBtn.disabled = false; }
+    });
+    $$('[data-action="delete-rush"]').forEach((b) => b.addEventListener('click', async () => {
+      try {
+        await api(`/api/teacher/rush/${b.dataset.id}`, { method: 'DELETE' });
+        toast('抢答已删除', 'ok');
+        renderTeacherClass(id);
+      } catch (e) { toast(e.message, 'error'); }
+    }));
+    if (activeRush) {
+      const rushId = activeRush.id;
+      state.rushTimer = setInterval(async () => {
+        if (location.hash !== `#/teacher/class/${id}`) return;
+        try {
+          const r = await api(`/api/teacher/rush/${rushId}`);
+          const rr = r.rush;
+          const cnt = $('#rush-count');
+          const board = $('#rush-board');
+          if (cnt) cnt.textContent = rr.respondedCount;
+          if (board) board.innerHTML = rushBoardHtml(rr.responses);
+          if (rr.status !== 'open') {
+            if (state.rushTimer) { clearInterval(state.rushTimer); state.rushTimer = null; }
+            if (location.hash === `#/teacher/class/${id}`) renderTeacherClass(id);
+          }
+        } catch { /* ignore polling errors */ }
+      }, 2000);
+    }
 
     // 发起签到
     const sf = $('#signin-form');
@@ -2382,6 +2581,159 @@
     }
   }
 
+  // ------------------------------------------------------------------ 课堂投屏只读端（v0.0.8）
+  function screenEmpty(title, msg = '暂无进行中的内容') {
+    return `<div class="sc-head"><h2>${title}</h2></div><div class="sc-empty"><div class="sc-empty-mark">◌</div><span>${esc(msg)}</span></div>`;
+  }
+  function paintScreen(d) {
+    if (!document.getElementById('screen-grid')) {
+      appEl.innerHTML = `
+      <div class="screen-wrap">
+        <header class="screen-head">
+          <div class="screen-brand">
+            <div class="brand-mark">知</div>
+            <div><div class="brand-name">知行课堂</div><div class="brand-sub">Classroom Screen · 课堂投屏</div></div>
+          </div>
+          <div class="screen-title">
+            <h1>${esc(d.className)}</h1>
+            <span>${esc(d.term)} · 任课教师 ${esc(d.teacherName)} · ${d.totalMembers} 名学员</span>
+          </div>
+          <div class="screen-right">
+            <div class="screen-clock" id="screen-clock">--:--:--</div>
+            <div class="screen-status" id="screen-status"><span class="pulse inline"></span>实时同步中</div>
+          </div>
+        </header>
+        <div class="screen-grid" id="screen-grid">
+          <section class="screen-card" id="screen-signin"></section>
+          <section class="screen-card" id="screen-rush"></section>
+          <section class="screen-card" id="screen-poll"></section>
+          <section class="screen-card" id="screen-quiz"></section>
+          <section class="screen-card screen-wide" id="screen-disc"></section>
+        </div>
+      </div>`;
+    }
+    // 签到
+    const s = d.signin;
+    const signinEl = $('#screen-signin');
+    if (signinEl) {
+      if (s) {
+        const left = Math.max(0, Math.floor((parseDate(s.expiresAt).getTime() - Date.now()) / 1000));
+        signinEl.innerHTML = `
+          <div class="sc-head"><h2>课堂签到</h2><span class="sc-badge live">进行中</span></div>
+          <div class="sc-sub">${esc(s.title || '课堂签到')}</div>
+          <div class="sc-signin">
+            <div class="sc-code-wrap">
+              <div class="sc-label">签到码</div>
+              <div class="sc-code">${esc(s.code)}</div>
+              <div class="sc-countdown">剩余 <b>${pad(Math.floor(left / 60))}:${pad(left % 60)}</b></div>
+            </div>
+            ${s.qrDataUrl ? `<div class="sc-qr"><img src="${s.qrDataUrl}" alt="签到二维码" /><span>扫码直达签到</span></div>` : ''}
+          </div>
+          <div class="sc-names"><b>${s.signedCount}</b> / ${d.totalMembers} 人已签到${s.records.length ? ` · ${s.records.map((x) => esc(x.name)).join('、')}` : ' · 等待第一位同学签到'}</div>`;
+      } else signinEl.innerHTML = screenEmpty('课堂签到', '老师发起签到后，这里会显示签到码与二维码');
+    }
+    // 抢答
+    const r = d.rush;
+    const rushEl = $('#screen-rush');
+    if (rushEl) {
+      if (r) {
+        const live = r.status === 'open';
+        rushEl.innerHTML = `
+          <div class="sc-head"><h2>课堂抢答</h2><span class="sc-badge ${live ? 'live' : 'muted'}">${live ? '进行中' : '已结束'}</span></div>
+          <div class="sc-question">${esc(r.question)}</div>
+          <ol class="sc-board">${r.responses.slice(0, 6).map((x) => `<li><span class="rk rk-${x.rank <= 3 ? x.rank : 'n'}">${x.rank}</span><b>${esc(x.name)}</b><span class="muted">${(Number(x.elapsedMs || 0) / 1000).toFixed(1)} 秒</span></li>`).join('') || '<li class="empty-line">等待第一位同学抢答…</li>'}</ol>
+          <div class="sc-foot">已抢答 <b>${r.respondedCount}</b> 人${live ? ' · 手快有奖' : ''}</div>`;
+      } else rushEl.innerHTML = screenEmpty('课堂抢答', '老师发起抢答后，这里会实时显示名次');
+    }
+    // 投票
+    const p = d.poll;
+    const pollEl = $('#screen-poll');
+    if (pollEl) {
+      if (p) {
+        pollEl.innerHTML = `
+          <div class="sc-head"><h2>课堂投票</h2><div class="flex gap8">${p.anonymous ? '<span class="sc-badge teal">匿名</span>' : ''}<span class="sc-badge ${p.status === 'open' ? 'live' : 'muted'}">${p.status === 'open' ? '进行中' : '已结束'}</span></div></div>
+          <div class="sc-question">${esc(p.question)}</div>
+          <div class="sc-poll">${p.options.map((o) => `
+            <div class="sc-poll-row">
+              <div class="sc-poll-top"><span>${esc(o.text)}</span><b>${o.votes} 票 · ${o.percent}%</b></div>
+              <div class="sc-bar"><i style="width:${o.percent}%"></i></div>
+            </div>`).join('')}</div>
+          <div class="sc-foot">共 <b>${p.totalVotes}</b> 人投票${p.anonymous ? ' · 匿名投票' : ''}</div>`;
+      } else pollEl.innerHTML = screenEmpty('课堂投票', '老师发起投票后，这里会实时显示票数');
+    }
+    // 随堂测验
+    const z = d.quiz;
+    const quizEl = $('#screen-quiz');
+    if (quizEl) {
+      if (z) {
+        quizEl.innerHTML = `
+          <div class="sc-head"><h2>随堂测验</h2><span class="sc-badge live">进行中</span></div>
+          <div class="sc-question">${esc(z.title)}</div>
+          <div class="sc-quiz-stats">
+            <div><b>${z.submittedCount}</b><span>已交卷</span></div>
+            <div><b>${z.avgScore == null ? '—' : z.avgScore}</b><span>平均分</span></div>
+            <div><b>${z.passCount}</b><span>及格人数</span></div>
+          </div>
+          <div class="sc-foot">${z.questionCount} 道题 · 及格线 ${z.passScore} 分</div>`;
+      } else quizEl.innerHTML = screenEmpty('随堂测验', '当前没有进行中的随堂测验');
+    }
+    // 主题讨论
+    const discEl = $('#screen-disc');
+    if (discEl) {
+      const list = d.discussions || [];
+      if (list.length) {
+        discEl.innerHTML = `
+          <div class="sc-head"><h2>主题讨论</h2><span class="sc-badge muted">${list.length} 条最新</span></div>
+          <div class="sc-disc-list">${list.slice(0, 4).map((x) => `
+            <div class="sc-disc-row">
+              <div class="sc-disc-main">
+                <div class="flex items-center gap8 wrap">
+                  ${x.pinned ? '<span class="sc-badge teal">置顶</span>' : ''}
+                  ${x.essence ? '<span class="sc-badge amber">精华</span>' : ''}
+                  <b>${esc(x.title)}</b>
+                </div>
+                <span class="muted small">${esc(x.authorName)} · ${x.replyCount} 条回复${x.content ? ` · ${esc(x.content.slice(0, 60))}${x.content.length > 60 ? '…' : ''}` : ''}</span>
+              </div>
+              <span class="sc-like">♥ ${x.likeCount || 0}</span>
+            </div>`).join('')}</div>`;
+      } else discEl.innerHTML = screenEmpty('主题讨论', '还没有主题讨论');
+    }
+  }
+  async function renderScreen(classId, key) {
+    clearTimer();
+    closeModal();
+    appEl.innerHTML = `<div class="screen-wrap"><div class="screen-loading">正在连接课堂投屏…</div></div>`;
+    // 无登录态轮询的只读投屏，使用 fetch 避免触发 401 登录跳转
+    const load = async () => {
+      const res = await fetch(`/api/screen/${classId}?key=${encodeURIComponent(key)}`, { cache: 'no-store' });
+      let data = null;
+      try { data = await res.json(); } catch { /* ignore */ }
+      if (!res.ok) throw new Error((data && data.error) || `加载失败（${res.status}）`);
+      paintScreen(data);
+      const st = $('#screen-status');
+      if (st) st.innerHTML = '<span class="pulse inline"></span>实时同步中';
+    };
+    try { await load(); } catch (e) {
+      appEl.innerHTML = `<div class="screen-wrap"><div class="screen-error"><div class="big">!</div><b>无法打开课堂投屏</b><span>${esc(e.message)}</span><span class="small">请确认投屏链接中的班级码是否正确</span></div></div>`;
+      return;
+    }
+    const clock = () => {
+      const el = $('#screen-clock');
+      if (el) { const now = new Date(); el.textContent = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`; }
+    };
+    clock();
+    let tick = 0;
+    state.timer = setInterval(async () => {
+      clock();
+      tick += 1;
+      if (tick % 2) return;
+      try { await load(); } catch {
+        const st = $('#screen-status');
+        if (st) st.textContent = '连接中断，正在重试…';
+      }
+    }, 1000);
+  }
+
   // ------------------------------------------------------------------ 路由
   function renderChromeError(msg) {
     appEl.innerHTML = `${topbar()}<main class="page"><div class="card"><div class="empty"><div class="big">!</div>${esc(msg)}</div></div></main>`;
@@ -2391,6 +2743,8 @@
   function route() {
     clearTimer();
     closeModal();
+    const screenMatch = /^#\/screen\/(\d+)\?key=([A-Za-z0-9]+)/.exec(location.hash || '');
+    if (screenMatch) return renderScreen(Number(screenMatch[1]), screenMatch[2]);
     if (!state.me) { renderLogin(); return; }
     const hash = location.hash || '';
     const isTeacher = state.me.role === 'teacher';
@@ -2417,6 +2771,8 @@
   window.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeModal(); });
 
   (async function boot() {
+    const screenMatch = /^#\/screen\/(\d+)\?key=([A-Za-z0-9]+)/.exec(location.hash || '');
+    if (screenMatch) { renderScreen(Number(screenMatch[1]), screenMatch[2]); return; }
     try {
       const d = await api('/api/me');
       state.me = d.user;

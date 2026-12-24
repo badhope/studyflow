@@ -183,6 +183,9 @@ RUN_DIR=$PWD/.local/surveyking-data bash scripts/run-surveyking-local.sh 1991 &
 | 工作台学员签到提示“签到码无效或已过期” | 签到码区分有效期（默认 5 分钟）且状态须为进行中；教师端「课堂签到」面板可看到剩余时间，过期后重新发起 |
 | 工作台创建 / 发布考试提示 502（SurveyKing 调用失败） | 确认 SurveyKing 已在 1991（或 compose 的 surveyking 服务）正常运行（`curl http://127.0.0.1:1991/api/system`）；确认 integration 的 `SURVEYKING_URL` 可达、`SURVEYKING_ADMIN_USER/PASSWORD` 与卷王实际管理员密码一致 |
 | 学员考试提交提示 502 / 无法判分 | SurveyKing 中对应项目（`integration_exam.project_id`）被删除或服务不可达；可在工作台删除该考试后重建（已有提交时需先清理），并检查 SurveyKing 服务状态 |
+| 课堂投屏页提示「投屏口令错误」/ 打不开 | 投屏地址为教师班级页「课堂投屏 ↗」生成的 `/#/screen/<班级 id>?key=<班级码>`，`key` 必须等于该班级当前 6 位班级码（大小写不敏感）；投屏端免登录只读，若班级被删除或 key 错误会显示错误页 |
+| 匿名投票为什么看不到「我的选择」和谁投了什么 | 匿名投票按设计不返回 `myVote`、不展示投票人明细，学员端只显示「匿名投票 · 已投票」与各选项票数 / 占比；需要实名结果时发起投票不要勾选「匿名投票」 |
+| 抢答提示「抢答已结束」/ 为什么只能抢一次 | 同一班级同时只保留一场进行中抢答，教师发起新抢答会自动结束上一场；同一学员重复点击幂等返回原名次，已结束场次返回 409；请等待教师发起新抢答或由教师结束 / 重新发起 |
 | 前端上传大文件失败 | 网关已放 `client_max_body_size 500m`；PlayEdu 单文件上限 10MB（`application.yml` multipart 配置），按需在源码调整 |
 
 ## 8. 自研薄层 integration（知行课堂 · 教学工作台）本地运行
@@ -213,7 +216,7 @@ curl -s http://127.0.0.1:9705/api/health
 - 学员：`zhangsan@example.com / student123`（李四 `lisi@example.com`、王五 `wangwu@example.com` 同密码）
 - 教师：`admin@playedu.xyz / playedu`
 
-首次启动会在 `playedu` 库自动创建 17 张 `integration_*` 表与 `learn_event`。环境变量见 `deploy/.env.example` 的 `INTEGRATION_*` / `PUBLIC_*_URL` / `SURVEYKING_ADMIN_*`；`PUBLIC_HUB_URL` 用于生成签到二维码链接（学员手机要能访问）；`SURVEYKING_URL` 为 integration 访问 SurveyKing 的地址（本地 `http://127.0.0.1:1991`，Docker compose 已内置 `http://surveyking:1991`），`SURVEYKING_ADMIN_USER` / `SURVEYKING_ADMIN_PASSWORD` 必须与 SurveyKing 实际管理员账号密码一致（本地 `admin` / `123456`，首次登录若在卷王改过密码需同步修改），否则建卷 / 发布返回 502。
+首次启动会在 `playedu` 库自动创建 20 张 `integration_*` 表与 `learn_event`（v0.0.8 新增 `integration_discussion_like`、`integration_rush`、`integration_rush_response`，并幂等补 `integration_poll.anonymous`、`integration_discussion.pinned / essence` 列）。环境变量见 `deploy/.env.example` 的 `INTEGRATION_*` / `PUBLIC_*_URL` / `SURVEYKING_ADMIN_*`；`PUBLIC_HUB_URL` 用于生成签到二维码链接（学员手机要能访问）；`SURVEYKING_URL` 为 integration 访问 SurveyKing 的地址（本地 `http://127.0.0.1:1991`，Docker compose 已内置 `http://surveyking:1991`），`SURVEYKING_ADMIN_USER` / `SURVEYKING_ADMIN_PASSWORD` 必须与 SurveyKing 实际管理员账号密码一致（本地 `admin` / `123456`，首次登录若在卷王改过密码需同步修改），否则建卷 / 发布返回 502。
 
 v0.0.4 课堂互动：教师班级页发起签到后，面板右侧出现签到二维码（`${PUBLIC_HUB_URL}/?signin=<签到码>`），学员手机扫码直达并在登录后自动签到；「随堂测验」卡片可新建单选测验（默认 60 分及格，发布后自动生成「测验及格」任务点），学员在工作台或班级页作答提交后立刻出分；「学情预警」卡片按 任务点 40% + 签到 30% + 进度 30% 计算综合分并给出预警名单。
 
@@ -223,4 +226,6 @@ v0.0.6 正式考试（SurveyKing 引擎）：教师班级页「正式考试」�
 
 v0.0.7 考试增强：建卷弹窗新增「简答题」题型（题干 / 分值 / 参考答案 / 解析），全简答考试完全本地托管不建 SurveyKing 项目，混合卷只把客观题交 SurveyKing 判分。学员交卷含简答题时显示「待批改 · 客观题 X 分」，不展示参考答案与解析；作答页监听切屏（页面隐藏 / 窗口失焦），头部显示「已切屏 N 次」并提示。教师在班级页「成绩 / 试卷」弹窗（可按 `待批改 N` / `含简答 N` 标签识别）逐题填写简答题得分并「保存批改 / 更新批改」，总分、及格状态与任务点即时联动，弹窗右上「导出成绩 CSV」可下载单场成绩（UTF-8 BOM，含未交卷 / 待批改、切屏次数、逐题得分）。班级有正式考试时学情卡自动切换四维权重（任务点 30% + 签到 20% + 进度 20% + 考试 30%），新增「考试平均分」与学员行「考试」列，待批改考试不计入平均分并标注「+待批改」。切屏仅记录不强制交卷；无新增环境变量，启动自动幂等迁移 `integration_exam.project_id` 可空与考试提交 / 计时新列。
 
-快速路径：教师登录 → 新建班级 → 添加学员 → 添加课程（PlayEdu 课程库）→ 设为任务点（某课时视频 / 整门课）→ 发起课堂签到（4 位签到码）→ 随机选人 / 发布随堂测验 / 发布作业 / 发起投票与讨论 / 新建并发布正式考试（含简答时阅卷并导出 CSV）；学员登录 → 顶部输入签到码 → 进入班级 → 「去学习」跳 PlayEdu PC 看完视频 → 回工作台完成测验、作业、投票、讨论与正式考试 → 任务点自动变绿。完整验收记录见 `docs/integration-acceptance.md`、`docs/classroom-interaction-acceptance.md`、`docs/assignment-poll-discussion-acceptance.md`、`docs/surveyking-exam-acceptance.md`、`docs/exam-subjective-integrity-acceptance.md`，接口一览见 `integration/README.md`。
+v0.0.8 课堂互动增强 II：投票构造器新增「匿名投票」开关，匿名投票只展示各选项票数与占比，不返回 `myVote` / 不显示「我的选择」，学情事件不记录所选选项；主题讨论支持点赞（教师与学员 ID 隔离）、教师置顶与设为精华，列表按置顶 → 精华 → 最新排序；教师班级页「课堂抢答」卡片可发起题目（同一班同时只保留一场进行中）、实时榜单每 2 秒刷新、可结束 / 删除（有参与禁删），学员首页顶部与班级页出现抢答卡片，点击「抢答！」按事务提交顺序获得名次（重复点击幂等返回原名次）；教师班级页右上「课堂投屏 ↗」打开免登录只读大屏 `/#/screen/<班级 id>?key=<班级码>`，每 2 秒轮询展示签到码与二维码 / 出勤、抢答榜、最新投票、随堂测验统计与置顶 / 精华讨论；公开投屏接口校验 key=班级码且不返回班级码 / 成员隐私字段。启动自动建 3 张新表并幂等迁移 `integration_poll.anonymous`、`integration_discussion.pinned / essence`，无新增环境变量。
+
+快速路径：教师登录 → 新建班级 → 添加学员 → 添加课程（PlayEdu 课程库）→ 设为任务点（某课时视频 / 整门课）→ 发起课堂签到（4 位签到码）→ 随机选人 / 发布随堂测验 / 发布作业 / 发起投票（可匿名）与讨论（可点赞、置顶、精华）/ 发起抢答 / 点击「课堂投屏 ↗」投屏 / 新建并发布正式考试（含简答时阅卷并导出 CSV）；学员登录 → 顶部输入签到码 → 看到抢答横幅立即抢答 → 进入班级 → 「去学习」跳 PlayEdu PC 看完视频 → 回工作台完成测验、作业、投票、讨论与正式考试 → 任务点自动变绿。完整验收记录见 `docs/integration-acceptance.md`、`docs/classroom-interaction-acceptance.md`、`docs/assignment-poll-discussion-acceptance.md`、`docs/surveyking-exam-acceptance.md`、`docs/exam-subjective-integrity-acceptance.md`、`docs/classroom-interaction-ii-acceptance.md`，接口一览见 `integration/README.md`。

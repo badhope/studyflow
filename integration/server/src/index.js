@@ -49,6 +49,20 @@ const pool = mysql.createPool({
 
 const q = async (sql, params = []) => (await pool.query(sql, params))[0];
 const q1 = async (sql, params = []) => (await q(sql, params))[0] || null;
+async function withTx(fn) {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const out = await fn(conn);
+    await conn.commit();
+    return out;
+  } catch (e) {
+    try { await conn.rollback(); } catch { /* ignore */ }
+    throw e;
+  } finally {
+    conn.release();
+  }
+}
 
 // ---------------------------------------------------------------------------
 // 建表（与 PlayEdu 同库不同表，表名统一 integration_ / learn_event 前缀）
@@ -210,6 +224,31 @@ async function ensureSchema() {
       created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       KEY idx_discussion (discussion_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='自研薄层·讨论回复'`,
+    `CREATE TABLE IF NOT EXISTS integration_discussion_like (
+      discussion_id INT UNSIGNED NOT NULL,
+      liker_role VARCHAR(16) NOT NULL DEFAULT 'student' COMMENT 'student / teacher',
+      user_id INT NOT NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (discussion_id, liker_role, user_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='自研薄层·讨论点赞'`,
+    `CREATE TABLE IF NOT EXISTS integration_rush (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      class_id INT UNSIGNED NOT NULL,
+      teacher_id INT NOT NULL,
+      question VARCHAR(240) NOT NULL,
+      status VARCHAR(16) NOT NULL DEFAULT 'open' COMMENT 'open / closed',
+      created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+      closed_at DATETIME(3) NULL,
+      KEY idx_class (class_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='自研薄层·课堂抢答'`,
+    `CREATE TABLE IF NOT EXISTS integration_rush_response (
+      rush_id INT UNSIGNED NOT NULL,
+      user_id INT NOT NULL,
+      rank_no INT NOT NULL,
+      responded_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+      PRIMARY KEY (rush_id, user_id),
+      UNIQUE KEY uk_rank (rush_id, rank_no)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='自研薄层·抢答记录'`,
     `CREATE TABLE IF NOT EXISTS integration_exam (
       id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
       class_id INT UNSIGNED NOT NULL,
@@ -287,6 +326,10 @@ async function ensureSchema() {
     // 旧版本纯客观题成绩：客观题得分即总分
     await pool.query('UPDATE integration_exam_submission SET objective_score=score WHERE score > 0');
   }
+  // v0.0.8 迁移：匿名投票、讨论置顶 / 精华、抢答相关表由上方自动建表
+  await addCol('integration_poll', 'anonymous', "TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 表示匿名投票'", 'status');
+  await addCol('integration_discussion', 'pinned', "TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 表示置顶'", 'content');
+  await addCol('integration_discussion', 'essence', "TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 表示精华'", 'pinned');
 }
 
 async function addEvent({ userId, role = 'student', classId = null, courseId = null, eventType, payload = null }) {
@@ -593,24 +636,30 @@ const mapDiscussion = (d) => ({
   id: d.id, classId: d.class_id, userId: d.user_id, authorRole: d.author_role,
   authorName: d.author_name || (d.author_role === 'teacher' ? '教师' : '学员'),
   title: d.title, content: d.content || '', createdAt: d.created_at, replyCount: Number(d.reply_count || 0),
+  pinned: !!Number(d.pinned || 0), essence: !!Number(d.essence || 0),
+  likeCount: Number(d.like_count || 0), liked: !!Number(d.liked || 0),
 });
-async function listDiscussions(classId, limit = 20) {
+async function listDiscussions(classId, limit = 20, likerRole = 'student', userId = 0) {
   const rows = await q(
     `SELECT d.*, COALESCE(u.name, au.name) AS author_name,
-            (SELECT COUNT(*) FROM integration_discussion_reply r WHERE r.discussion_id=d.id) AS reply_count
+            (SELECT COUNT(*) FROM integration_discussion_reply r WHERE r.discussion_id=d.id) AS reply_count,
+            (SELECT COUNT(*) FROM integration_discussion_like l WHERE l.discussion_id=d.id) AS like_count,
+            (SELECT COUNT(*) FROM integration_discussion_like l WHERE l.discussion_id=d.id AND l.liker_role=? AND l.user_id=?) AS liked
        FROM integration_discussion d
        LEFT JOIN users u ON d.author_role='student' AND u.id=d.user_id
        LEFT JOIN admin_users au ON d.author_role='teacher' AND au.id=d.user_id
-      WHERE d.class_id=? ORDER BY d.id DESC LIMIT ?`, [classId, Number(limit)]);
+      WHERE d.class_id=? ORDER BY d.pinned DESC, d.essence DESC, d.id DESC LIMIT ?`, [likerRole, Number(userId || 0), classId, Number(limit)]);
   return rows.map(mapDiscussion);
 }
 async function getDiscussionDetail(discussionId, role, uid) {
   const d = await q1(
-    `SELECT d.*, COALESCE(u.name, au.name) AS author_name, 0 AS reply_count
+    `SELECT d.*, COALESCE(u.name, au.name) AS author_name, 0 AS reply_count,
+            (SELECT COUNT(*) FROM integration_discussion_like l WHERE l.discussion_id=d.id) AS like_count,
+            (SELECT COUNT(*) FROM integration_discussion_like l WHERE l.discussion_id=d.id AND l.liker_role=? AND l.user_id=?) AS liked
        FROM integration_discussion d
        LEFT JOIN users u ON d.author_role='student' AND u.id=d.user_id
        LEFT JOIN admin_users au ON d.author_role='teacher' AND au.id=d.user_id
-      WHERE d.id=?`, [discussionId]);
+      WHERE d.id=?`, [role, Number(uid || 0), discussionId]);
   if (!d) return { status: 404, msg: '讨论不存在' };
   if (role === 'teacher') {
     const own = await classOwnedBy(d.class_id, uid);
@@ -644,17 +693,61 @@ async function listPollsWithResults(classId, userId = null) {
     let total = 0;
     vrows.forEach((v) => { counts[v.option_index] = Number(v.n); total += Number(v.n); });
     let myVote = null;
+    let myVoted = false;
     if (userId != null) {
       const mv = await q1('SELECT option_index FROM integration_poll_vote WHERE poll_id=? AND user_id=?', [p.id, userId]);
-      if (mv) myVote = mv.option_index;
+      if (mv) { myVoted = true; myVote = Number(mv.option_index); }
     }
+    const anonymous = !!Number(p.anonymous || 0);
     out.push({
       id: p.id, classId: p.class_id, question: p.question, status: p.status, createdAt: p.created_at,
+      anonymous,
       options: options.map((text, i) => ({ text, votes: counts[i] || 0, percent: total ? Math.round(((counts[i] || 0) / total) * 100) : 0 })),
-      totalVotes: total, myVote,
+      totalVotes: total, myVote: anonymous ? null : myVote, myVoted,
     });
   }
   return out;
+}
+
+async function listRushesWithResponses(classId, limit = 5) {
+  const rows = await q('SELECT * FROM integration_rush WHERE class_id=? ORDER BY id DESC LIMIT ?', [classId, Number(limit)]);
+  const out = [];
+  for (const r of rows) {
+    const resp = await q(
+      `SELECT rr.user_id, rr.rank_no, rr.responded_at, u.name FROM integration_rush_response rr
+         JOIN users u ON u.id=rr.user_id WHERE rr.rush_id=? ORDER BY rr.rank_no`, [r.id]);
+    const startMs = new Date(String(r.created_at).replace(' ', 'T')).getTime();
+    out.push({
+      id: r.id, classId: r.class_id, question: r.question, status: r.status,
+      createdAt: r.created_at, closedAt: r.closed_at || null,
+      respondedCount: resp.length,
+      responses: resp.map((x) => ({
+        rank: x.rank_no, userId: x.user_id, name: x.name || `学员${x.user_id}`,
+        respondedAt: x.responded_at,
+        elapsedMs: Number.isFinite(startMs) ? Math.max(0, new Date(String(x.responded_at).replace(' ', 'T')).getTime() - startMs) : 0,
+      })),
+    });
+  }
+  return out;
+}
+
+async function getRushDetail(rushId) {
+  const r = await q1('SELECT * FROM integration_rush WHERE id=?', [rushId]);
+  if (!r) return null;
+  const resp = await q(
+    `SELECT rr.user_id, rr.rank_no, rr.responded_at, u.name FROM integration_rush_response rr
+       JOIN users u ON u.id=rr.user_id WHERE rr.rush_id=? ORDER BY rr.rank_no`, [rushId]);
+  const startMs = new Date(String(r.created_at).replace(' ', 'T')).getTime();
+  return {
+    id: r.id, classId: r.class_id, question: r.question, status: r.status,
+    createdAt: r.created_at, closedAt: r.closed_at || null,
+    respondedCount: resp.length,
+    responses: resp.map((x) => ({
+      rank: x.rank_no, userId: x.user_id, name: x.name || `学员${x.user_id}`,
+      respondedAt: x.responded_at,
+      elapsedMs: Number.isFinite(startMs) ? Math.max(0, new Date(String(x.responded_at).replace(' ', 'T')).getTime() - startMs) : 0,
+    })),
+  };
 }
 
 async function listClassTaskPoints(classId, userId = null) {
@@ -1136,6 +1229,14 @@ app.get('/api/student/overview', auth('student'), asyncH(async (req, res) => {
        JOIN integration_class_member m ON m.class_id=s.class_id AND m.user_id=?
       WHERE s.status='open' AND s.expires_at > NOW()
       ORDER BY s.id DESC`, [uid, uid]);
+  const activeRushes = await q(
+    `SELECT r.id, r.class_id, r.question, r.created_at, c.name AS class_name,
+            (SELECT COUNT(*) FROM integration_rush_response rr WHERE rr.rush_id=r.id) AS responded_count,
+            (SELECT rr.rank_no FROM integration_rush_response rr WHERE rr.rush_id=r.id AND rr.user_id=?) AS my_rank
+       FROM integration_rush r
+       JOIN integration_class c ON c.id=r.class_id
+       JOIN integration_class_member m ON m.class_id=r.class_id AND m.user_id=?
+      WHERE r.status='open' ORDER BY r.id DESC`, [uid, uid]);
   const pendingQuizzes = await q(
     `SELECT q.id, q.class_id, q.title, q.pass_score, c.name AS class_name
        FROM integration_quiz q
@@ -1176,6 +1277,7 @@ app.get('/api/student/overview', auth('student'), asyncH(async (req, res) => {
       pendingExamCount: pendingExams.length,
     },
     activeSignins: active.map((a) => ({ id: a.id, classId: a.class_id, className: a.class_name, title: a.title, expiresAt: a.expires_at, signed: !!a.signed })),
+    activeRushes: activeRushes.map((r) => ({ id: r.id, classId: r.class_id, className: r.class_name, question: r.question, respondedCount: Number(r.responded_count || 0), myRank: r.my_rank == null ? null : Number(r.my_rank), myResponded: r.my_rank != null, startedAt: r.created_at })),
     pendingQuizzes: pendingQuizzes.map((z) => ({ id: z.id, classId: z.class_id, className: z.class_name, title: z.title, passScore: z.pass_score })),
     pendingHomeworks: pendingHomeworks.map((h) => ({ id: h.id, classId: h.class_id, className: h.class_name, title: h.title, deadline: h.deadline })),
     pendingExams: pendingExams.map((e) => ({ id: e.id, classId: e.class_id, className: e.class_name, title: e.title, endAt: e.end_at })),
@@ -1259,7 +1361,11 @@ app.get('/api/student/classes/:id', auth('student'), asyncH(async (req, res) => 
     homeworks.push(hw);
   }
   const polls = await listPollsWithResults(classId, uid);
-  const discussions = await listDiscussions(classId);
+  const discussions = await listDiscussions(classId, 20, 'student', uid);
+  const rushes = (await listRushesWithResponses(classId)).map((r) => {
+    const mine = r.responses.find((x) => x.userId === uid);
+    return { ...r, myRank: mine ? mine.rank : null, myResponded: !!mine };
+  });
   const exams = await listStudentExams(classId, uid);
   res.json({
     cls,
@@ -1269,6 +1375,7 @@ app.get('/api/student/classes/:id', auth('student'), asyncH(async (req, res) => 
     homeworks,
     polls,
     discussions,
+    rushes,
     signins: signins.map((s) => ({ ...s, expiresAt: s.expires_at, active: !!Number(s.active), signed: !!Number(s.signed) })),
   });
 }));
@@ -1684,7 +1791,11 @@ app.post('/api/student/polls/:id/vote', auth('student'), asyncH(async (req, res)
   const existed = await q1('SELECT 1 AS x FROM integration_poll_vote WHERE poll_id=? AND user_id=?', [pollId, uid]);
   if (existed) return res.status(409).json({ error: '你已经投过票了' });
   await q('INSERT INTO integration_poll_vote (poll_id, user_id, option_index) VALUES (?,?,?)', [pollId, uid, idx]);
-  await addEvent({ userId: uid, role: 'student', classId: poll.class_id, eventType: 'poll_vote', payload: { pollId, question: poll.question, optionIndex: idx, optionText: options[idx] } });
+  const anonVote = !!Number(poll.anonymous || 0);
+  await addEvent({
+    userId: uid, role: 'student', classId: poll.class_id, eventType: 'poll_vote',
+    payload: anonVote ? { pollId, question: poll.question, anonymous: true } : { pollId, question: poll.question, optionIndex: idx, optionText: options[idx] },
+  });
   const results = (await listPollsWithResults(poll.class_id, uid)).find((x) => x.id === pollId);
   res.json({ ok: true, poll: results });
 }));
@@ -1720,6 +1831,48 @@ app.post('/api/student/discussions/:id/reply', auth('student'), asyncH(async (re
   const r = await q('INSERT INTO integration_discussion_reply (discussion_id, user_id, author_role, content) VALUES (?,?,?,?)', [discId, uid, 'student', content]);
   await addEvent({ userId: uid, role: 'student', classId: d.class_id, eventType: 'discussion_reply', payload: { discussionId: discId, title: d.title } });
   res.json({ ok: true, id: r.insertId });
+}));
+
+app.post('/api/student/discussions/:id/like', auth('student'), asyncH(async (req, res) => {
+  const uid = req.user.uid;
+  const discId = Number(req.params.id);
+  const d = await q1('SELECT * FROM integration_discussion WHERE id=?', [discId]);
+  if (!d) return res.status(404).json({ error: '讨论不存在' });
+  const member = await q1('SELECT 1 AS ok FROM integration_class_member WHERE class_id=? AND user_id=?', [d.class_id, uid]);
+  if (!member) return res.status(403).json({ error: '你不在该班级中' });
+  const ex = await q1("SELECT 1 AS x FROM integration_discussion_like WHERE discussion_id=? AND liker_role='student' AND user_id=?", [discId, uid]);
+  if (ex) await q("DELETE FROM integration_discussion_like WHERE discussion_id=? AND liker_role='student' AND user_id=?", [discId, uid]);
+  else {
+    await q("INSERT INTO integration_discussion_like (discussion_id, liker_role, user_id) VALUES (?,?,?)", [discId, 'student', uid]);
+    await addEvent({ userId: uid, role: 'student', classId: d.class_id, eventType: 'discussion_like', payload: { discussionId: discId, title: d.title } });
+  }
+  const cnt = await q1('SELECT COUNT(*) AS n FROM integration_discussion_like WHERE discussion_id=?', [discId]);
+  res.json({ ok: true, liked: !ex, likeCount: Number(cnt?.n || 0) });
+}));
+
+app.post('/api/student/rush/:id/respond', auth('student'), asyncH(async (req, res) => {
+  const uid = req.user.uid;
+  const rushId = Number(req.params.id);
+  const rush0 = await q1('SELECT * FROM integration_rush WHERE id=?', [rushId]);
+  if (!rush0) return res.status(404).json({ error: '抢答不存在' });
+  const member = await q1('SELECT 1 AS ok FROM integration_class_member WHERE class_id=? AND user_id=?', [rush0.class_id, uid]);
+  if (!member) return res.status(403).json({ error: '你不在该班级中' });
+  const result = await withTx(async (conn) => {
+    const [[rush]] = await conn.query('SELECT * FROM integration_rush WHERE id=? FOR UPDATE', [rushId]);
+    if (!rush) return { status: 404, msg: '抢答不存在' };
+    if (rush.status !== 'open') return { status: 409, msg: '抢答已结束' };
+    const [[dup]] = await conn.query('SELECT rank_no FROM integration_rush_response WHERE rush_id=? AND user_id=?', [rushId, uid]);
+    if (dup) return { ok: true, already: true, rank: Number(dup.rank_no), question: rush.question, classId: rush.class_id };
+    const [[mx]] = await conn.query('SELECT COALESCE(MAX(rank_no),0)+1 AS next FROM integration_rush_response WHERE rush_id=?', [rushId]);
+    const next = Number(mx.next);
+    await conn.query('INSERT INTO integration_rush_response (rush_id, user_id, rank_no) VALUES (?,?,?)', [rushId, uid, next]);
+    return { ok: true, already: false, rank: next, question: rush.question, classId: rush.class_id };
+  });
+  if (result.status) return res.status(result.status).json({ error: result.msg });
+  if (!result.already) {
+    await addEvent({ userId: uid, role: 'student', classId: result.classId, eventType: 'rush_respond', payload: { rushId, question: result.question, rank: result.rank } });
+  }
+  res.json({ ok: true, rank: result.rank, already: !!result.already, rush: await getRushDetail(rushId) });
 }));
 
 // ---- 教师端 ----
@@ -1905,7 +2058,8 @@ app.get('/api/teacher/classes/:id', auth('teacher'), asyncH(async (req, res) => 
     homeworks.push(hw);
   }
   const polls = await listPollsWithResults(classId, null);
-  const discussions = await listDiscussions(classId);
+  const discussions = await listDiscussions(classId, 20, 'teacher', req.user.uid);
+  const rushes = await listRushesWithResponses(classId);
   const exams = await listTeacherExams(classId);
   const events = await recentEvents({ where: 'WHERE e.class_id=?', params: [classId], limit: 20 });
   res.json({
@@ -1919,6 +2073,7 @@ app.get('/api/teacher/classes/:id', auth('teacher'), asyncH(async (req, res) => 
     homeworks,
     polls,
     discussions,
+    rushes,
     signins,
     events,
   });
@@ -2424,10 +2579,11 @@ app.post('/api/teacher/classes/:id/polls', auth('teacher'), asyncH(async (req, r
   while (options.length && !options[options.length - 1]) options.pop();
   if (options.length < 2 || options.some((o) => !o)) return res.status(400).json({ error: '至少填写 2 个非空选项' });
   if (options.length > 6) return res.status(400).json({ error: '最多 6 个选项' });
-  const r = await q('INSERT INTO integration_poll (class_id, teacher_id, question, options) VALUES (?,?,?,?)', [classId, req.user.uid, question, JSON.stringify(options)]);
+  const anonymous = req.body?.anonymous === true || req.body?.anonymous === 1 || req.body?.anonymous === '1' ? 1 : 0;
+  const r = await q('INSERT INTO integration_poll (class_id, teacher_id, question, options, anonymous) VALUES (?,?,?,?,?)', [classId, req.user.uid, question, JSON.stringify(options), anonymous]);
   const pollId = r.insertId;
-  await addEvent({ userId: req.user.uid, role: 'teacher', classId, eventType: 'poll_create', payload: { pollId, question, options: options.length } });
-  res.json({ ok: true, poll: { id: pollId, classId, question, status: 'open', options: options.map((text) => ({ text, votes: 0, percent: 0 })), totalVotes: 0, myVote: null } });
+  await addEvent({ userId: req.user.uid, role: 'teacher', classId, eventType: 'poll_create', payload: { pollId, question, options: options.length, anonymous: !!anonymous } });
+  res.json({ ok: true, poll: { id: pollId, classId, question, status: 'open', anonymous: !!anonymous, options: options.map((text) => ({ text, votes: 0, percent: 0 })), totalVotes: 0, myVote: null, myVoted: false } });
 }));
 
 app.post('/api/teacher/polls/:id/status', auth('teacher'), asyncH(async (req, res) => {
@@ -2487,6 +2643,45 @@ app.post('/api/teacher/discussions/:id/reply', auth('teacher'), asyncH(async (re
   res.json({ ok: true, id: r.insertId });
 }));
 
+app.post('/api/teacher/discussions/:id/like', auth('teacher'), asyncH(async (req, res) => {
+  const uid = req.user.uid;
+  const discId = Number(req.params.id);
+  const d = await q1('SELECT * FROM integration_discussion WHERE id=?', [discId]);
+  if (!d) return res.status(404).json({ error: '讨论不存在' });
+  const own = await classOwnedBy(d.class_id, uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  const ex = await q1("SELECT 1 AS x FROM integration_discussion_like WHERE discussion_id=? AND liker_role='teacher' AND user_id=?", [discId, uid]);
+  if (ex) await q("DELETE FROM integration_discussion_like WHERE discussion_id=? AND liker_role='teacher' AND user_id=?", [discId, uid]);
+  else {
+    await q("INSERT INTO integration_discussion_like (discussion_id, liker_role, user_id) VALUES (?,?,?)", [discId, 'teacher', uid]);
+    await addEvent({ userId: uid, role: 'teacher', classId: d.class_id, eventType: 'discussion_like', payload: { discussionId: discId, title: d.title } });
+  }
+  const cnt = await q1('SELECT COUNT(*) AS n FROM integration_discussion_like WHERE discussion_id=?', [discId]);
+  res.json({ ok: true, liked: !ex, likeCount: Number(cnt?.n || 0) });
+}));
+
+app.post('/api/teacher/discussions/:id/mark', auth('teacher'), asyncH(async (req, res) => {
+  const discId = Number(req.params.id);
+  const d = await q1('SELECT * FROM integration_discussion WHERE id=?', [discId]);
+  if (!d) return res.status(404).json({ error: '讨论不存在' });
+  const own = await classOwnedBy(d.class_id, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  const { pinned, essence } = req.body || {};
+  if (pinned !== undefined && typeof pinned !== 'boolean') return res.status(400).json({ error: '置顶参数不正确' });
+  if (essence !== undefined && typeof essence !== 'boolean') return res.status(400).json({ error: '精华参数不正确' });
+  if (pinned === undefined && essence === undefined) return res.status(400).json({ error: '请提供要修改的标记' });
+  const nextPinned = pinned === undefined ? Number(d.pinned || 0) : (pinned ? 1 : 0);
+  const nextEssence = essence === undefined ? Number(d.essence || 0) : (essence ? 1 : 0);
+  await q('UPDATE integration_discussion SET pinned=?, essence=? WHERE id=?', [nextPinned, nextEssence, discId]);
+  if (pinned !== undefined && nextPinned !== Number(d.pinned || 0)) {
+    await addEvent({ userId: req.user.uid, role: 'teacher', classId: d.class_id, eventType: 'discussion_pin', payload: { discussionId: discId, title: d.title, pinned: !!nextPinned } });
+  }
+  if (essence !== undefined && nextEssence !== Number(d.essence || 0)) {
+    await addEvent({ userId: req.user.uid, role: 'teacher', classId: d.class_id, eventType: 'discussion_essence', payload: { discussionId: discId, title: d.title, essence: !!nextEssence } });
+  }
+  res.json({ ok: true, pinned: !!nextPinned, essence: !!nextEssence });
+}));
+
 app.delete('/api/teacher/discussions/:id', auth('teacher'), asyncH(async (req, res) => {
   const discId = Number(req.params.id);
   const d = await q1('SELECT * FROM integration_discussion WHERE id=?', [discId]);
@@ -2494,6 +2689,7 @@ app.delete('/api/teacher/discussions/:id', auth('teacher'), asyncH(async (req, r
   const own = await classOwnedBy(d.class_id, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
   await q('DELETE FROM integration_discussion_reply WHERE discussion_id=?', [discId]);
+  await q('DELETE FROM integration_discussion_like WHERE discussion_id=?', [discId]);
   await q('DELETE FROM integration_discussion WHERE id=?', [discId]);
   await addEvent({ userId: req.user.uid, role: 'teacher', classId: d.class_id, eventType: 'discussion_delete', payload: { discussionId: discId, title: d.title } });
   res.json({ ok: true });
@@ -2563,6 +2759,92 @@ app.post('/api/teacher/classes/:id/pick', auth('teacher'), asyncH(async (req, re
 app.get('/api/teacher/events', auth('teacher'), asyncH(async (req, res) => {
   const limit = Math.min(100, Number(req.query.limit || 30));
   res.json({ events: await recentEvents({ limit }) });
+}));
+
+// ---- 课堂抢答（v0.0.8） ----
+app.post('/api/teacher/classes/:id/rush', auth('teacher'), asyncH(async (req, res) => {
+  const classId = Number(req.params.id);
+  const own = await classOwnedBy(classId, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  const question = String(req.body?.question || '').trim().slice(0, 240);
+  if (!question) return res.status(400).json({ error: '请输入抢答题目' });
+  await q("UPDATE integration_rush SET status='closed', closed_at=NOW(3) WHERE class_id=? AND status='open'", [classId]);
+  const r = await q('INSERT INTO integration_rush (class_id, teacher_id, question) VALUES (?,?,?)', [classId, req.user.uid, question]);
+  await addEvent({ userId: req.user.uid, role: 'teacher', classId, eventType: 'rush_create', payload: { rushId: r.insertId, question } });
+  res.json({ ok: true, id: r.insertId, rush: await getRushDetail(r.insertId) });
+}));
+
+app.get('/api/teacher/rush/:id', auth('teacher'), asyncH(async (req, res) => {
+  const rush = await getRushDetail(Number(req.params.id));
+  if (!rush) return res.status(404).json({ error: '抢答不存在' });
+  const own = await classOwnedBy(rush.classId, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  res.json({ rush });
+}));
+
+app.post('/api/teacher/rush/:id/close', auth('teacher'), asyncH(async (req, res) => {
+  const rushId = Number(req.params.id);
+  const rush = await getRushDetail(rushId);
+  if (!rush) return res.status(404).json({ error: '抢答不存在' });
+  const own = await classOwnedBy(rush.classId, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  if (rush.status === 'open') {
+    await q("UPDATE integration_rush SET status='closed', closed_at=NOW(3) WHERE id=?", [rushId]);
+    await addEvent({ userId: req.user.uid, role: 'teacher', classId: rush.classId, eventType: 'rush_close', payload: { rushId, question: rush.question } });
+  }
+  res.json({ ok: true, rush: await getRushDetail(rushId) });
+}));
+
+app.delete('/api/teacher/rush/:id', auth('teacher'), asyncH(async (req, res) => {
+  const rushId = Number(req.params.id);
+  const rush = await getRushDetail(rushId);
+  if (!rush) return res.status(404).json({ error: '抢答不存在' });
+  const own = await classOwnedBy(rush.classId, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  if (rush.respondedCount > 0) return res.status(400).json({ error: '已有学员参与抢答，不能删除' });
+  await q('DELETE FROM integration_rush WHERE id=?', [rushId]);
+  await addEvent({ userId: req.user.uid, role: 'teacher', classId: rush.classId, eventType: 'rush_delete', payload: { rushId, question: rush.question } });
+  res.json({ ok: true });
+}));
+
+// ---- 课堂投屏只读端（v0.0.8，凭班级码只读访问） ----
+app.get('/api/screen/:classId', asyncH(async (req, res) => {
+  const classId = Number(req.params.classId);
+  const key = String(req.query.key || '').trim().toUpperCase();
+  const cls = await q1(
+    `SELECT c.id, c.name, c.term, c.invite_code, au.name AS teacher_name
+       FROM integration_class c LEFT JOIN admin_users au ON au.id=c.teacher_id WHERE c.id=?`, [classId]);
+  if (!cls) return res.status(404).json({ error: '班级不存在' });
+  if (!key || key !== String(cls.invite_code || '').toUpperCase()) return res.status(403).json({ error: '投屏口令错误' });
+  const totalMembers = Number((await q1('SELECT COUNT(*) AS n FROM integration_class_member WHERE class_id=?', [classId]))?.n || 0);
+  const s = await q1("SELECT * FROM integration_signin WHERE class_id=? AND status='open' AND expires_at > NOW() ORDER BY id DESC LIMIT 1", [classId]);
+  let signin = null;
+  if (s) {
+    const recs = await q('SELECT r.user_id, u.name, r.signed_at FROM integration_signin_record r JOIN users u ON u.id=r.user_id WHERE r.signin_id=? ORDER BY r.signed_at', [s.id]);
+    const url = signinUrl(s.code);
+    signin = {
+      id: s.id, title: s.title, code: s.code, expiresAt: s.expires_at,
+      signedCount: recs.length, records: recs.map((x) => ({ name: x.name, signedAt: x.signed_at })).slice(0, 30),
+      signinUrl: url, qrDataUrl: await qrDataUrl(url),
+    };
+  }
+  const rushes = await listRushesWithResponses(classId, 3);
+  const rush = rushes.find((r) => r.status === 'open') || rushes[0] || null;
+  const polls = await listPollsWithResults(classId, null);
+  const poll = polls.find((p) => p.status === 'open') || polls[0] || null;
+  const qz = await q1("SELECT * FROM integration_quiz WHERE class_id=? AND status='open' ORDER BY id DESC LIMIT 1", [classId]);
+  let quiz = null;
+  if (qz) {
+    const stats = await q1('SELECT COUNT(*) AS n, AVG(score) AS avg_score FROM integration_quiz_submission WHERE quiz_id=?', [qz.id]);
+    const passed = await q1('SELECT COUNT(*) AS n FROM integration_quiz_submission WHERE quiz_id=? AND score>=?', [qz.id, qz.pass_score]);
+    quiz = { id: qz.id, title: qz.title, passScore: qz.pass_score, questionCount: mapQuiz(qz).questionCount, submittedCount: Number(stats?.n || 0), avgScore: stats && stats.n ? Math.round(Number(stats.avg_score)) : null, passCount: Number(passed?.n || 0) };
+  }
+  res.json({
+    className: cls.name, term: cls.term || '本学期', teacherName: cls.teacher_name || '任课教师',
+    serverTime: new Date().toISOString(), totalMembers,
+    signin, rush, poll, quiz,
+    discussions: await listDiscussions(classId, 4, 'student', 0),
+  });
 }));
 
 // ---- 静态前端 ----

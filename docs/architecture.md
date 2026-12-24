@@ -36,8 +36,8 @@
 | 后台权限 / 多租户 / 代码生成 | ruoyi-vue-pro | 可选脚手架 |
 | 班级与学期 | 自研薄层 integration | 已实现（v0.0.3：建班 / 班级码 / 成员 / 课程绑定） |
 | 任务点完成规则 | 自研薄层（读 PlayEdu 学习记录 + 测验 / 作业 / 考试成绩） | 已实现（v0.0.3：视频课时看完 / 整门课完成；v0.0.4：随堂测验及格；v0.0.5：作业批改达到及格线；v0.0.6：正式考试达到及格线） |
-| 签到（扫码/数字/手势/定位）、选人、抢答、投屏 | 自研薄层 | 部分实现（v0.0.3 数字签到 + 随机选人；v0.0.4 二维码扫码签到 + 随堂测验；v0.0.5 课堂投票 + 主题讨论；手势/定位签到、抢答、投屏待开发） |
-| 作业 / 投票 / 讨论 | 自研薄层（集成 SurveyKing 考试引擎前的轻量自研实现） | 已实现（v0.0.5：作业发布 / 提交 / 批改 / 任务点；单选实名投票与实时结果；师生主题讨论与回复；作业附件与讨论增强待开发） |
+| 签到（扫码/数字/手势/定位）、选人、抢答、投屏 | 自研薄层 | 大部分已实现（v0.0.3 数字签到 + 随机选人；v0.0.4 二维码扫码签到 + 随堂测验；v0.0.8 课堂抢答与事务原子排名 + 免登录投屏只读端；手势 / 定位签到、随机分组待开发） |
+| 作业 / 投票 / 讨论 | 自研薄层（集成 SurveyKing 考试引擎前的轻量自研实现） | 已实现（v0.0.5：作业发布 / 提交 / 批改 / 任务点；单选实名投票与实时结果；师生主题讨论与回复；v0.0.8：匿名投票、讨论点赞 / 置顶 / 精华；作业附件待开发） |
 | 统一学情事件表 / 预警 / 成绩合成 | 自研薄层 | 部分实现（v0.0.3：learn_event 与双端动态流；v0.0.4：综合成绩 40/30/30 与三级学情预警；预警推送 / 成绩导出待开发） |
 | 统一账号 / 单点登录 | 自研薄层 | 部分实现（v0.0.3：统一登录入口、复用 PlayEdu 账号与角色分流；v0.0.6：工作台内考试全程免 SurveyKing 账号——集成服务用管理员账号调引擎接口；SurveyKing 原生站点逐用户免密 SSO 待做） |
 | 通知公告 / 课程群聊 | 自研或接入微信服务号 | 待开发 |
@@ -85,10 +85,10 @@
 - 所有行为写入统一事件表 `learn_event`，学情大盘、预警、成绩合成只读这张表。
 - v0.0.7：班级有非草稿正式考试时综合成绩 = 任务点 30% + 签到 20% + 进度 20% + 考试 30%（无考试保留 40/30/30）；考试平均分按已批改考试折算百分制，待批改不计入并在学员行显示「+待批改」。
 
-### Phase 4 · 课堂互动薄层（v0.0.3 数字签到 + 随机选人；v0.0.4 二维码签到 + 随堂测验自动判分；v0.0.5 作业 + 课堂投票 + 主题讨论）
-- 独立模块（建议 Spring Boot + WebSocket 或 Node/Go 轻服务），不侵入 PlayEdu。
-- 能力：4 种签到（二维码/数字/手势/定位）、随机选人、抢答、投票（复用 SurveyKing 问卷）、随堂测（复用 SurveyKing 题库）、分组、投屏端。
-- 每次活动一个 session 状态机；投屏端只是同一 session 的只读视图。
+### Phase 4 · 课堂互动薄层（v0.0.3 数字签到 + 随机选人；v0.0.4 二维码签到 + 随堂测验自动判分；v0.0.5 作业 + 课堂投票 + 主题讨论；v0.0.8 抢答 + 匿名投票 + 讨论点赞·置顶·精华 + 投屏只读端）
+- 独立模块（当前落地为 Node 22 + Express + MySQL 轻服务，不侵入 PlayEdu）。
+- 能力：数字 / 二维码签到、随机选人、课堂抢答（行锁原子排名、实时榜单）、投票（实名 / 匿名，实时票数）、随堂测验（自动判分）、主题讨论（回复 / 点赞 / 置顶 / 精华）、投屏只读端（凭班级码免登录查看签到 / 抢答 / 投票 / 测验 / 讨论，每 2 秒轮询）；手势 / 定位签到、分组待开发。
+- 每次活动有状态机；v0.0.8 投屏端通过公开只读接口 `GET /api/screen/:classId?key=<班级码>` 读取同一份班级数据，不返回班级码与成员隐私字段，写操作仍须教师 / 学员登录。
 
 ### Phase 5 · AI 编排
 - 每门课在 RAGFlow 建一个知识库（课件/讲义入库），AI 助教只答本课内容并带引用。
@@ -135,20 +135,21 @@ CREATE TABLE learn_event (
 );
 ```
 
-### 已落地实现（v0.0.3 / v0.0.4 / v0.0.5 / v0.0.6 / v0.0.7）
+### 已落地实现（v0.0.3 / v0.0.4 / v0.0.5 / v0.0.6 / v0.0.7 / v0.0.8）
 
 - 服务代码：`integration/server/src/index.js`（Node 22 + Express + MySQL + qrcode，端口 9705）；前端 `integration/web/`
 - 网关入口：`portal.study.localhost:8088`（compose 服务名 `integration`）
-- 自动建表（17 张 `integration_*` + `learn_event`，均在 `playedu` 库，与 PlayEdu 同库不同表）：`integration_class`、`integration_class_member`、`integration_class_course`、`integration_task_point`（source：playedu_hour / playedu_course / integration_quiz / integration_homework / integration_exam）、`integration_quiz`、`integration_quiz_submission`、`integration_homework`、`integration_homework_submission`、`integration_poll`、`integration_poll_vote`、`integration_discussion`、`integration_discussion_reply`、`integration_signin`、`integration_signin_record`、`integration_exam`、`integration_exam_attempt`、`integration_exam_submission`、`learn_event`
+- 自动建表（20 张 `integration_*` + `learn_event`，均在 `playedu` 库，与 PlayEdu 同库不同表）：`integration_class`、`integration_class_member`、`integration_class_course`、`integration_task_point`（source：playedu_hour / playedu_course / integration_quiz / integration_homework / integration_exam）、`integration_quiz`、`integration_quiz_submission`、`integration_homework`、`integration_homework_submission`、`integration_poll`、`integration_poll_vote`、`integration_discussion`、`integration_discussion_reply`、`integration_discussion_like`、`integration_rush`、`integration_rush_response`、`integration_signin`、`integration_signin_record`、`integration_exam`、`integration_exam_attempt`、`integration_exam_submission`、`learn_event`
 - v0.0.4 新增：签到二维码与自动签到、随堂测验（自动判分 / 任务点 / 状态切换）、综合成绩 40/30/30 与学情预警
 - v0.0.5 新增：作业（发布 / 提交 / 重交 / 批改 / 作业任务点 / 结束重开 / 删除保护）、课堂投票（单选实名 / 实时票数与占比 / 结束重开 / 删除保护）、主题讨论（师生发帖 / 回复 / 教师级联删除）；移动端顶栏压扁问题修复
 - v0.0.6 新增：正式考试（SurveyKing 引擎建卷 / 发布 / 自动判分 / 成绩回流 / 标准答案与逐题复盘 / 重置重考 / 考试任务点 / 防泄题）；环境变量 `SURVEYKING_URL`、`SURVEYKING_ADMIN_USER`、`SURVEYKING_ADMIN_PASSWORD`
 - v0.0.7 新增（无新增表 / 环境变量，启动自动幂等迁移）：简答题与人工阅卷（全简答本地托管、混合卷仅客观题交 SurveyKing）、切屏计数与提示、教师单场成绩 CSV 导出、四维综合成绩与考试平均分预警；顺手修复管理员登录误触前台失败限速、长弹窗无法滚动与移动端教师班级页横向溢出。新增接口 `POST /api/student/exams/:id/integrity`、`POST /api/teacher/exams/:id/grade`、`GET /api/teacher/exams/:id/export.csv`；新增事件 `exam_grade`
-- 接口与验收细节见 `integration/README.md`、`docs/integration-acceptance.md`、`docs/classroom-interaction-acceptance.md`、`docs/assignment-poll-discussion-acceptance.md`、`docs/surveyking-exam-acceptance.md`、`docs/exam-subjective-integrity-acceptance.md`
+- v0.0.8 新增（无新增环境变量，启动自动建 3 张表并幂等迁移 `integration_poll.anonymous`、`integration_discussion.pinned / essence`）：课堂抢答（`integration_rush` / `integration_rush_response`，事务行锁原子排名，实时榜单每 2 秒轮询）、匿名投票（不返回 `myVote`、事件不记录选项）、讨论点赞（教师 / 学员身份隔离）与教师置顶 / 精华、免登录投屏只读端（`/#/screen/<classId>?key=<班级码>` + `GET /api/screen/:classId?key=CODE`，2 秒轮询）；顺手修复匿名投票事件泄露选项与移动端弹窗标题栏挤压。新增事件 `discussion_like / discussion_pin / discussion_essence / rush_create / rush_respond / rush_close / rush_delete`
+- 接口与验收细节见 `integration/README.md`、`docs/integration-acceptance.md`、`docs/classroom-interaction-acceptance.md`、`docs/assignment-poll-discussion-acceptance.md`、`docs/surveyking-exam-acceptance.md`、`docs/exam-subjective-integrity-acceptance.md`、`docs/classroom-interaction-ii-acceptance.md`
 
 ## 6. 已知缺口与风险
 
-- 课堂互动（签到/选人/抢答/投屏）没有任何可商用开源现成件，必须自研，是差异化也是最大工作量。
+- 课堂互动（签到 / 选人 / 抢答 / 投票讨论 / 投屏）没有可直接复用的全量可商用开源现成件，主要由自研薄层承接；v0.0.8 已补齐抢答、匿名投票、讨论点赞·置顶·精华与投屏只读端，手势 / 定位签到、随机分组与通知推送仍待开发；投屏端为凭班级码的只读页面，不提供写操作与登录态。
 - v0.0.6 / v0.0.7 正式考试：客观题自动判分、简答题本地人工阅卷；题库抽题 / 选项乱序 / 多次作答取最高分、填空 / 计算 / 编程题型、离线防作弊未接入（切屏监测仅记录与提示，不强制交卷）；全简答不建 SurveyKing 项目，混合卷在 SurveyKing 侧仅包含客观题；工作台内免 SurveyKing 账号，但尚未做逐用户 SSO 直达原生站点；integration 需配置与卷王一致的管理员账号密码。
 - PlayEdu 开源版没有考试、没有文档预览，正好由 SurveyKing 与 kkFileView 补，但「课程页嵌入」需要自己写前端插件或走网关跳转。
 - SurveyKing 官方 Docker 镜像默认内置 H2（单机演示够用），多实例/备份请按官方文档切 MySQL。
