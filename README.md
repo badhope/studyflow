@@ -27,7 +27,8 @@ xuexitong-platform/
 │   └── runbook.md            # 启动、验证、可选组件、FAQ
 ├── integration/              # 自研薄层（班级/任务点/课堂互动/埋点/统一账号）占位
 ├── scripts/
-│   └── run-surveyking-local.sh  # 无 Docker 时本地构建并启动 SurveyKing（已验证可用）
+│   ├── run-surveyking-local.sh  # 无 Docker 时本地构建并启动 SurveyKing（已验证可用）
+│   └── local/s3-adapter.js      # 本地演示用 S3 适配层（补 s3rver 缺失的 ACL / aws-chunked / ListParts / Abort）
 └── Makefile
 ```
 
@@ -43,11 +44,12 @@ docker compose --profile core --profile live --profile gateway up -d   # 追加�
 |---|---|---|
 | 服务导航（网关） | http://localhost:8088 | — |
 | PlayEdu 管理后台 | http://localhost:9900 | `admin@playedu.xyz` / `playedu` |
-| PlayEdu 学员 PC / H5 | http://localhost:9800 / 9801 | 后台创建学员 |
+| PlayEdu 学员 PC / H5 | http://localhost:9800 / 9801 | 后台创建学员（演示账号见 runbook 第 6 节） |
 | SurveyKing 卷王 | http://localhost:1991 | `admin` / `123456` |
 | kkFileView | http://localhost:8012 | — |
 | SRS | 1935 / 1985 / 8080 | — |
 | LiveKit | 7880 / 7881 / 7882udp | — |
+| S3 对象存储（RustFS） | 9000（API）/ 9001（控制台） | `.env` 的 `S3_ACCESS_KEY` / `S3_SECRET_KEY` |
 
 ## 当前状态（已完成）
 
@@ -58,8 +60,15 @@ docker compose --profile core --profile live --profile gateway up -d   # 追加�
 - [x] `docs/architecture.md` 能力映射、端口规划、5 阶段集成路线、自研薄层 DDL 草案
 - [x] `docs/runbook.md` 启动/验证/FAQ
 - [x] 本地验证：SurveyKing v1.13.0 用 H2 成功启动（HTTP 200，5.06s）
+- [x] **v0.0.2 无 Docker 本地直跑跑通核心链路**（2026-12-24，见 `docs/local-verification.md`）：
+  - [x] PlayEdu 后端 + 管理后台 / PC / H5 构建并启动，8 个演示资源、3 名学员、2 门课程走真实 API 写入
+  - [x] 修复 SurveyKing H2 1.4 → 2.x 初始化（登录恢复正常）、pnpm 11 allowBuilds、PC 端本地 vite 构建
+  - [x] compose 补 S3 对象存储（RustFS）+ 本地 s3rver 适配层，打通图片 / 视频上传与分片合并
+  - [x] 学员端视频播放完成并回传进度，课程进度 100%，管理端统计与 H5 同步生效
+  - [x] 8088 统一网关接入 PlayEdu 三端与 SurveyKing，截图入库 `docs/screenshots/`
 - [ ] 自研薄层 `integration/` 代码（下一步：统一账号 + 任务点 + 课堂互动）
 - [ ] 生产化：MySQL 替代 SurveyKing H2、HTTPS、域名、备份脚本
+- [ ] 在 Docker 环境实测 compose（含 RustFS）与 kkFileView / SRS / LiveKit / RAGFlow / ruoyi-vue-pro
 
 ## 关键约束（来自许可证）
 

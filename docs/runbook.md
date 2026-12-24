@@ -87,21 +87,83 @@ docker compose up -d
 - 它的后端默认端口 48080，前端 Nginx 默认 80；如与 RAGFlow 冲突，改它自己的 env 或只跑后端。
 - 它只提供权限/租户/代码生成底座，不含任何教学业务。
 
-## 6. 本地不开 Docker 的验证方式（SurveyKing）
+## 6. 本地不开 Docker 直跑（2026-12-24 实测通过）
 
-本环境没有 Docker，已用「源码构建 + 内置 H2 文件库」验证过 SurveyKing 能正常启动（详见 `scripts/run-surveyking-local.sh`）：
+本环境没有 Docker，已用「源码构建 + 本机 MySQL / nginx / Node」把核心链路完整跑通并验收：PlayEdu 三端（admin / pc / h5）+ 后端 API + SurveyKing 题库考试 + 本地 S3 存储 + 8088 统一网关。生产环境仍请用第 1 节的 compose。
+
+### 6.1 依赖
+
+- OpenJDK 17（PlayEdu 必须，路径 `/usr/lib/jvm/java-17-openjdk-amd64`）；SurveyKing 用 JDK 17 也可
+- MySQL 8.0，建库 `playedu`，`root@127.0.0.1` 密码与 `DB_PASS` 一致（默认 `playeduxyz`）
+- Node 22 + pnpm 11；Maven 3.9.9（配合 `deploy/maven-settings.xml` 阿里云镜像）
+- nginx（8088 网关 + 9800 / 9801 / 9900 三端静态托管与 `/api/` 反代）
+- 本地 S3：`s3rver`（npm 包）+ 适配层 `scripts/local/s3-adapter.js`
+
+### 6.2 构建命令
 
 ```bash
-bash scripts/run-surveyking-local.sh
-# 约 20 秒后：curl -I http://127.0.0.1:1991/
+export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 PATH=$JAVA_HOME/bin:$PATH
+MVN=~/.local/tools/apache-maven-3.9.9/bin/mvn
+
+# PlayEdu 后端（约 1 分钟，产物 playedu-api/playedu-api/target/playedu-api.jar）
+(cd apps/playedu/playedu-api && $MVN -s ../../../deploy/maven-settings.xml -B -Dmaven.test.skip=true package)
+
+# PlayEdu 三个前端（VITE_APP_URL=/api/；三端均带 pnpm-workspace.yaml 的 allowBuilds，pnpm 11 才不会拦截 esbuild/swc 构建脚本）
+(cd apps/playedu/playedu-admin && pnpm install --registry=https://registry.npmmirror.com --no-frozen-lockfile && VITE_APP_URL=/api/ pnpm run build)
+(cd apps/playedu/playedu-pc   && pnpm install --registry=https://registry.npmmirror.com --no-frozen-lockfile && VITE_APP_URL=/api/ pnpm exec vite build --config vite.local.config.ts)
+(cd apps/playedu/playedu-h5   && pnpm install --registry=https://registry.npmmirror.com --no-frozen-lockfile && VITE_APP_URL=/api/ pnpm run build)
+
+# SurveyKing 服务端（产物 server/api/target/surveyking-v1.13.0.jar，内含完整前端静态资源）
+(cd apps/surveyking/server && $MVN -s ../../../deploy/maven-settings.xml -B -DskipTests -Dmaven.test.skip=true package)
 ```
 
-验证记录（2026-12-24）：
-- Maven 3.9.9 + OpenJDK 11 构建 `apps/surveyking/server`，`BUILD SUCCESS`
-- 产物 `server/api/target/surveyking-v1.13.0.jar`（61.9 MB）
-- 启动命令加了 H2 驱动（`h2-2.1.214.jar`，通过 `PropertiesLauncher` 的 `-Dloader.path` 引入），profile=pro，数据文件用仓库自带 `scripts/database/survey.mv.db` 的副本
-- 日志 `Started SurveyServerApplication in 5.062 seconds`，`curl http://127.0.0.1:1991/` 返回 HTTP 200
-- 说明：源码构建的 jar 未内置前端静态资源（`client/` 需另行构建后放进 `static/`），页面路由 `/` 会返回 500 提示；Docker 镜像自带完整前端。
+> PC 端 `tsc` 会因依赖版本漂移报 `TS2739`（@ant-design/icons 5.3 与 @types/react 18.3 的类型不匹配），本地预览用仓库内的 `vite.local.config.ts`（仅 react + gzip，跳过 legacy 包与类型检查）执行 `vite build`，不影响运行。
+
+### 6.3 启动步骤
+
+1）MySQL（`sudo service mysql start`）后确保库与账号可用：
+```sql
+CREATE DATABASE IF NOT EXISTS playedu CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+-- 为 root@127.0.0.1 设置密码 playeduxyz（或启动 API 时用 DB_PASS 覆盖）
+```
+
+2）本地 S3（`s3rver` 监听 9001，适配层监听 9000 对外）：
+```bash
+mkdir -p .local/s3-data
+printf '%s\n' '<CORSConfiguration><CORSRule><AllowedOrigin>*</AllowedOrigin><AllowedMethod>GET</AllowedMethod><AllowedMethod>PUT</AllowedMethod><AllowedMethod>POST</AllowedMethod><AllowedMethod>DELETE</AllowedMethod><AllowedMethod>HEAD</AllowedMethod><AllowedHeader>*</AllowedHeader><ExposeHeader>ETag</ExposeHeader></CORSRule></CORSConfiguration>' > .local/s3-cors.xml
+.local/tools/s3rver/node_modules/.bin/s3rver -d .local/s3-data -a 127.0.0.1 -p 9001 --no-vhost-buckets --configure-bucket playedu .local/s3-cors.xml &
+S3_PORT=9000 S3_BACKEND_PORT=9001 S3_DATA_DIR=.local/s3-data node scripts/local/s3-adapter.js &
+```
+
+3）PlayEdu API（9898，首次启动自动建表）：
+```bash
+DB_HOST=127.0.0.1 DB_PORT=3306 DB_NAME=playedu DB_USER=root DB_PASS=playeduxyz SERVER_PORT=9898 SA_TOKEN_JWT_SECRET_KEY=xuexitong-local-demo-key \
+  $JAVA_HOME/bin/java -jar apps/playedu/playedu-api/playedu-api/target/playedu-api.jar &
+```
+启动后在管理后台「系统设置 → S3存储」或 `PUT /backend/v1/app-config` 写入：
+`s3.access_key=S3RVER`、`s3.secret_key=S3RVER`、`s3.bucket=playedu`、`s3.region=us-east-1`、`s3.endpoint=http://127.0.0.1:9000`；可按需设置 `system.name`、`system.pc_url`、`system.h5_url`。
+
+4）SurveyKing（1991）：
+```bash
+RUN_DIR=$PWD/.local/surveyking-data bash scripts/run-surveyking-local.sh 1991 &
+```
+
+5）nginx：把 `deploy/nginx/nginx.conf` 的 `resolver 127.0.0.11` 换成 `127.0.0.1`、`listen 80` 换成 `8088`、上游 `playedu / surveyking / kkfileview / livekit / srs` 换成 `127.0.0.1`，导航页 root 换成 `deploy/nginx`；再按 `apps/playedu/docker/nginx/conf/nginx.conf` 起 9800 / 9801 / 9900 三个静态站（root 指向三个 dist，`/api/` 反代 `127.0.0.1:9898`）。
+
+访问入口：
+- 网关导航 `http://127.0.0.1:8088/`
+- 学员端 PC `http://study.localhost:8088/`（`zhangsan@example.com / student123`）
+- 学员端 H5 `http://h5.study.localhost:8088/`（桌面 UA 会被 H5 按设计跳到 PC 端，需手机 UA）
+- 管理后台 `http://admin.study.localhost:8088/`（`admin@playedu.xyz / playedu`）
+- SurveyKing `http://exam.localhost:8088/`（`admin / 123456`）
+
+### 6.4 本轮实测结论与修复记录
+
+- **SurveyKing 登录报“错误的用户名和密码” → 已修**：仓库自带 `apps/surveyking/scripts/database/survey.mv.db` 是 H2 1.4 写格式（write format 1），H2 2.1.214 打不开（`Unsupported database file version`），登录 SQL 直接异常并被页面吞成“密码错误”。`scripts/run-surveyking-local.sh` 已改为首次用官方 `server/rdbms/src/main/resources/scripts/init-h2.sql` 在 H2 2.x 上建库（含默认管理员 admin / 123456）。修复后登录成功，首页 / 我的项目 / 题库中心等页面正常，`/` 也不再 500（此前 500 由同一个数据库异常引起）。
+- **PlayEdu 无法上传视频 / 图片 → 已补 S3 存储**：PlayEdu 的资源上传只走 S3 协议；compose 原先没有对象存储，且 `minio/minio` 镜像已从 Docker Hub 下架。已在 compose 的 core profile 新增 `s3`（RustFS 1.1.0，Apache-2.0）与 `s3-perms`，并在 `.env.example` 补 `S3_*` 配置。无 Docker 本地用 s3rver + `scripts/local/s3-adapter.js`（补桶 ACL、aws-chunked 解码、ListParts、AbortMultipartUpload）实测跑通：图片上传、15 秒视频分片上传合并、课程挂载、PC / H5 播放全部成功。
+- **pnpm 11 构建被拦截 / PC 端 tsc 报错 → 已处理**：三个前端目录新增 `pnpm-workspace.yaml`（`allowBuilds: esbuild / @swc/core / @parcel/watcher / core-js`）；PC 端 `tsc` 报 TS2739 属依赖版本漂移，本地预览改 `vite build`。
+- **联调验收（实测）**：管理端新建部门 / 分类 / 学员、上传封面与视频、创建 2 门带章节课程；学员端登录、进入课程、播放视频 15 秒走完后进度回传（`/record`、`/ping`），课程进度变为 100%「已学完」；管理端首页统计、学员列表、课程列表、视频列表均显示真实数据；H5 端「我的」显示学习统计与 1/2 完成；SurveyKing 通过 `exam.localhost:8088` 登录成功。
+- **未在本地无 Docker 跑的组件**：kkFileView（需 JDK 21 + LibreOffice，体积大）、SRS、LiveKit、RAGFlow、ruoyi-vue-pro（按 compose 对应 profile 在 Docker 环境启动）；RustFS 未在 Docker 环境实测（本机 registry 不可达），本地实测的 S3 能力由 s3rver + 适配层等价验证。
 
 ## 7. 常见问题
 
@@ -112,4 +174,7 @@ bash scripts/run-surveyking-local.sh
 | SurveyKing 登录后数据丢失 | Docker 镜像默认 H2 文件在容器内，升级/重建容器前备份 `/surveyking` 或按官方文档切 MySQL |
 | 网关子域名打不开 | 确认 `--profile core --profile gateway` 一起启用；浏览器访问时带 8088 端口 |
 | 想让 RAGFlow 走网关 | 在 `deploy/nginx/nginx.conf` 复制一个 server 块，`set $upstream http://host.docker.internal:9080;` |
+| pnpm 11 报 ERR_PNPM_IGNORED_BUILDS | 三端已带 `pnpm-workspace.yaml` 的 allowBuilds；新增依赖需在对应目录补 allowBuilds 后重装 |
+| PlayEdu 上传提示“存储配置有问题或存储无法正常访问” | 检查 S3 配置与桶权限：Docker 用 core 的 s3(RustFS)，无 Docker 本地用 s3rver + `scripts/local/s3-adapter.js`，endpoint 在本地填 `http://127.0.0.1:9000` |
+| SurveyKing 登录报“错误的用户名和密码” | 删除旧 `survey.mv.db`（H2 1.4 格式）后用 `scripts/run-surveyking-local.sh` 重新初始化（init-h2.sql） |
 | 前端上传大文件失败 | 网关已放 `client_max_body_size 500m`；PlayEdu 单文件上限 10MB（`application.yml` multipart 配置），按需在源码调整 |

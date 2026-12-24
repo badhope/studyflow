@@ -2,13 +2,14 @@
 #
 # 快速使用：
 #   cd deploy && cp .env.example .env
-#   docker compose --profile core up -d --build              # 核心：mysql + playedu + surveyking + kkfileview
+#   docker compose --profile core up -d --build              # 核心：mysql + s3(rustfs) + playedu + surveyking + kkfileview
 #   docker compose --profile core --profile live up -d       # 追加直播：srs + livekit
 #   docker compose --profile core --profile live --profile gateway up -d   # 追加统一网关 :8088
 #
 # 说明：
 # - RAGFlow、ruoyi-vue-pro 体量大、依赖多，不放进本文件，按 docs/runbook.md 用各自官方 compose 单独启动。
-# - 所有服务都在同一个默认网络内，服务间用服务名互访（mysql / playedu / surveyking / kkfileview / srs / livekit）。
+# - 所有服务都在同一个默认网络内，服务间用服务名互访（mysql / s3 / playedu / surveyking / kkfileview / srs / livekit）。
+# - PlayEdu 的视频/图片上传依赖 S3 协议对象存储，由 core 里的 s3(RustFS) 提供；首次进入管理后台需在「系统设置 → S3存储」填入 .env 中的 S3_* 配置。
 
 name: xuexitong-platform
 
@@ -39,6 +40,51 @@ services:
       timeout: 5s
       retries: 30
       start_period: 40s
+    logging: *default-logging
+
+  # S3 兼容对象存储（PlayEdu 视频/图片上传；MinIO 社区镜像已从 Docker Hub 下架，改用 Apache-2.0 的 RustFS）
+  s3-perms:
+    profiles: ["core"]
+    image: ${S3_PERMS_IMAGE:-alpine:3.24}
+    command: ["sh", "-c", "chown -R 10001:10001 /data /logs"]
+    volumes:
+      - s3-data:/data
+      - s3-logs:/logs
+
+  s3:
+    profiles: ["core"]
+    image: ${S3_IMAGE:-rustfs/rustfs:1.1.0}
+    restart: unless-stopped
+    depends_on:
+      s3-perms:
+        condition: service_completed_successfully
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_CONSOLE_ADDRESS: 0.0.0.0:9001
+      RUSTFS_CONSOLE_CORS_ALLOWED_ORIGINS: "*"
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:-rustfsadmin}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_KEY:-rustfsadmin}
+      RUSTFS_OBS_LOGGER_LEVEL: info
+      RUSTFS_OBS_LOG_DIRECTORY: /logs
+    ulimits:
+      nofile:
+        soft: 65535
+        hard: 65535
+    ports:
+      - "${S3_API_PORT:-9000}:9000"       # S3 API
+      - "${S3_CONSOLE_PORT:-9001}:9001"   # RustFS 控制台
+    volumes:
+      - s3-data:/data
+      - s3-logs:/logs
+    healthcheck:
+      test: ["CMD", "sh", "-ec", "curl -fsS --connect-timeout 3 --max-time 5 http://127.0.0.1:9000/health/ready"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
     logging: *default-logging
 
   playedu:
@@ -133,5 +179,7 @@ services:
 
 volumes:
   mysql-data:
+  s3-data:
+  s3-logs:
   surveyking-files:
   surveyking-logs:

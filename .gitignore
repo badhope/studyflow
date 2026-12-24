@@ -9,6 +9,7 @@ integration/node_modules/
 *.class
 
 # 运行数据与日志（仅仓库根目录）
+/.local/
 /logs/
 /files/
 /*.log
