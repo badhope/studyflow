@@ -532,6 +532,7 @@ function learningMockReply(prompt: string, body: any): string {
     [/任务点|进度|课程/, ['任务点', '课程', '进度']],
     [/预警|关注|风险|学情|班级/, ['预警', '关注', '风险', '班级概览', '汇总']],
     [/待批改|批改|阅卷/, ['待批改', '待人工阅卷', '待批改']],
+    [/提醒|老师提醒/, ['提醒', '老师']],
     [/成绩|分数|得分/, ['分']],
   ];
   const keys = groups.filter(([re]) => re.test(prompt)).flatMap(([, ks]) => ks);

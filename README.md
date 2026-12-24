@@ -38,8 +38,9 @@ xuexitong-platform/
 │   ├── homework-attachments-acceptance.md # v0.0.11 作业附件验收记录
 │   ├── readability-and-interaction-acceptance.md # v0.0.12 舒展阅读 / 班级三栏工作区 / 交互减负验收记录
 │   ├── ai-assistant-acceptance.md # v0.0.13 AI 助手 / 正式更名 / 学情上下文验收记录
+│   ├── teacher-efficiency-acceptance.md # v0.0.14 教师效率与学情闭环验收记录
 │   └── screenshots/          # 验收截图（网关 / 管理后台 / PC / H5 / SurveyKing / 工作台 / AI 助手）
-├── integration/              # 自研教学薄层（v0.0.13）：统一登录 / 班级 / 任务点 / 签到 / 随机分组 / 随堂测验 2.0 / 作业（含附件）/ 投票（含匿名）/ 讨论 / 抢答 / 正式考试（SurveyKing + 简答人工阅卷）/ 切屏监测 / 成绩导出 / 学情预警 / 课堂投屏 / 学习不通 AI 助手（会话 + 学情上下文 + SSE 代理）
+├── integration/              # 自研教学薄层（v0.0.14）：统一登录 / 班级 / 任务点 / 签到 / 随机分组 / 随堂测验 2.0 / 作业（含附件、批量评分、成绩汇总 CSV）/ 投票（含匿名）/ 讨论 / 抢答 / 正式考试（SurveyKing + 简答人工阅卷 + 题库选题 + 跨考试成绩汇总 CSV）/ 切屏监测 / 学情预警与站内提醒 / 课堂投屏 / 学习不通 AI 助手（会话 + 学情上下文 + SSE 代理）
 │   ├── server/               # Node 22 + Express + MySQL 服务（端口 9705，含 Dockerfile）
 │   └── web/                  # 无构建单页前端「学习不通 · AI 学习工作台」
 ├── scripts/
@@ -159,7 +160,15 @@ AI 助手默认以**本地演示模式**（`AI_MOCK=1`）启动，无需模型 K
   - [x] 人类阅读适配：桌面助手页撑满视口剩余高度、输入区常驻可见（气泡 16.5px、输入 84px 高、发送 54px 高）；手机端 390px 收紧页头、空会话提示与重复按钮，去掉消息头像占宽，欢迎标题与快捷提问首屏可见，整宽气泡 + 52px 发送按钮，无横向溢出
   - [x] 部署与网关：`deploy/docker-compose.yml` 新增 `sciflow` 服务（profile core，`DATA` 卷持久化，健康检查，不映射宿主端口），integration 增加 `SCIFLOW_URL` 与 `depends_on`；`.env.example` 增加 AI 变量；nginx 网关新增 `/api/assistant/` 无缓冲代理；默认 `AI_MOCK=1` 本地演示，配置 `AI_BASE_URL / AI_API_KEY / AI_MODEL` 切换真实模型
   - [x] 验收：63 项 API / SSE / 权限断言 + 49 项 Playwright 桌面与移动端检查 + 8 项 Markdown 安全 / 离线补充全部通过；修复演示网关漏掉高风险学员与混入提示词行、手机端助手页首屏拥挤、演示模式暴露 `mock-model` 等 5 处问题；截图 10 张入库 `docs/screenshots/hub-v13-*.png`
-- [ ] 自研薄层下一步：AI 助手接入真实模型与教师写操作（小测草稿 / 批量评语，需二次确认）、作业批量评分 / 批量导出、预警通知推送、跨考试汇总成绩导出、正式考试题库抽题 / 选项乱序 / 多次取最高、Docker 实测
+- [x] **v0.0.14 教师效率与学情闭环：作业批量评分、两类成绩汇总 CSV、学情提醒与 AI 注入、正式考试从题库选题**（2026-12-25，见 `docs/teacher-efficiency-acceptance.md`）：
+  - [x] 作业批量评分：教师批改弹窗新增勾选列（默认仅勾未批改提交）、全选 / 半选状态、统一分数（0–100 整数）与统一评语；后端新增 `POST /api/teacher/homeworks/:id/grade-batch`，校验归属、提交存在、人数 1–200 与分值范围，批量写分并记 `homework_grade_batch` 事件；确认后执行并刷新班级页
+  - [x] 成绩汇总 CSV（两份）：`GET /api/teacher/classes/:id/homeworks/export.csv` 按姓名 / 邮箱 × 各作业导出「未提交 / 待批改 / N（及格/未及格）」、已批改数与作业平均分；`GET /api/teacher/classes/:id/exams-summary.csv` 按姓名 / 邮箱 × 各考试导出「未交卷 / 待批改（客观题 N 分）/ N / 满分（及格/未及格）」、已交卷数与平均分；均为 UTF-8 BOM + CRLF、中文附件名，无考试返回 400；修复 DECIMAL 字符串显示 `100.00` 与 `.00` 问题
+  - [x] 学情提醒：新增第 27 张集成表 `integration_reminder`；教师可对单个预警学员或全部预警学员发送站内提醒（自定义 ≤300 字，留空按该生预警原因自动生成）；学员首页新增「老师提醒」卡（未读优先、单条「知道了」、全部已读，重复已读幂等）；教师班级页展示最近提醒与已读状态，并记录 `reminder_send` 事件；提醒归属按本人校验，跨人返回 404
+  - [x] 提醒进入 AI 学情闭环：学生助手上下文新增 `## 老师提醒（未读）`（最多 5 条、去重、计入 7500 字截断）；SciFlow 演示网关补充「提醒 / 老师」关键词组，实测学生问「老师有什么提醒？」能引用未读提醒原文；学情预警处对学员统一显示「任课老师」，不再暴露「超级管理员」
+  - [x] 正式考试从班级题库选题：新建正式考试弹窗新增「从班级题库选题」面板，展示题量、多选 / 清空 / 加入所选；加入后自动预填题型、题干、选项、正确答案与解析（兼容单选 / 多选 / 判断），加入后仍可编辑或删除，保存草稿 / 建卷 / 删卷链路已实测
+  - [x] 人类阅读界面延续：提醒正文 16px（手机 15.5px）、「知道了」与提醒按钮保持大点击目标，手机端整宽；批量评分条手机端输入整宽、不横向溢出；演示库保留王五 1 条未读 + 1 条已读提醒
+  - [x] 验收：58 项 API 断言 + 64 项 Playwright 桌面 / 移动端检查全通过，v0.0.13 回归 63 项 API + 49 项 E2E + 8 项补充全通过；修复 5 处联调问题（班级详情 `reminders` 误插入学生响应、全部已读 `affectedRows` 解构、DECIMAL 字符串格式、学生侧教师名「超级管理员」、演示网关漏提醒关键词）；截图 10 张入库 `docs/screenshots/hub-v14-*.png`
+- [ ] 自研薄层下一步：AI 助手接入真实模型与教师写操作（小测草稿 / 批量评语，需二次确认）、正式考试选项乱序 / 多次取最高、Docker 实测
 - [ ] 生产化：MySQL 替代 SurveyKing H2、HTTPS、域名、备份脚本
 - [ ] 在 Docker 环境实测 compose（含 RustFS）与 kkFileView / SRS / LiveKit / RAGFlow / ruoyi-vue-pro
 

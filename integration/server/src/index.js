@@ -34,6 +34,7 @@ const SURVEYKING_ADMIN_PASSWORD = process.env.SURVEYKING_ADMIN_PASSWORD || '1234
 // v0.0.13：SciFlow 改造成「学习不通」的 AI 助手引擎（默认本机 3001，只经服务端调用）
 const SCIFLOW_URL = (process.env.SCIFLOW_URL || 'http://127.0.0.1:3001').replace(/\/$/, '');
 const ASSISTANT_NAME = '学习不通 AI 助手';
+const displayTeacher = (name) => (!name || name === '超级管理员') ? '任课老师' : name;
 const UPLOAD_DIR = path.resolve(process.env.UPLOAD_DIR || path.join(__dirname, '..', 'uploads'));
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
 const MAX_TOTAL_UPLOAD = 20 * 1024 * 1024;
@@ -382,6 +383,17 @@ async function ensureSchema() {
       created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       KEY idx_ai_msg_conv (conversation_id, id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·AI 助手消息（v0.0.13）'`,
+    `CREATE TABLE IF NOT EXISTS integration_reminder (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      class_id INT UNSIGNED NOT NULL,
+      student_id INT NOT NULL,
+      teacher_id INT NOT NULL,
+      message VARCHAR(500) NOT NULL,
+      read_at DATETIME NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      KEY idx_rem_student (student_id, read_at, created_at),
+      KEY idx_rem_class (class_id, created_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·学情提醒（v0.0.14）'`,
   ];
   for (const sql of tables) await pool.query(sql);
   // v0.0.7 迁移：project_id 允许为空（全主观题考试不建 SurveyKing 项目）；补主观题阅卷与切屏监测字段
@@ -1642,6 +1654,18 @@ app.get('/api/student/overview', auth('student'), asyncH(async (req, res) => {
         AND (e.end_at IS NULL OR e.end_at > NOW())
         AND NOT EXISTS (SELECT 1 FROM integration_exam_submission s WHERE s.exam_id=e.id AND s.user_id=?)
       ORDER BY e.id DESC`, [uid, uid]);
+  const reminderRows = await q(
+    `SELECT r.id, r.class_id, r.message, r.read_at, r.created_at, c.name AS class_name, au.name AS teacher_name
+       FROM integration_reminder r
+       JOIN integration_class c ON c.id=r.class_id
+       LEFT JOIN admin_users au ON au.id=r.teacher_id
+      WHERE r.student_id=?
+      ORDER BY (r.read_at IS NULL) DESC, r.id DESC LIMIT 12`, [uid]);
+  const reminders = reminderRows.map((r) => ({
+    id: r.id, classId: r.class_id, className: r.class_name || '', message: r.message,
+    readAt: r.read_at || null, createdAt: r.created_at,
+    teacherName: displayTeacher(r.teacher_name),
+  }));
   res.json({
     stats: {
       classCount: classes.length,
@@ -1660,8 +1684,22 @@ app.get('/api/student/overview', auth('student'), asyncH(async (req, res) => {
     pendingQuizzes: pendingQuizzes.map((z) => ({ id: z.id, classId: z.class_id, className: z.class_name, title: z.title, passScore: z.pass_score })),
     pendingHomeworks: pendingHomeworks.map((h) => ({ id: h.id, classId: h.class_id, className: h.class_name, title: h.title, deadline: h.deadline })),
     pendingExams: pendingExams.map((e) => ({ id: e.id, classId: e.class_id, className: e.class_name, title: e.title, endAt: e.end_at })),
+    reminders,
     events: await recentEvents({ where: 'WHERE e.user_id=? AND e.actor_role="student"', params: [uid], limit: 8 }),
   });
+}));
+
+app.post('/api/student/reminders/read-all', auth('student'), asyncH(async (req, res) => {
+  const [r] = await pool.query('UPDATE integration_reminder SET read_at=NOW() WHERE student_id=? AND read_at IS NULL', [req.user.uid]);
+  res.json({ ok: true, count: Number(r.affectedRows || 0) });
+}));
+
+app.post('/api/student/reminders/:id/read', auth('student'), asyncH(async (req, res) => {
+  const id = Number(req.params.id);
+  const row = await q1('SELECT id, student_id FROM integration_reminder WHERE id=?', [id]);
+  if (!row || Number(row.student_id) !== Number(req.user.uid)) return res.status(404).json({ error: '提醒不存在' });
+  await pool.query('UPDATE integration_reminder SET read_at=COALESCE(read_at, NOW()) WHERE id=?', [id]);
+  res.json({ ok: true });
 }));
 
 app.get('/api/student/classes', auth('student'), asyncH(async (req, res) => {
@@ -1678,6 +1716,7 @@ app.get('/api/student/classes', auth('student'), asyncH(async (req, res) => {
     const tps = await listClassTaskPoints(c.id, uid);
     c.taskTotal = tps.length;
     c.taskDone = tps.filter((t) => t.done).length;
+    c.teacher_name = displayTeacher(c.teacher_name);
   }
   res.json({ classes });
 }));
@@ -1691,6 +1730,7 @@ app.get('/api/student/classes/:id', auth('student'), asyncH(async (req, res) => 
     `SELECT c.id, c.name, c.term, au.name AS teacher_name,
             (SELECT COUNT(*) FROM integration_class_member m WHERE m.class_id=c.id) AS member_count
        FROM integration_class c LEFT JOIN admin_users au ON au.id=c.teacher_id WHERE c.id=?`, [classId]);
+  if (cls) cls.teacher_name = displayTeacher(cls.teacher_name);
   const courses = await q(
     `SELECT co.id, co.title, co.short_desc, co.thumb, co.is_required, co.class_hour
        FROM integration_class_course cc JOIN courses co ON co.id=cc.course_id
@@ -2621,6 +2661,14 @@ app.get('/api/teacher/classes/:id', auth('teacher'), asyncH(async (req, res) => 
   const discussions = await listDiscussions(classId, 20, 'teacher', req.user.uid);
   const rushes = await listRushesWithResponses(classId);
   const exams = await listTeacherExams(classId);
+  const remRows = await q(
+    `SELECT r.id, r.student_id, r.message, r.read_at, r.created_at, u.name
+       FROM integration_reminder r JOIN users u ON u.id=r.student_id
+      WHERE r.class_id=? ORDER BY r.id DESC LIMIT 12`, [classId]);
+  const reminders = remRows.map((r) => ({
+    id: r.id, userId: r.student_id, name: r.name, message: r.message,
+    readAt: r.read_at || null, createdAt: r.created_at,
+  }));
   const groupSetRows = await q('SELECT * FROM integration_group_set WHERE class_id=? ORDER BY id DESC LIMIT 5', [classId]);
   const groupSets = groupSetRows.map(groupSetShape);
   const bankRows = await q('SELECT * FROM integration_question WHERE class_id=? ORDER BY id DESC', [classId]);
@@ -2638,6 +2686,7 @@ app.get('/api/teacher/classes/:id', auth('teacher'), asyncH(async (req, res) => 
     questionBankCounts,
     exams,
     homeworks,
+    reminders,
     polls,
     discussions,
     rushes,
@@ -2645,6 +2694,47 @@ app.get('/api/teacher/classes/:id', auth('teacher'), asyncH(async (req, res) => 
     signins,
     events,
   });
+}));
+
+app.post('/api/teacher/classes/:id/reminders', auth('teacher'), asyncH(async (req, res) => {
+  const classId = Number(req.params.id);
+  const own = await classOwnedBy(classId, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  const custom = String(req.body?.message || '').trim().slice(0, 300);
+  const analytics = await computeClassAnalytics(classId);
+  const anMap = new Map(analytics.students.map((x) => [Number(x.id), x]));
+  let targets = [];
+  if (req.body?.allRisk) {
+    targets = analytics.students.filter((x) => x.risk && x.risk !== 'ok');
+    if (!targets.length) return res.status(400).json({ error: '当前没有需要提醒的预警学员' });
+  } else {
+    const raw = Array.isArray(req.body?.userIds) ? req.body.userIds : [];
+    const ids = [...new Set(raw.map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+    if (!ids.length) return res.status(400).json({ error: '请选择要提醒的学员' });
+    const members = await q('SELECT user_id FROM integration_class_member WHERE class_id=?', [classId]);
+    const memberSet = new Set(members.map((x) => Number(x.user_id)));
+    const bad = ids.filter((x) => !memberSet.has(x));
+    if (bad.length) return res.status(400).json({ error: '所选学员中有不属于本班的账号' });
+    targets = ids.map((uid) => ({ id: uid, name: '', score: null, riskReasons: [] }));
+  }
+  const cls = own.cls;
+  let sent = 0;
+  const sentIds = [];
+  for (const t of targets) {
+    const uid = Number(t.id);
+    const info = anMap.get(uid);
+    const reasons = info && Array.isArray(info.riskReasons) ? info.riskReasons.filter(Boolean) : [];
+    const fallback = `老师提醒你关注「${cls.name}」的学习情况：${reasons.length ? reasons.slice(0, 3).join('；') + '。' : '请及时查看并补齐未完成的课程任务。'}有困难可以随时找老师。`;
+    const msg = (custom || fallback).slice(0, 300);
+    await q('INSERT INTO integration_reminder (class_id, student_id, teacher_id, message) VALUES (?,?,?,?)', [classId, uid, req.user.uid, msg]);
+    sent += 1;
+    sentIds.push(uid);
+  }
+  await addEvent({
+    userId: req.user.uid, role: 'teacher', classId, eventType: 'reminder_send',
+    payload: { count: sent, allRisk: !!req.body?.allRisk, userIds: sentIds },
+  });
+  res.json({ ok: true, sent, userIds: sentIds });
 }));
 
 app.post('/api/teacher/classes/:id/members', auth('teacher'), asyncH(async (req, res) => {
@@ -3084,6 +3174,49 @@ app.get('/api/teacher/exams/:id/export.csv', auth('teacher'), asyncH(async (req,
   res.send(csv);
 }));
 
+app.get('/api/teacher/classes/:id/exams-summary.csv', auth('teacher'), asyncH(async (req, res) => {
+  const classId = Number(req.params.id);
+  const own = await classOwnedBy(classId, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  const members = await q(
+    `SELECT u.id, u.name, u.email FROM integration_class_member m JOIN users u ON u.id=m.user_id
+      WHERE m.class_id=? ORDER BY u.id`, [classId]);
+  const exams = await q(
+    `SELECT id, title, total_score, pass_score, status FROM integration_exam WHERE class_id=? ORDER BY id ASC`, [classId]);
+  if (!exams.length) return res.status(400).json({ error: '本班还没有正式考试' });
+  const subs = await q(
+    `SELECT s.exam_id, s.user_id, s.score, s.objective_score, s.pending_grade, s.passed
+       FROM integration_exam_submission s JOIN integration_exam e ON e.id=s.exam_id WHERE e.class_id=?`, [classId]);
+  const map = new Map(subs.map((x) => [`${x.exam_id}:${x.user_id}`, x]));
+  const cell = (v) => {
+    let x = v == null ? '' : String(v);
+    if (/[",\n\r]/.test(x)) x = '"' + x.replace(/"/g, '""') + '"';
+    return x;
+  };
+  const header = ['姓名', '邮箱', ...exams.map((e) => `${e.title}（满分${Number(e.total_score)}）`), '已交卷', '平均分'];
+  const lines = [header.map(cell).join(',')];
+  for (const m of members) {
+    let submitted = 0;
+    let graded = 0;
+    let sum = 0;
+    const cells = exams.map((e) => {
+      const sub = map.get(`${e.id}:${m.id}`);
+      if (!sub) return '未交卷';
+      submitted += 1;
+      if (Number(sub.pending_grade) === 1) return `待批改（客观题 ${Number(sub.objective_score || 0)} 分）`;
+      graded += 1;
+      sum += Number(sub.score);
+      return `${Number(sub.score)} / ${Number(e.total_score)}（${Number(sub.passed) ? '及格' : '未及格'}）`;
+    });
+    lines.push([m.name, m.email, ...cells, `${submitted}/${exams.length}`, graded ? Math.round((sum / graded) * 10) / 10 : '—'].map(cell).join(','));
+  }
+  const csv = '\uFEFF' + lines.join('\r\n') + '\r\n';
+  const fn = `${own.cls.name}-考试成绩汇总.csv`.replace(/[\\/:*?"<>|]/g, '_');
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="class-${classId}-exam-summary.csv"; filename*=UTF-8''${encodeURIComponent(fn)}`);
+  res.send(csv);
+}));
+
 app.post('/api/teacher/exams/:id/publish', auth('teacher'), asyncH(async (req, res) => {
   const row = await getExamRow(Number(req.params.id));
   if (!row) return res.status(404).json({ error: '考试不存在' });
@@ -3220,6 +3353,76 @@ app.post('/api/teacher/homeworks/:id/grade', auth('teacher'), asyncH(async (req,
   await q('UPDATE integration_homework_submission SET score=?, comment=?, graded_at=NOW() WHERE homework_id=? AND user_id=?', [score, comment, hwId, userId]);
   await addEvent({ userId: req.user.uid, role: 'teacher', classId: row.class_id, courseId: row.course_id || null, eventType: 'homework_grade', payload: { homeworkId: hwId, title: row.title, userId, score, passed: score >= Number(row.pass_score) } });
   res.json({ ok: true, score, passed: score >= Number(row.pass_score) });
+}));
+
+app.post('/api/teacher/homeworks/:id/grade-batch', auth('teacher'), asyncH(async (req, res) => {
+  const hwId = Number(req.params.id);
+  const row = await q1('SELECT * FROM integration_homework WHERE id=?', [hwId]);
+  if (!row) return res.status(404).json({ error: '作业不存在' });
+  const own = await classOwnedBy(row.class_id, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  const userIds = [...new Set((Array.isArray(req.body?.userIds) ? req.body.userIds : []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+  if (!userIds.length) return res.status(400).json({ error: '请先勾选要批改的提交' });
+  if (userIds.length > 200) return res.status(400).json({ error: '一次最多批量批改 200 份' });
+  const score = Number(req.body?.score);
+  if (!Number.isInteger(score) || score < 0 || score > 100) return res.status(400).json({ error: '分数需为 0–100 的整数' });
+  const comment = String(req.body?.comment || '').trim().slice(0, 500);
+  const placeholders = userIds.map(() => '?').join(',');
+  const submitted = await q(`SELECT user_id FROM integration_homework_submission WHERE homework_id=? AND user_id IN (${placeholders})`, [hwId, ...userIds]);
+  if (submitted.length !== userIds.length) {
+    const okSet = new Set(submitted.map((x) => Number(x.user_id)));
+    const missing = userIds.filter((u) => !okSet.has(u));
+    return res.status(400).json({ error: `所选学员中有 ${missing.length} 人尚未提交作业，请刷新后重试` });
+  }
+  await pool.query(
+    `UPDATE integration_homework_submission SET score=?, comment=?, graded_at=NOW() WHERE homework_id=? AND user_id IN (${placeholders})`,
+    [score, comment, hwId, ...userIds]);
+  const passed = score >= Number(row.pass_score);
+  await addEvent({
+    userId: req.user.uid, role: 'teacher', classId: row.class_id, courseId: row.course_id || null,
+    eventType: 'homework_grade_batch', payload: { homeworkId: hwId, title: row.title, count: userIds.length, score, passed, userIds },
+  });
+  res.json({ ok: true, count: userIds.length, score, passed });
+}));
+
+app.get('/api/teacher/classes/:id/homeworks/export.csv', auth('teacher'), asyncH(async (req, res) => {
+  const classId = Number(req.params.id);
+  const own = await classOwnedBy(classId, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  const members = await q(
+    `SELECT u.id, u.name, u.email FROM integration_class_member m JOIN users u ON u.id=m.user_id
+      WHERE m.class_id=? ORDER BY u.id`, [classId]);
+  const hws = await q('SELECT id, title, pass_score, status FROM integration_homework WHERE class_id=? ORDER BY id ASC', [classId]);
+  const subs = await q(
+    `SELECT s.homework_id, s.user_id, s.score FROM integration_homework_submission s
+       JOIN integration_homework h ON h.id=s.homework_id WHERE h.class_id=?`, [classId]);
+  const map = new Map(subs.map((x) => [`${x.homework_id}:${x.user_id}`, x.score]));
+  const cell = (v) => {
+    let x = v == null ? '' : String(v);
+    if (/[",\n\r]/.test(x)) x = '"' + x.replace(/"/g, '""') + '"';
+    return x;
+  };
+  const header = ['姓名', '邮箱', ...hws.map((h) => `${h.title}（${Number(h.pass_score)}分及格）`), '已批改', '作业平均分'];
+  const lines = [header.map(cell).join(',')];
+  for (const m of members) {
+    let graded = 0;
+    let sum = 0;
+    const cells = hws.map((h) => {
+      const key = `${h.id}:${m.id}`;
+      if (!map.has(key)) return '未提交';
+      const sc = map.get(key);
+      if (sc == null) return '待批改';
+      graded += 1;
+      sum += Number(sc);
+      return `${Number(sc)}（${Number(sc) >= Number(h.pass_score) ? '及格' : '未及格'}）`;
+    });
+    lines.push([m.name, m.email, ...cells, `${graded}/${hws.length}`, graded ? Math.round((sum / graded) * 10) / 10 : '—'].map(cell).join(','));
+  }
+  const csv = '\uFEFF' + lines.join('\r\n') + '\r\n';
+  const fn = `${own.cls.name}-作业成绩汇总.csv`.replace(/[\\/:*?"<>|]/g, '_');
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="class-${classId}-homework-scores.csv"; filename*=UTF-8''${encodeURIComponent(fn)}`);
+  res.send(csv);
 }));
 
 app.delete('/api/teacher/homeworks/:id', auth('teacher'), asyncH(async (req, res) => {
@@ -3708,7 +3911,7 @@ async function buildStudentAssistantContext(user, requestedClassId) {
       courseBits.push(`${ctxText(co.title, 36)} ${p.percent}%`);
     }
     const avgProg = courses.length ? Math.round(classProgress / courses.length) : 0;
-    classLines.push(`- ${ctxText(c.name, 40)}（${ctxText(c.term, 20) || '本学期'}，教师 ${ctxText(c.teacher_name, 20) || '未设置'}）：课程 ${courses.length} 门${courseBits.length ? `（${courseBits.join('、')}）` : ''}；任务点 ${done}/${tps.length}；课程平均进度 ${avgProg}%`);
+    classLines.push(`- ${ctxText(c.name, 40)}（${ctxText(c.term, 20) || '本学期'}，教师 ${ctxText(displayTeacher(c.teacher_name), 20) || '未设置'}）：课程 ${courses.length} 门${courseBits.length ? `（${courseBits.join('、')}）` : ''}；任务点 ${done}/${tps.length}；课程平均进度 ${avgProg}%`);
   }
   const dur = await q1('SELECT COALESCE(SUM(duration),0) AS s FROM user_learn_duration_stats WHERE user_id=?', [uid]);
   const signin = await q1('SELECT COUNT(*) AS n FROM integration_signin_record WHERE user_id=?', [uid]);
@@ -3772,6 +3975,16 @@ async function buildStudentAssistantContext(user, requestedClassId) {
   }
   if (activeSignins.length) lines.push(`- 进行中的签到：${activeSignins.map((a) => `「${ctxText(a.title, 20)}」（${ctxText(a.class_name, 20)}，${Number(a.signed) ? '已签到' : '未签到'}，截止 ${ctxDt(a.expires_at)}）`).join('；')}`);
   if (activeRushes.length) lines.push(`- 进行中的抢答：${activeRushes.map((r) => `「${ctxText(r.question, 40)}」（${ctxText(r.class_name, 20)}，${r.my_rank ? `已抢到第 ${r.my_rank} 名` : '尚未抢答'}）`).join('；')}`);
+
+  const remRows = await q(
+    `SELECT r.message, r.created_at, c.name AS class_name FROM integration_reminder r
+       JOIN integration_class c ON c.id=r.class_id
+      WHERE r.student_id=? AND r.read_at IS NULL ${targetId ? 'AND r.class_id=?' : ''}
+      ORDER BY r.id DESC LIMIT 5`, [uid, ...(targetId ? [targetId] : [])]);
+  if (remRows.length) {
+    lines.push(`## 老师提醒（未读）`);
+    for (const r of remRows) lines.push(`- 老师提醒（${ctxText(r.class_name, 20)}）：${ctxText(r.message, 120)}（${ctxDt(r.created_at)}）`);
+  }
 
   const hwScores = await q(
     `SELECT h.title, c.name AS class_name, s.score, h.pass_score FROM integration_homework_submission s

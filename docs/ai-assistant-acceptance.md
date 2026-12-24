@@ -65,7 +65,7 @@ AI_MODEL=...
 
 ## 4. Hub 后端（`integration/server/src/index.js`）
 
-### 4.1 数据表（共 26 张 `integration_*` 表）
+### 4.1 数据表（v0.0.13 时共 26 张 `integration_*` 表；v0.0.14 新增 `integration_reminder` 后共 27 张）
 
 | 表 | 字段要点 |
 |---|---|

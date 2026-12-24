@@ -379,6 +379,8 @@
       case 'homework_create': return `${who} 发布了作业「${esc(p.title || '')}」${p.attachmentCount ? `（含 ${p.attachmentCount} 个附件）` : ''}`;
       case 'homework_submit': return `${who} ${p.resubmit ? '重新提交' : '提交'}了作业「${esc(p.title || '')}」${p.attachmentCount ? `（含 ${p.attachmentCount} 个附件）` : ''}`;
       case 'homework_grade': return `${who} 批改了作业「${esc(p.title || '')}」，得分 ${p.score ?? '-'} 分`;
+      case 'homework_grade_batch': return `${who} 批量批改了作业「${esc(p.title || '')}」${p.count ?? '-'} 份，统一 ${p.score ?? '-'} 分`;
+      case 'reminder_send': return `${who} 向 ${p.count ?? '-'} 名学员发送了学情提醒${p.allRisk ? '（预警学员）' : ''}`;
       case 'homework_close': return `${who} 结束了作业「${esc(p.title || '')}」`;
       case 'homework_reopen': return `${who} 重新开放了作业「${esc(p.title || '')}」`;
       case 'homework_delete': return `${who} 删除了作业「${esc(p.title || '')}」`;
@@ -587,6 +589,25 @@
           <a class="btn warm" href="#/student/exam/${pendingExams[0].id}">去考试 →</a>
         </div>` : '';
 
+      const reminderList = ov.reminders || [];
+      const unreadReminders = reminderList.filter((r) => !r.readAt);
+      const reminderCard = reminderList.length ? `
+        <div class="reminder-card card" id="student-reminders">
+          <div class="reminder-head">
+            <div><span class="reminder-badge">老师提醒</span><b>${unreadReminders.length ? `${unreadReminders.length} 条未读` : '全部已读'}</b></div>
+            ${unreadReminders.length > 1 ? '<button class="btn small" id="reminders-read-all">全部标为已读</button>' : ''}
+          </div>
+          <div class="reminder-list">
+            ${reminderList.slice(0, 5).map((r) => `
+              <div class="reminder-item ${r.readAt ? 'is-read' : ''}">
+                <div class="reminder-main">
+                  <div class="reminder-meta"><b>${esc(r.className || '课程提醒')}</b><span>${esc(r.teacherName || '任课教师')} · ${fmtDateTime(r.createdAt)}</span>${r.readAt ? '<span class="tag grey">已读</span>' : '<span class="tag amber">未读</span>'}</div>
+                  <div class="reminder-msg">${esc(r.message)}</div>
+                </div>
+                ${r.readAt ? '' : `<button class="btn small primary" data-reminder-read="${r.id}">知道了</button>`}
+              </div>`).join('')}
+          </div>
+        </div>` : '';
       appEl.innerHTML = `
       ${topbar()}
       <main class="page">
@@ -608,6 +629,7 @@
         ${examBanner}
         ${quizBanner}
         ${hwBanner}
+        ${reminderCard}
         <div class="stat-grid">
           <div class="stat"><div class="k">在学班级</div><div class="v">${s.classCount}</div><div class="note">已加入的教学班</div></div>
           <div class="stat"><div class="k">在学课程</div><div class="v">${s.courseCount}</div><div class="note">平均进度 ${s.avgProgress}%</div></div>
@@ -671,6 +693,23 @@
           renderStudentHome();
         } catch (e) { toast(e.message, 'error'); b.disabled = false; }
       }));
+      $$('[data-reminder-read]').forEach((b) => b.addEventListener('click', async () => {
+        b.disabled = true;
+        try {
+          await api(`/api/student/reminders/${b.dataset.reminderRead}/read`, { method: 'POST' });
+          toast('已标记为已读', 'ok');
+          renderStudentHome();
+        } catch (e) { toast(e.message, 'error'); b.disabled = false; }
+      }));
+      const readAllBtn = $('#reminders-read-all');
+      if (readAllBtn) readAllBtn.addEventListener('click', async () => {
+        readAllBtn.disabled = true;
+        try {
+          const r = await api('/api/student/reminders/read-all', { method: 'POST' });
+          toast(`已将 ${r.count || 0} 条提醒标为已读`, 'ok');
+          renderStudentHome();
+        } catch (e) { toast(e.message, 'error'); readAllBtn.disabled = false; }
+      });
     } catch (e) {
       if (state.me) appEl.innerHTML = `${topbar()}<main class="page"><div class="card"><div class="empty">${esc(e.message)}</div></div></main>`;
     }
@@ -2015,9 +2054,11 @@
   }
 
   // ------------------------------------------------------------------ 正式考试弹窗（v0.0.6）
-  function openExamBuilder(classId, courses, onDone) {
+  function openExamBuilder(classId, courses, onDone, questionBank = []) {
     if (!courses.length) { toast('请先为班级绑定课程', 'error'); return; }
     const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
+    const bank = (questionBank || []).filter((q) => q && ['single', 'multiple', 'judge'].includes(q.type) && Array.isArray(q.options));
+    const typeLabel = { single: '单选题', multiple: '多选题', judge: '判断题' };
     let qSeq = 0;
     const mask = document.createElement('div');
     mask.className = 'modal-mask';
@@ -2052,7 +2093,26 @@
           </div>
           <div class="card-head" style="margin:14px 0 2px;padding:0"><h2 style="font-size:15px">试卷题目</h2><span class="hint">单选 / 多选 / 判断由 SurveyKing 自动判分；简答题由教师人工阅卷</span></div>
           <div id="exam-questions"></div>
-          <button class="btn small" type="button" id="add-exam-q-btn" style="margin-top:10px">＋ 再添一题</button>
+          <div class="flex gap8 wrap" style="margin-top:10px">
+            <button class="btn small" type="button" id="add-exam-q-btn">＋ 手动添一题</button>
+            <button class="btn small" type="button" id="exam-bank-toggle" ${bank.length ? '' : 'disabled title="班级题库为空"'}>＋ 从班级题库选题${bank.length ? `（${bank.length}）` : ''}</button>
+          </div>
+          <div class="bank-import-panel" id="exam-bank-panel" hidden>
+            <div class="flex items-center justify-between gap8 wrap" style="margin-bottom:8px">
+              <b class="small">选择班级题库题目（加入后仍可修改题干、分值与选项）</b>
+              <div class="flex gap8">
+                <button class="link-btn small" type="button" id="exam-bank-select-all">全选</button>
+                <button class="link-btn small" type="button" id="exam-bank-clear">清空选择</button>
+              </div>
+            </div>
+            <div class="bank-pick-list">
+              ${bank.map((q, i) => `<label class="bank-pick-item"><input type="checkbox" data-bank-pick="${i}" /><span class="q-type-tag">${typeLabel[q.type] || '题目'}</span><span class="grow"><b class="bank-stem">${esc(q.stem || '')}</b><span class="small muted">${q.options.map((o, j) => `${letters[j] || j + 1}. ${esc(o)}`).join('　')} · 答案 ${esc(questionAnswerText(q))}</span></span></label>`).join('')}
+            </div>
+            <div class="flex justify-between items-center gap8 wrap" style="margin-top:10px">
+              <span class="small muted" id="exam-bank-picked-hint">已选 0 道</span>
+              <button class="btn small primary" type="button" id="exam-bank-add" disabled>加入所选（0）</button>
+            </div>
+          </div>
         </div>
         <div class="modal-foot">
           <button class="btn" data-close>取消</button>
@@ -2072,39 +2132,49 @@
       const hint = $('#exam-total-hint', mask);
       if (hint) hint.textContent = `当前总分 ${total} 分（及格线留空默认 60 分，总分不足 100 时取总分）`;
     };
-    const renderBody = (block, type) => {
+    const renderBody = (block, type, optionCount = 4, prefill = null) => {
       const no = block.dataset.q;
       const body = block.querySelector('[data-q-body]');
       if (type === 'subjective') {
-        body.innerHTML = `<textarea class="input small exam-ref-input" data-ref-answer rows="2" maxlength="1000" placeholder="参考答案（选填）：教师阅卷时可见，批改完成后向学员展示"></textarea>
+        body.innerHTML = `<textarea class="input small exam-ref-input" data-ref-answer rows="2" maxlength="1000" placeholder="参考答案（选填）：教师阅卷时可见，批改完成后向学员展示">${esc(prefill?.referenceAnswer || '')}</textarea>
           <div class="small muted" style="margin-top:6px">简答题不经过 SurveyKing 自动判分，交卷后由教师在工作台逐题打分；全简答题考试由本地托管。</div>`;
         return;
       }
       if (type === 'judge') {
+        const ans = prefill && (prefill.answer === 0 || prefill.answer === 1) ? Number(prefill.answer) : 0;
         body.innerHTML = `<div class="q-opts-edit">
           ${['正确', '错误'].map((txt, i) => `<div class="q-opt-edit">
             <span class="letter">${i === 0 ? '✓' : '✗'}</span>
             <span class="grow small">${txt}</span>
-            <label class="correct-pick"><input type="radio" name="exans-${no}" value="${i}" ${i === 0 ? 'checked' : ''} /> 正确答案</label>
+            <label class="correct-pick"><input type="radio" name="exans-${no}" value="${i}" ${i === ans ? 'checked' : ''} /> 正确答案</label>
           </div>`).join('')}
         </div>`;
         return;
       }
       const multi = type === 'multiple';
+      const opts = prefill && Array.isArray(prefill.options) ? prefill.options : [];
+      const count = Math.max(2, Math.min(6, optionCount));
+      const correctSet = multi && prefill && Array.isArray(prefill.answer) ? new Set(prefill.answer.map(Number)) : new Set();
+      const singleAns = !multi && prefill && prefill.answer != null ? Number(prefill.answer) : 0;
       body.innerHTML = `<div class="q-opts-edit">
-          ${letters.slice(0, 4).map((L, i) => `<div class="q-opt-edit">
-            <span class="letter">${L}</span>
-            <input class="input small" data-opt="${i}" placeholder="选项 ${L}" maxlength="160" />
-            <label class="correct-pick">${multi
-              ? `<input type="checkbox" data-opt-correct ${i === 0 ? 'checked' : ''} /> 正确项`
-              : `<input type="radio" name="exans-${no}" value="${i}" ${i === 0 ? 'checked' : ''} /> 正确答案`}</label>
-          </div>`).join('')}
+          ${letters.slice(0, count).map((L, i) => {
+            const checked = multi ? correctSet.has(i) : singleAns === i;
+            return `<div class="q-opt-edit">
+              <span class="letter">${L}</span>
+              <input class="input small" data-opt="${i}" placeholder="选项 ${L}" maxlength="160" value="${esc(opts[i] || '')}" />
+              <label class="correct-pick">${multi
+                ? `<input type="checkbox" data-opt-correct ${checked ? 'checked' : ''} /> 正确项`
+                : `<input type="radio" name="exans-${no}" value="${i}" ${checked ? 'checked' : ''} /> 正确答案`}</label>
+            </div>`;
+          }).join('')}
         </div>
         <div class="small muted" style="margin-top:6px">${multi ? '多选题：勾选全部正确选项（至少 1 个），少选、错选均不得分；不需要的选项留空即可。' : '单选题：填写至少 2 个非空选项，并选中 1 个正确答案；不需要的选项留空即可。'}</div>`;
     };
-    const addQuestion = () => {
+    const addQuestion = (prefill = null) => {
       qSeq += 1;
       const no = qSeq;
+      const type = prefill && ['single', 'multiple', 'judge', 'subjective'].includes(prefill.type) ? prefill.type : 'single';
+      const optionCount = prefill && Array.isArray(prefill.options) ? Math.max(4, prefill.options.length) : 4;
       const block = document.createElement('div');
       block.className = 'q-edit exam-q-edit';
       block.dataset.q = String(no);
@@ -2113,25 +2183,22 @@
           <b>第 ${$$('.exam-q-edit', mask).length + 1} 题</b>
           <div class="flex items-center gap8 wrap">
             <select class="input small" data-q-type style="width:104px;padding:5px 8px">
-              <option value="single">单选题</option>
-              <option value="multiple">多选题</option>
-              <option value="judge">判断题</option>
-              <option value="subjective">简答题</option>
+              <option value="single" ${type === 'single' ? 'selected' : ''}>单选题</option>
+              <option value="multiple" ${type === 'multiple' ? 'selected' : ''}>多选题</option>
+              <option value="judge" ${type === 'judge' ? 'selected' : ''}>判断题</option>
+              <option value="subjective" ${type === 'subjective' ? 'selected' : ''}>简答题</option>
             </select>
             <label class="small muted">分值</label>
-            <input class="input small" data-score type="number" min="1" max="100" step="1" value="10" style="width:68px;padding:5px 8px" />
+            <input class="input small" data-score type="number" min="1" max="100" step="1" value="${prefill && prefill.score ? Number(prefill.score) : 10}" style="width:68px;padding:5px 8px" />
             <button class="link-btn small" type="button" data-del-q style="color:var(--red)">删除</button>
           </div>
         </div>
-        <input class="input small" data-stem placeholder="题干，例如：下列哪一项是 Python 的不可变类型？" maxlength="300" style="width:100%" />
-        <div data-q-body></div>`;
+        <input class="input small" data-stem placeholder="题干，例如：下列哪一项是 Python 的不可变类型？" maxlength="300" style="width:100%" value="${esc(prefill?.stem || '')}" />
+        <div data-q-body></div>
+        <input class="input small" data-analysis placeholder="解析（选填，学员订正时可见）" maxlength="500" style="width:100%;margin-top:8px" value="${esc(prefill?.analysis || '')}" />`;
       const typeSel = block.querySelector('[data-q-type]');
-      renderBody(block, typeSel.value);
-      typeSel.addEventListener('change', () => {
-        renderBody(block, typeSel.value);
-        const opts = $$('[data-opt]', block);
-        opts.forEach((el) => el.addEventListener('input', refreshTotal));
-      });
+      renderBody(block, type, optionCount, prefill);
+      typeSel.addEventListener('change', () => renderBody(block, typeSel.value));
       block.querySelector('[data-score]').addEventListener('input', refreshTotal);
       block.querySelector('[data-del-q]').addEventListener('click', () => {
         block.remove();
@@ -2140,32 +2207,74 @@
       });
       qBox.appendChild(block);
       refreshTotal();
+      return block;
     };
     addQuestion();
-    $('#add-exam-q-btn', mask).addEventListener('click', addQuestion);
+    $('#add-exam-q-btn', mask).addEventListener('click', () => {
+      const block = addQuestion();
+      block.scrollIntoView({ block: 'nearest' });
+    });
+
+    // v0.0.14 从班级题库选题：预填题干、选项、答案与解析，仍可手动调整
+    const bankPanel = $('#exam-bank-panel', mask);
+    const bankToggle = $('#exam-bank-toggle', mask);
+    const bankAddBtn = $('#exam-bank-add', mask);
+    const refreshBankPicked = () => {
+      const picked = $$('[data-bank-pick]:checked', bankPanel).length;
+      const hint = $('#exam-bank-picked-hint', bankPanel);
+      if (hint) hint.textContent = `已选 ${picked} 道`;
+      if (bankAddBtn) { bankAddBtn.textContent = `加入所选（${picked}）`; bankAddBtn.disabled = !picked; }
+    };
+    if (bankToggle && bankPanel) {
+      bankToggle.addEventListener('click', () => { bankPanel.hidden = !bankPanel.hidden; refreshBankPicked(); });
+      bankPanel.addEventListener('change', (ev) => { if (ev.target.matches('[data-bank-pick]')) refreshBankPicked(); });
+      $('#exam-bank-select-all', bankPanel).addEventListener('click', () => { $$('[data-bank-pick]', bankPanel).forEach((el) => { el.checked = true; }); refreshBankPicked(); });
+      $('#exam-bank-clear', bankPanel).addEventListener('click', () => { $$('[data-bank-pick]', bankPanel).forEach((el) => { el.checked = false; }); refreshBankPicked(); });
+      bankAddBtn.addEventListener('click', () => {
+        const picks = $$('[data-bank-pick]:checked', bankPanel).map((el) => bank[Number(el.dataset.bankPick)]).filter(Boolean);
+        if (!picks.length) { toast('请先勾选要加入的题目', 'error'); return; }
+        let last = null;
+        picks.forEach((qq) => {
+          last = addQuestion({
+            type: qq.type,
+            stem: qq.stem || '',
+            score: qq.score || 10,
+            options: Array.isArray(qq.options) ? qq.options.slice(0, 6) : [],
+            answer: qq.answer,
+            analysis: qq.analysis || '',
+          });
+        });
+        $$('[data-bank-pick]', bankPanel).forEach((el) => { el.checked = false; });
+        bankPanel.hidden = true;
+        refreshBankPicked();
+        if (last) last.scrollIntoView({ block: 'nearest' });
+        toast(`已从题库加入 ${picks.length} 道题，可继续调整分值与题干`, 'ok');
+      });
+    }
 
     const collectQuestions = () => $$('.exam-q-edit', mask).map((block) => {
       const type = block.querySelector('[data-q-type]').value;
       const title = block.querySelector('[data-stem]').value.trim();
       const score = Number(block.querySelector('[data-score]').value);
+      const analysis = (block.querySelector('[data-analysis]')?.value || '').trim();
       if (type === 'subjective') {
-        return { type, title, score, referenceAnswer: (block.querySelector('[data-ref-answer]')?.value || '').trim() };
+        return { type, title, score, analysis, referenceAnswer: (block.querySelector('[data-ref-answer]')?.value || '').trim() };
       }
       if (type === 'judge') {
         const checked = block.querySelector(`input[name="exans-${block.dataset.q}"]:checked`);
-        return { type, title, score, answer: checked ? Number(checked.value) : -1 };
+        return { type, title, score, analysis, answer: checked ? Number(checked.value) : -1 };
       }
       if (type === 'single') {
-        let options = $$('[data-opt]', block).map((el) => el.value.trim());
+        const options = $$('[data-opt]', block).map((el) => el.value.trim());
         while (options.length && !options[options.length - 1]) options.pop();
         const checked = block.querySelector(`input[name="exans-${block.dataset.q}"]:checked`);
-        return { type, title, score, options, answer: checked ? Number(checked.value) : -1 };
+        return { type, title, score, analysis, options, answer: checked ? Number(checked.value) : -1 };
       }
       const options = $$('.q-opt-edit', block).map((row) => ({
         text: row.querySelector('[data-opt]').value.trim(),
         correct: !!row.querySelector('[data-opt-correct]')?.checked,
       })).filter((o) => o.text);
-      return { type, title, score, options };
+      return { type, title, score, analysis, options };
     });
 
     const submitCreate = async (publish, btn) => {
@@ -2406,6 +2515,43 @@
     });
   }
 
+  function openReminderModal(classId, clsName, targets, onDone) {
+    const single = targets.length === 1;
+    const first = targets[0] || { name: '学员', reasons: [] };
+    const defaultMsg = single
+      ? `老师提醒你关注「${clsName}」的学习情况：${(first.reasons || []).slice(0, 3).join('；') || '请及时查看并补齐未完成的课程任务'}。有困难可以随时找老师。`
+      : '';
+    const mask = document.createElement('div');
+    mask.className = 'modal-mask';
+    mask.innerHTML = `
+      <div class="modal" role="dialog" aria-modal="true">
+        <div class="modal-head"><h3>发送学情提醒${single ? ` · ${esc(first.name)}` : ` · ${targets.length} 名预警学员`}</h3><button class="link-btn" data-close>关闭</button></div>
+        <div class="modal-body">
+          <div class="small muted" style="margin-bottom:10px;line-height:1.65">${single ? '提醒会显示在学员工作台顶部，并同步给 AI 助手作为回答背景。' : `将向 ${targets.length} 名预警学员各发送一条提醒。留空会按每位学员的预警原因分别生成默认内容；填写后所有学员收到同一段话。`}</div>
+          <textarea class="input reminder-input" id="reminder-message" rows="4" maxlength="300" placeholder="${single ? '写下想提醒学员的话（最多 300 字）' : '留空自动按每位学员的预警原因生成（最多 300 字）'}">${esc(defaultMsg)}</textarea>
+        </div>
+        <div class="modal-foot"><button class="btn" data-close>取消</button><button class="btn primary" id="reminder-send-btn">发送提醒</button></div>
+      </div>`;
+    document.body.appendChild(mask);
+    state.modal = mask;
+    mask.querySelector('.modal').addEventListener('click', (ev) => ev.stopPropagation());
+    mask.addEventListener('click', (ev) => { if (ev.target === mask) closeModal(); });
+    $$('[data-close]', mask).forEach((b) => b.addEventListener('click', closeModal));
+    $('#reminder-send-btn', mask).addEventListener('click', async (ev) => {
+      const message = $('#reminder-message', mask).value.trim();
+      if (message.length > 300) { toast('提醒内容最多 300 字', 'error'); return; }
+      const btn = ev.currentTarget;
+      btn.disabled = true;
+      try {
+        const body = single ? { userIds: [Number(first.id)], message } : { allRisk: true, message };
+        const r = await api(`/api/teacher/classes/${classId}/reminders`, { method: 'POST', body });
+        closeModal();
+        toast(`已向 ${r.sent} 名学员发送提醒`, 'ok');
+        onDone();
+      } catch (e) { toast(e.message, 'error'); btn.disabled = false; }
+    });
+  }
+
   function openHomeworkGrader(classId, hw, memberTotal, onDone) {
     const subs = hw.submissions || [];
     const mask = document.createElement('div');
@@ -2415,12 +2561,19 @@
         <div class="modal-head"><h3>批改作业 · ${esc(hw.title)}</h3><button class="link-btn" data-close>关闭</button></div>
         <div class="modal-body">
           <div class="small muted" style="margin-bottom:10px">${esc(hw.courseTitle || '未关联课程')} · 及格线 ${hw.passScore} 分 · 已交 ${hw.submittedCount}/${memberTotal} · 已批改 ${hw.gradedCount}${hw.avgScore != null ? ` · 平均 ${hw.avgScore} 分` : ''} · 及格 ${hw.passCount} 人${hw.deadline ? ` · 截止 ${fmtDateTime(hw.deadline)}` : ' · 不限截止时间'}${hw.status !== 'open' ? ' · <span style="color:var(--red)">已结束</span>' : ''}</div>
+          ${subs.length ? `<div class="batch-bar">
+            <label class="check-inline"><input type="checkbox" id="hw-pick-all" /> <span>全选提交</span></label>
+            <span class="small muted">统一评分</span>
+            <input class="input small" id="hw-batch-score" type="number" min="0" max="100" placeholder="0–100 分" style="width:112px" aria-label="批量分数" />
+            <input class="input small" id="hw-batch-comment" placeholder="统一评语（选填）" maxlength="500" style="flex:1;min-width:180px" aria-label="批量评语" />
+            <button class="btn small primary" id="hw-batch-apply">批量批改</button>
+          </div>` : ''}
           ${hw.content ? `<div class="hw-text" style="background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:14px"><b class="small">作业要求：</b><br/>${esc(hw.content).replace(/\n/g, '<br/>')}</div>` : ''}
           ${(hw.attachments || []).length ? `<div class="hw-files-block" style="margin-bottom:14px"><div class="small muted hw-files-label">老师附件（学员可见）</div>${fileChipsHtml(hw.attachments)}</div>` : ''}
           ${subs.length ? subs.map((s) => `
             <div class="grade-row" data-user="${s.userId}">
               <div class="flex items-center justify-between gap8 wrap">
-                <div class="person"><span class="av">${esc(initial(s.name))}</span><div><b>${esc(s.name)}</b><span>${fmtDateTime(s.submittedAt)} 提交</span></div></div>
+                <div class="person"><input type="checkbox" class="hw-pick" data-pick-user="${s.userId}" ${s.graded ? '' : 'checked'} aria-label="选择 ${esc(s.name)}" /><span class="av">${esc(initial(s.name))}</span><div><b>${esc(s.name)}</b><span>${fmtDateTime(s.submittedAt)} 提交</span></div></div>
                 ${s.graded ? `<span class="tag ${s.passed ? 'green' : 'red'}">${s.passed ? '已及格' : '未及格'} · ${s.score} 分</span>` : '<span class="tag amber">待批改</span>'}
               </div>
               <div class="hw-text grade-answer">${s.content ? esc(s.content).replace(/\n/g, '<br/>') : '<span class="small muted">未填写文字内容，仅提交附件。</span>'}</div>
@@ -2439,6 +2592,34 @@
     mask.querySelector('.modal').addEventListener('click', (ev) => ev.stopPropagation());
     mask.addEventListener('click', (ev) => { if (ev.target === mask) closeModal(); });
     $$('[data-close]', mask).forEach((b) => b.addEventListener('click', closeModal));
+    const pickBoxes = $$('.hw-pick', mask);
+    const pickAll = $('#hw-pick-all', mask);
+    if (pickAll) {
+      const syncPickAll = () => {
+        pickAll.checked = pickBoxes.length > 0 && pickBoxes.every((b) => b.checked);
+        pickAll.indeterminate = !pickAll.checked && pickBoxes.some((b) => b.checked);
+      };
+      syncPickAll();
+      pickBoxes.forEach((b) => b.addEventListener('change', syncPickAll));
+      pickAll.addEventListener('change', () => { pickBoxes.forEach((b) => { b.checked = pickAll.checked; }); syncPickAll(); });
+    }
+    const batchBtn = $('#hw-batch-apply', mask);
+    if (batchBtn) batchBtn.addEventListener('click', async () => {
+      const ids = pickBoxes.filter((b) => b.checked).map((b) => Number(b.dataset.pickUser));
+      if (!ids.length) { toast('请先勾选要批改的提交', 'error'); return; }
+      const rawScore = $('#hw-batch-score', mask).value.trim();
+      const score = Number(rawScore);
+      if (rawScore === '' || !Number.isInteger(score) || score < 0 || score > 100) { toast('分数需为 0–100 的整数', 'error'); return; }
+      const comment = $('#hw-batch-comment', mask).value.trim();
+      if (!confirm(`确定把所选 ${ids.length} 份提交统一批改为 ${score} 分${comment ? '并填写统一评语' : ''}吗？`)) return;
+      batchBtn.disabled = true;
+      try {
+        const r = await api(`/api/teacher/homeworks/${hw.id}/grade-batch`, { method: 'POST', body: { userIds: ids, score, comment } });
+        closeModal();
+        toast(`已批量批改 ${r.count} 份：${score} 分（${r.passed ? '及格，任务点完成' : '未及格'}）`, 'ok');
+        onDone();
+      } catch (e) { toast(e.message, 'error'); batchBtn.disabled = false; }
+    });
     $$('.grade-row', mask).forEach((row) => {
       const btn = row.querySelector('[data-grade-save]');
       btn.addEventListener('click', async () => {
@@ -2715,7 +2896,7 @@
       <div class="grid-2" id="workspace-source">
         <section class="stack">
           <div class="card analytics-card" data-panel-card="learn" data-panel-order="1">
-            <div class="card-head"><h2>学情预警</h2><span class="hint">${weightHint}</span></div>
+            <div class="card-head"><h2>学情预警</h2>${atRisk.length ? `<button class="btn small primary" id="remind-risk-btn">提醒预警学员（${atRisk.length}）</button>` : `<span class="hint">${weightHint}</span>`}</div>
             <div class="an-grid">
               <div><span>班级平均分</span><b>${an.avgScore}<small>分</small></b></div>
               <div><span>任务点完成率</span><b>${an.avgTaskRate == null ? '—' : `${an.avgTaskRate}<small>%</small>`}</b></div>
@@ -2729,8 +2910,10 @@
                 <b>${esc(m.name)}</b>
                 <span class="muted small grow">${(m.riskReasons || []).map(esc).join(' · ')}</span>
                 <span class="small muted">综合分 ${m.score}</span>
+                <button class="btn small" data-action="remind-student" data-uid="${m.id}" data-name="${esc(m.name)}">提醒</button>
               </div>`).join('')}</div>` : `<div class="risk-ok">✓ 当前没有需要预警的学员</div>`}
-            <div class="small muted mt8">预警规则：任务点 &lt; 50%、签到 &lt; 50%（至少 2 次签到）、课程进度 &lt; 30% 或零学习时长、已批改考试平均 &lt; 40 分为「重点关注」；任务点 &lt; 80%、签到 &lt; 70%、进度 &lt; 60%、考试平均 &lt; 60 分为「需要关注」。考试平均分按百分制折算，待批改考试暂不计入。</div>
+            ${(d.reminders || []).length ? `<div class="small muted mt8">最近提醒：${d.reminders.slice(0, 4).map((r) => `${esc(r.name)}（${r.readAt ? '已读' : '未读'}）`).join(' · ')}</div>` : ''}
+            <div class="small muted mt8">预警规则：任务点 &lt; 50%、签到 &lt; 50%（至少 2 次签到）、课程进度 &lt; 30% 或零学习时长、已批改考试平均 &lt; 40 分为「重点关注」；任务点 &lt; 80%、签到 &lt; 70%、进度 &lt; 60%、考试平均 &lt; 60 分为「需要关注」。考试平均分按百分制折算，待批改考试暂不计入。<br/>${weightHint}</div>
           </div>
 
           <div class="card" data-panel-card="learn" data-panel-order="2">
@@ -2835,7 +3018,10 @@
           <div class="card" data-panel-card="teach" data-panel-order="5">
             <div class="card-head">
               <h2>正式考试 <span class="muted small" style="font-family:var(--sans)">${exams.length} · SurveyKing 引擎</span></h2>
-              <button class="btn small primary" id="new-exam-btn" ${d.courses.length ? '' : 'disabled title="请先为班级绑定课程"'}>＋ 新建考试</button>
+              <div class="flex items-center gap8 wrap">
+                ${exams.length ? `<a class="btn small" href="/api/teacher/classes/${id}/exams-summary.csv" download>成绩汇总 CSV</a>` : ''}
+                <button class="btn small primary" id="new-exam-btn" ${d.courses.length ? '' : 'disabled title="请先为班级绑定课程"'}>＋ 新建考试</button>
+              </div>
             </div>
             ${exams.length ? `<div class="exam-list">${exams.map((z) => {
               const st = z.status === 'published' ? z.state : z.status;
@@ -2865,7 +3051,10 @@
           <div class="card" data-panel-card="teach" data-panel-order="2">
             <div class="card-head">
               <h2>作业 <span class="muted small" style="font-family:var(--sans)">${hws.length}</span></h2>
-              <button class="btn small primary" id="new-hw-btn" ${d.courses.length ? '' : 'disabled title="请先为班级绑定课程"'}>＋ 发布作业</button>
+              <div class="flex items-center gap8 wrap">
+                ${hws.length ? `<a class="btn small" href="/api/teacher/classes/${id}/homeworks/export.csv" download>成绩汇总 CSV</a>` : ''}
+                <button class="btn small primary" id="new-hw-btn" ${d.courses.length ? '' : 'disabled title="请先为班级绑定课程"'}>＋ 发布作业</button>
+              </div>
             </div>
             ${hws.length ? `<div class="hw-list">${hws.map((z) => `
               <div class="hw-row">
@@ -3146,7 +3335,15 @@
 
     // 正式考试（v0.0.6）
     const newExamBtn = $('#new-exam-btn');
-    if (newExamBtn) newExamBtn.addEventListener('click', () => openExamBuilder(Number(id), d.courses, () => renderTeacherClass(id)));
+    if (newExamBtn) newExamBtn.addEventListener('click', () => openExamBuilder(Number(id), d.courses, () => renderTeacherClass(id), questionBank));
+    // v0.0.14 学情提醒：单个预警学员 / 全部预警学员
+    const openClassReminders = (targets) => openReminderModal(Number(id), cls.name, targets, () => renderTeacherClass(id));
+    const remindRiskBtn = $('#remind-risk-btn');
+    if (remindRiskBtn) remindRiskBtn.addEventListener('click', () => openClassReminders(atRisk.map((m) => ({ id: m.id, name: m.name, reasons: m.riskReasons || [] }))));
+    $$('[data-action="remind-student"]').forEach((b) => b.addEventListener('click', () => {
+      const m = atRisk.find((x) => x.id === Number(b.dataset.uid));
+      openClassReminders([{ id: Number(b.dataset.uid), name: b.dataset.name || (m && m.name) || '学员', reasons: (m && m.riskReasons) || [] }]);
+    }));
     $$('[data-action="publish-exam"]').forEach((b) => b.addEventListener('click', async () => {
       b.disabled = true;
       try {

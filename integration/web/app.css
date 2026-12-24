@@ -1611,3 +1611,48 @@ textarea.input { line-height: 1.8; }
   .ai-thread { padding: 14px 12px; }
   .ai-msg { gap: 0; }
 }
+
+/* v0.0.14 教师效率与学情提醒：保持大字、留白，批量操作也不挤成表格 */
+.reminder-card { border: 1px solid #e7cd97; background: linear-gradient(135deg, #fffaf0, #fffdf8); padding: 20px 22px; margin-bottom: 20px; }
+.reminder-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+.reminder-head > div { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.reminder-badge { display: inline-flex; align-items: center; min-height: 30px; padding: 0 12px; border-radius: 999px; background: #b45309; color: #fff; font-size: 13.5px; font-weight: 700; letter-spacing: .02em; }
+.reminder-head b { font-family: var(--serif); font-size: 19px; color: var(--ink); }
+.reminder-list { display: flex; flex-direction: column; gap: 10px; }
+.reminder-item { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 14px 16px; background: #fff; border: 1px solid #f1dfb9; border-radius: 14px; }
+.reminder-item.is-read { background: rgba(255,255,255,.55); border-color: var(--line); }
+.reminder-item.is-read .reminder-msg { color: var(--muted); }
+.reminder-main { flex: 1 1 280px; min-width: 0; }
+.reminder-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 5px; font-size: 14px; }
+.reminder-meta b { font-size: 15.5px; }
+.reminder-meta span:not(.tag) { color: var(--muted); }
+.reminder-msg { font-size: 16px; line-height: 1.75; color: var(--ink); overflow-wrap: anywhere; }
+.reminder-item .btn { flex: none; }
+.reminder-input { width: 100%; min-height: 118px; font-size: 16px; line-height: 1.75; }
+
+.batch-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 13px 15px; margin-bottom: 16px; border: 1px dashed #cdbf9f; border-radius: 14px; background: var(--paper); }
+.batch-bar .check-inline { min-height: 36px; }
+.batch-bar .input { min-height: 40px; }
+.hw-pick { width: 18px; height: 18px; accent-color: var(--primary); flex: none; cursor: pointer; }
+
+.bank-import-panel { margin-top: 12px; padding: 16px; border: 1px solid var(--line); border-radius: 16px; background: var(--paper); }
+.bank-pick-list { display: flex; flex-direction: column; gap: 8px; max-height: 340px; overflow: auto; padding-right: 2px; }
+.bank-pick-item { display: flex; align-items: flex-start; gap: 10px; padding: 11px 13px; border: 1px solid var(--line); border-radius: 12px; background: #fff; cursor: pointer; }
+.bank-pick-item:hover { border-color: #c9b98f; }
+.bank-pick-item input { width: 18px; height: 18px; margin-top: 4px; flex: none; accent-color: var(--primary); cursor: pointer; }
+.bank-pick-item .grow { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.bank-pick-item .bank-stem { font-size: 15px; line-height: 1.55; font-weight: 600; }
+.bank-pick-item .small { font-size: 13.5px; line-height: 1.55; }
+
+@media (max-width: 640px) {
+  .reminder-card { padding: 16px 14px; border-radius: 16px; margin-bottom: 16px; }
+  .reminder-head b { font-size: 17px; }
+  .reminder-item { padding: 13px 14px; gap: 10px; }
+  .reminder-msg { font-size: 15.5px; }
+  .reminder-item .btn { width: 100%; }
+  .batch-bar { padding: 12px; }
+  .batch-bar .input { flex: 1 1 100%; width: 100% !important; }
+  .batch-bar .btn { width: 100%; }
+  .bank-import-panel { padding: 12px; }
+  .bank-pick-item { padding: 10px; }
+}
