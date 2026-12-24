@@ -210,8 +210,10 @@ curl -s http://127.0.0.1:9705/api/health
 - 学员：`zhangsan@example.com / student123`（李四 `lisi@example.com`、王五 `wangwu@example.com` 同密码）
 - 教师：`admin@playedu.xyz / playedu`
 
-首次启动会在 `playedu` 库自动创建 8 张 `integration_*` 表与 `learn_event`。环境变量见 `deploy/.env.example` 的 `INTEGRATION_*` / `PUBLIC_*_URL`；`PUBLIC_HUB_URL` 用于生成签到二维码链接（学员手机要能访问），部署到其他域名时务必同步修改。
+首次启动会在 `playedu` 库自动创建 14 张 `integration_*` 表与 `learn_event`。环境变量见 `deploy/.env.example` 的 `INTEGRATION_*` / `PUBLIC_*_URL`；`PUBLIC_HUB_URL` 用于生成签到二维码链接（学员手机要能访问），部署到其他域名时务必同步修改。
 
 v0.0.4 课堂互动：教师班级页发起签到后，面板右侧出现签到二维码（`${PUBLIC_HUB_URL}/?signin=<签到码>`），学员手机扫码直达并在登录后自动签到；「随堂测验」卡片可新建单选测验（默认 60 分及格，发布后自动生成「测验及格」任务点），学员在工作台或班级页作答提交后立刻出分；「学情预警」卡片按 任务点 40% + 签到 30% + 进度 30% 计算综合分并给出预警名单。
 
-快速路径：教师登录 → 新建班级 → 添加学员 → 添加课程（PlayEdu 课程库）→ 设为任务点（某课时视频 / 整门课）→ 发起课堂签到（4 位签到码）→ 随机选人；学员登录 → 顶部输入签到码 → 进入班级 → 「去学习」跳 PlayEdu PC 看完视频 → 回工作台任务点自动变绿。完整验收记录见 `docs/integration-acceptance.md`，接口一览见 `integration/README.md`。
+v0.0.5 作业 / 投票 / 讨论：教师班级页新增「作业」「主题讨论」卡片与右侧「课堂投票」卡片。发布作业时自动生成「作业及格」任务点，学员工作台出现「作业待完成」横幅，进入整页作业页文字作答（批改前可反复重交），教师在「批改 / 查看」弹窗打分（0–100 整数）和写评语，达到及格线任务点自动完成；投票为单选、一人一票，投完即时显示票数占比与「我的选择」；主题讨论师生均可发帖与回复，教师可在讨论弹窗底部删除整帖（级联删回复）。作业 / 投票已有参与记录时不允许删除，只能结束或重新开放。
+
+快速路径：教师登录 → 新建班级 → 添加学员 → 添加课程（PlayEdu 课程库）→ 设为任务点（某课时视频 / 整门课）→ 发起课堂签到（4 位签到码）→ 随机选人 / 发布随堂测验 / 发布作业 / 发起投票与讨论；学员登录 → 顶部输入签到码 → 进入班级 → 「去学习」跳 PlayEdu PC 看完视频 → 回工作台完成测验、作业、投票与讨论 → 任务点自动变绿。完整验收记录见 `docs/integration-acceptance.md`、`docs/classroom-interaction-acceptance.md`、`docs/assignment-poll-discussion-acceptance.md`，接口一览见 `integration/README.md`。

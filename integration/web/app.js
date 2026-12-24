@@ -127,6 +127,20 @@
       case 'quiz_close': return `${who} 结束了测验「${esc(p.title || '')}」`;
       case 'quiz_reopen': return `${who} 重新开放了测验「${esc(p.title || '')}」`;
       case 'quiz_delete': return `${who} 删除了测验「${esc(p.title || '')}」`;
+      case 'homework_create': return `${who} 发布了作业「${esc(p.title || '')}」`;
+      case 'homework_submit': return `${who} ${p.resubmit ? '重新提交' : '提交'}了作业「${esc(p.title || '')}」`;
+      case 'homework_grade': return `${who} 批改了作业「${esc(p.title || '')}」，得分 ${p.score ?? '-'} 分`;
+      case 'homework_close': return `${who} 结束了作业「${esc(p.title || '')}」`;
+      case 'homework_reopen': return `${who} 重新开放了作业「${esc(p.title || '')}」`;
+      case 'homework_delete': return `${who} 删除了作业「${esc(p.title || '')}」`;
+      case 'poll_create': return `${who} 发起了投票「${esc(p.question || '')}」`;
+      case 'poll_vote': return `${who} 参与了投票「${esc(p.question || '')}」`;
+      case 'poll_close': return `${who} 结束了投票「${esc(p.question || '')}」`;
+      case 'poll_reopen': return `${who} 重新开放了投票「${esc(p.question || '')}」`;
+      case 'poll_delete': return `${who} 删除了投票「${esc(p.question || '')}」`;
+      case 'discussion_create': return `${who} 发起了主题讨论「${esc(p.title || '')}」`;
+      case 'discussion_reply': return `${who} 回复了主题讨论「${esc(p.title || '')}」`;
+      case 'discussion_delete': return `${who} 删除了主题讨论「${esc(p.title || '')}」`;
       case 'course_click': return `${who} 打开了课程${e.courseTitle ? `《${esc(e.courseTitle)}》` : ''}`;
       default: return `${who} · ${esc(e.eventType)}`;
     }
@@ -140,6 +154,26 @@
         <div class="body">${eventText(e)}${e.className ? ` <span class="muted small">· ${esc(e.className)}</span>` : ''}</div>
         <span class="time">${fmtClock(e.occurredAt)}</span>
       </li>`).join('')}</ul>`;
+  }
+
+  function discussionListHtml(list, emptyText = '还没有主题讨论') {
+    if (!list || !list.length) return `<div class="empty"><div class="big">◌</div>${esc(emptyText)}</div>`;
+    return `<div class="disc-list">${list.map((x) => `
+      <div class="disc-row" data-disc-id="${x.id}" role="button" tabindex="0">
+        <div class="disc-ic ${x.authorRole === 'teacher' ? 'teacher' : ''}">${x.authorRole === 'teacher' ? '师' : '生'}</div>
+        <div class="grow">
+          <div class="flex items-center gap8 wrap"><b>${esc(x.title)}</b><span class="tag ${x.authorRole === 'teacher' ? 'teal' : 'grey'}">${x.authorRole === 'teacher' ? '教师' : '学员'}</span></div>
+          <div class="small muted">${esc(x.authorName)} · ${fmtDateTime(x.createdAt)} · ${x.replyCount} 条回复${x.content ? ` · ${esc(x.content.slice(0, 46))}${x.content.length > 46 ? '…' : ''}` : ''}</div>
+        </div>
+        <span class="link-btn small">查看 / 回复 →</span>
+      </div>`).join('')}</div>`;
+  }
+  function pollResultsHtml(p) {
+    return `<div class="poll-results">${p.options.map((o, i) => `
+      <div class="poll-res ${p.myVote != null && i === p.myVote ? 'mine' : ''}">
+        <div class="flex justify-between gap8 small"><span>${esc(o.text)}${p.myVote != null && i === p.myVote ? ' <span class="tag teal">我的选择</span>' : ''}</span><span class="muted">${o.votes} 票 · ${o.percent}%</span></div>
+        <div class="bar"><i style="width:${o.percent}%"></i></div>
+      </div>`).join('')}</div>`;
   }
 
   // ------------------------------------------------------------------ 登录页
@@ -245,6 +279,13 @@
           <div class="txt"><b>随堂测验待完成 · ${pendingQuizzes.length} 个</b><span>${pendingQuizzes.map((z) => `${esc(z.className)}「${esc(z.title)}」`).join(' · ')} · 及格线以试卷为准，答完自动判分</span></div>
           <a class="btn warm" href="#/student/quiz/${pendingQuizzes[0].id}">去作答 →</a>
         </div>` : '';
+      const pendingHomeworks = ov.pendingHomeworks || [];
+      const hwBanner = pendingHomeworks.length ? `
+        <div class="quiz-banner hw">
+          <span class="qmark">作</span>
+          <div class="txt"><b>作业待完成 · ${pendingHomeworks.length} 个</b><span>${pendingHomeworks.map((h) => `${esc(h.className)}「${esc(h.title)}」${h.deadline ? ` 截止 ${fmtDateTime(h.deadline)}` : ''}`).join(' · ')}</span></div>
+          <a class="btn warm" href="#/student/homework/${pendingHomeworks[0].id}">去做作业 →</a>
+        </div>` : '';
 
       appEl.innerHTML = `
       ${topbar()}
@@ -263,6 +304,7 @@
         </div>
         ${activeBanner}
         ${quizBanner}
+        ${hwBanner}
         <div class="stat-grid">
           <div class="stat"><div class="k">在学班级</div><div class="v">${s.classCount}</div><div class="note">已加入的教学班</div></div>
           <div class="stat"><div class="k">在学课程</div><div class="v">${s.courseCount}</div><div class="note">平均进度 ${s.avgProgress}%</div></div>
@@ -387,8 +429,42 @@
                 ${my.submitted ? `<button class="btn small" data-quiz-id="${z.id}">查看答卷</button>` : z.status === 'open' ? `<button class="btn small primary" data-quiz-id="${z.id}">开始作答 →</button>` : '<span class="small muted">未参加</span>'}
               </div>`;
             }).join('')}</div>` : `<div class="card"><div class="empty"><div class="big">◌</div>老师还没有发布随堂测验</div></div>`}
+
+            <div class="section-title" style="margin-top:24px">作业 <span class="count">${(d.homeworks || []).length}</span></div>
+            ${(d.homeworks || []).length ? `<div class="card hw-list">${d.homeworks.map((z) => {
+              const my = z.my || {};
+              const closed = z.status !== 'open' || z.overdue;
+              return `<div class="hw-row">
+                <div class="hw-ic">作</div>
+                <div class="grow">
+                  <div class="flex items-center gap8 wrap"><b>${esc(z.title)}</b>
+                    ${my.graded ? (my.passed ? '<span class="tag green">已及格</span>' : '<span class="tag red">未及格</span>') : my.submitted ? '<span class="tag teal">已交 · 待批改</span>' : closed ? '<span class="tag grey">已结束</span>' : '<span class="tag amber">待完成</span>'}
+                  </div>
+                  <div class="small muted">${esc(z.courseTitle || '未关联课程')} · ${z.deadline ? `截止 ${fmtDateTime(z.deadline)}` : '不限截止时间'} · 及格线 ${z.passScore} 分${my.graded ? ` · 我的成绩 <b>${my.score}</b> 分` : ''}</div>
+                </div>
+                <button class="btn small ${!my.submitted && !closed ? 'primary' : ''}" data-hw-id="${z.id}">${my.submitted ? (my.graded ? '查看作业' : '查看 / 修改') : closed ? '查看' : '去做作业 →'}</button>
+              </div>`;
+            }).join('')}</div>` : `<div class="card"><div class="empty"><div class="big">◌</div>老师还没有发布作业</div></div>`}
+
+            <div class="flex items-center justify-between" style="margin:24px 0 10px">
+              <div class="section-title" style="margin:0">主题讨论 <span class="count">${(d.discussions || []).length}</span></div>
+              <button class="btn small" id="student-new-discussion">＋ 发起讨论</button>
+            </div>
+            <div class="card">${discussionListHtml(d.discussions, '还没有主题讨论，来发起第一个话题吧')}</div>
           </section>
           <aside class="stack">
+            <div class="card">
+              <div class="card-head"><h2>课堂投票</h2><span class="hint">${(d.polls || []).length} 个</span></div>
+              ${(d.polls || []).length ? (d.polls || []).map((p) => `
+                <div class="poll-item">
+                  <div class="flex justify-between items-center gap8"><b>${esc(p.question)}</b>${p.status === 'open' ? '<span class="tag amber">进行中</span>' : '<span class="tag grey">已结束</span>'}</div>
+                  ${p.myVote != null || p.status !== 'open' ? `${pollResultsHtml(p)}<div class="small muted">共 ${p.totalVotes} 人投票${p.myVote != null ? ` · 你投了「${esc(p.options[p.myVote].text)}」` : ' · 你未参与'}</div>`
+                    : `<form class="poll-form" data-poll-form="${p.id}">
+                        ${p.options.map((o, i) => `<label class="poll-opt"><input type="radio" name="poll-${p.id}" value="${i}" /><span>${esc(o.text)}</span></label>`).join('')}
+                        <button class="btn small primary" type="submit">投一票</button>
+                      </form>`}
+                </div>`).join('') : `<div class="empty"><div class="big">◌</div>老师还没有发起投票</div>`}
+            </div>
             <div class="card">
               <div class="card-head"><h2>签到记录</h2><span class="hint">最近 10 次</span></div>
               ${d.signins.length ? `<table class="table">
@@ -402,7 +478,7 @@
             </div>
             <div class="card">
               <div class="card-head"><h2>学习提示</h2></div>
-              <p class="small muted" style="line-height:1.9">· 视频课时需要看完（进度 100%）才会被计入任务点；<br/>· 点「去学习」会在学习端打开对应课程；<br/>· 老师发起签到时，输入投屏上的签到码，或用手机扫投屏二维码直达签到；<br/>· 随堂测验提交后立即出分，达到及格线即自动完成对应任务点，不可重复作答。</p>
+              <p class="small muted" style="line-height:1.9">· 视频课时需要看完（进度 100%）才会被计入任务点；<br/>· 点「去学习」会在学习端打开对应课程；<br/>· 老师发起签到时，输入投屏上的签到码，或用手机扫投屏二维码直达签到；<br/>· 随堂测验提交后立即出分，达到及格线即自动完成对应任务点，不可重复作答；<br/>· 作业提交后、老师批改前可反复修改；老师批改达到及格线后自动完成「作业及格」任务点；<br/>· 课堂投票每人一票，投完即时看到各选项得票；主题讨论师生均可发帖与回复。</p>
             </div>
           </aside>
         </div>
@@ -415,6 +491,22 @@
         window.open(b.dataset.href, '_blank', 'noopener');
       }));
       $$('[data-quiz-id]').forEach((b) => b.addEventListener('click', () => { location.hash = `#/student/quiz/${b.dataset.quizId}`; }));
+      $$('[data-hw-id]').forEach((b) => b.addEventListener('click', () => { location.hash = `#/student/homework/${b.dataset.hwId}`; }));
+      $$('.disc-row').forEach((r) => r.addEventListener('click', () => openDiscussionModal('student', Number(r.dataset.discId), () => renderStudentClass(id))));
+      const newDiscBtn = $('#student-new-discussion');
+      if (newDiscBtn) newDiscBtn.addEventListener('click', () => openDiscussionBuilder('student', Number(id), () => renderStudentClass(id)));
+      $$('[data-poll-form]').forEach((f) => f.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const checked = f.querySelector('input[type=radio]:checked');
+        if (!checked) { toast('请先选择一个选项', 'error'); return; }
+        const btn = f.querySelector('button[type=submit]');
+        btn.disabled = true;
+        try {
+          await api(`/api/student/polls/${f.dataset.pollForm}/vote`, { method: 'POST', body: { optionIndex: Number(checked.value) } });
+          toast('投票成功', 'ok');
+          renderStudentClass(id);
+        } catch (e) { toast(e.message, 'error'); btn.disabled = false; }
+      }));
       $$('[data-action="student-signin"]').forEach((b) => b.addEventListener('click', async () => {
         const input = b.parentElement.querySelector('input');
         const code = (input.value || '').trim();
@@ -430,6 +522,89 @@
       if (state.me) appEl.innerHTML = `${topbar()}<main class="page"><button class="back-link" id="back-home">← 返回工作台</button><div class="card"><div class="empty">${esc(e.message)}</div></div></main>`;
       const b = $('#back-home'); if (b) b.addEventListener('click', () => { location.hash = '#/student'; });
     }
+  }
+
+  async function renderStudentHomework(id) {
+    clearTimer();
+    let d;
+    try {
+      d = await api(`/api/student/homeworks/${id}`);
+    } catch (e) {
+      if (!state.me) return;
+      appEl.innerHTML = `${topbar()}<main class="page"><button class="back-link" id="back-home">← 返回工作台</button><div class="card"><div class="empty"><div class="big">!</div>${esc(e.message)}</div></div></main>`;
+      bindTopbar();
+      const b = $('#back-home'); if (b) b.addEventListener('click', () => { location.hash = '#/student'; });
+      return;
+    }
+    const { homework: hw, my, canSubmit } = d;
+    const graded = !!(my && my.graded);
+    const submitted = !!(my && my.submitted);
+    const closed = hw.status !== 'open' || hw.overdue;
+    const leftTime = hw.deadline ? `截止 ${fmtDateTime(hw.deadline)}` : '不限截止时间';
+    const text = (s) => esc(s || '').replace(/\n/g, '<br/>');
+    appEl.innerHTML = `
+    ${topbar()}
+    <main class="page quiz-page">
+      <button class="back-link" id="back-class">← 返回班级空间</button>
+      <div class="hero">
+        <div>
+          <div class="eyebrow">作业 · ${esc(hw.className)}</div>
+          <h1>${esc(hw.title)}</h1>
+          <p class="sub">${esc(hw.courseTitle || '未关联课程')} · 及格线 ${hw.passScore} 分 · ${leftTime}${hw.status !== 'open' ? ' · 作业已结束' : hw.overdue ? ' · 已过截止时间' : ''}</p>
+        </div>
+        <div class="hero-actions">${graded ? `<span class="tag ${my.passed ? 'green' : 'red'}" style="padding:8px 16px;font-size:14px">${my.passed ? '已及格' : '未及格'} · ${my.score} 分</span>` : submitted ? '<span class="tag teal" style="padding:8px 16px;font-size:14px">已提交 · 待批改</span>' : closed ? '<span class="tag grey" style="padding:8px 16px;font-size:14px">未提交</span>' : '<span class="tag amber" style="padding:8px 16px;font-size:14px">待完成</span>'}</div>
+      </div>
+      ${hw.content ? `<div class="card hw-desc"><div class="card-head"><h2>作业要求</h2></div><div class="hw-text">${text(hw.content)}</div></div>` : ''}
+      ${graded ? `
+        <div class="quiz-result ${my.passed ? 'pass' : 'fail'}">
+          <div class="big-score">${my.score}<small>分</small></div>
+          <div>
+            <div class="verdict">${my.passed ? '作业已及格' : '未达及格线'}</div>
+            <div class="small muted">及格线 ${hw.passScore} 分 · 批改于 ${fmtDateTime(my.gradedAt)} · ${my.passed ? '已自动完成对应任务点' : '未完成对应任务点，可联系老师了解补交方式'}</div>
+          </div>
+        </div>
+        ${my.comment ? `<div class="card hw-comment"><div class="card-head"><h2>教师评语</h2></div><div class="hw-text">${text(my.comment)}</div></div>` : ''}
+        <div class="section-title">我的提交</div>
+        <div class="card"><div class="hw-text">${text(my.content)}</div><div class="small muted" style="margin-top:10px">提交于 ${fmtDateTime(my.submittedAt)}</div></div>
+        <div class="flex justify-between items-center mt16">
+          <span class="small muted">作业已批改，不能再修改</span>
+          <button class="btn primary" id="back-class-2">返回班级空间 →</button>
+        </div>
+      ` : canSubmit ? `
+        <form id="hw-form" autocomplete="off">
+          <div class="card">
+            <div class="card-head"><h2>${submitted ? '修改作业内容' : '填写作业内容'}</h2><span class="hint">${hw.deadline ? leftTime : '支持文字作答，截止前可反复修改'}</span></div>
+            <textarea class="input hw-input" id="hw-content" rows="10" maxlength="5000" placeholder="在这里写下你的作业内容……">${esc(my ? my.content : '')}</textarea>
+            <div class="small muted" style="margin-top:8px">${submitted ? `上次提交于 ${fmtDateTime(my.submittedAt)}；老师批改前可重新提交，重交会覆盖上次内容。` : '提交后、老师批改前可以随时回来修改；老师批改后成绩将计入任务点。'}</div>
+          </div>
+          <div class="quiz-submit-bar">
+            <span class="small muted">作答字数不超过 5000 字</span>
+            <button class="btn primary" type="submit" style="padding:10px 26px">${submitted ? '重新提交作业' : '提交作业'}</button>
+          </div>
+        </form>
+      ` : `
+        <div class="card"><div class="empty"><div class="big">${submitted ? '✓' : '◌'}</div>${submitted ? '你已提交本次作业，等待老师批改' : hw.status !== 'open' ? '作业已结束，你未提交' : '已过截止时间，无法提交'}</div></div>
+        ${submitted ? `<div class="section-title">我的提交</div><div class="card"><div class="hw-text">${text(my.content)}</div><div class="small muted" style="margin-top:10px">提交于 ${fmtDateTime(my.submittedAt)}</div></div>` : ''}
+        <div class="flex justify-end mt16"><button class="btn primary" id="back-class-2">返回班级空间 →</button></div>
+      `}
+    </main>`;
+    bindTopbar();
+    const back = () => { location.hash = `#/student/class/${hw.classId}`; };
+    const b1 = $('#back-class'); if (b1) b1.addEventListener('click', back);
+    const b2 = $('#back-class-2'); if (b2) b2.addEventListener('click', back);
+    const form = $('#hw-form');
+    if (form) form.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const content = ($('#hw-content').value || '').trim();
+      if (!content) { toast('请填写作业内容', 'error'); return; }
+      const btn = form.querySelector('button[type=submit]');
+      btn.disabled = true;
+      try {
+        const r = await api(`/api/student/homeworks/${id}/submit`, { method: 'POST', body: { content } });
+        toast(r.resubmit ? '已重新提交作业' : '作业提交成功', 'ok');
+        renderStudentHomework(id);
+      } catch (e) { toast(e.message, 'error'); btn.disabled = false; }
+    });
   }
 
   async function renderStudentQuiz(id) {
@@ -754,6 +929,261 @@
     });
   }
 
+  // ------------------------------------------------------------------ 作业 / 投票 / 讨论弹窗（v0.0.5）
+  function openHomeworkBuilder(classId, courses, onDone) {
+    if (!courses.length) { toast('请先为班级绑定课程', 'error'); return; }
+    const mask = document.createElement('div');
+    mask.className = 'modal-mask';
+    mask.innerHTML = `
+      <div class="modal wide" role="dialog" aria-modal="true">
+        <div class="modal-head"><h3>发布作业</h3><button class="link-btn" data-close>关闭</button></div>
+        <div class="modal-body">
+          <div class="inline-form mb12">
+            <input class="input small" id="hw-title" placeholder="作业标题，例如：第 3 章课后编程练习" style="flex:1;min-width:220px" maxlength="60" />
+          </div>
+          <div class="inline-form mb12">
+            <select class="input small" id="hw-course" style="flex:1;min-width:160px">
+              ${courses.map((c) => `<option value="${c.id}">${esc(c.title)}</option>`).join('')}
+            </select>
+            <label class="small muted" for="hw-pass">及格线</label>
+            <input class="input small" id="hw-pass" type="number" min="0" max="100" value="60" style="width:72px" />
+            <span class="small muted">分</span>
+            <label class="small muted" for="hw-deadline">截止</label>
+            <input class="input small" id="hw-deadline" type="datetime-local" style="width:190px" />
+          </div>
+          <textarea class="input hw-input" id="hw-desc" rows="6" maxlength="5000" placeholder="作业要求与说明（选填）：学员在作业页可以看到这段要求"></textarea>
+          <div class="small muted" style="margin-top:8px">发布后自动生成任务点「作业及格：标题」，学员提交并由老师批改达到及格线后自动完成；截止时间留空表示不限时。</div>
+        </div>
+        <div class="modal-foot"><button class="btn" data-close>取消</button><button class="btn primary" id="hw-create-confirm">发布作业</button></div>
+      </div>`;
+    document.body.appendChild(mask);
+    state.modal = mask;
+    mask.querySelector('.modal').addEventListener('click', (ev) => ev.stopPropagation());
+    mask.addEventListener('click', (ev) => { if (ev.target === mask) closeModal(); });
+    $$('[data-close]', mask).forEach((b) => b.addEventListener('click', closeModal));
+    $('#hw-create-confirm', mask).addEventListener('click', async () => {
+      const title = $('#hw-title', mask).value.trim();
+      if (!title) { toast('请输入作业标题', 'error'); return; }
+      const btn = $('#hw-create-confirm', mask);
+      btn.disabled = true;
+      try {
+        const r = await api(`/api/teacher/classes/${classId}/homeworks`, {
+          method: 'POST',
+          body: {
+            title,
+            courseId: Number($('#hw-course', mask).value),
+            passScore: Number($('#hw-pass', mask).value),
+            deadline: $('#hw-deadline', mask).value || null,
+            content: $('#hw-desc', mask).value.trim(),
+          },
+        });
+        closeModal();
+        toast(`作业「${r.homework.title}」已发布，任务点已自动加入`, 'ok');
+        onDone();
+      } catch (e) { toast(e.message, 'error'); btn.disabled = false; }
+    });
+  }
+
+  function openHomeworkGrader(classId, hw, memberTotal, onDone) {
+    const subs = hw.submissions || [];
+    const mask = document.createElement('div');
+    mask.className = 'modal-mask';
+    mask.innerHTML = `
+      <div class="modal wide" role="dialog" aria-modal="true">
+        <div class="modal-head"><h3>批改作业 · ${esc(hw.title)}</h3><button class="link-btn" data-close>关闭</button></div>
+        <div class="modal-body">
+          <div class="small muted" style="margin-bottom:10px">${esc(hw.courseTitle || '未关联课程')} · 及格线 ${hw.passScore} 分 · 已交 ${hw.submittedCount}/${memberTotal} · 已批改 ${hw.gradedCount}${hw.avgScore != null ? ` · 平均 ${hw.avgScore} 分` : ''} · 及格 ${hw.passCount} 人${hw.deadline ? ` · 截止 ${fmtDateTime(hw.deadline)}` : ' · 不限截止时间'}${hw.status !== 'open' ? ' · <span style="color:var(--red)">已结束</span>' : ''}</div>
+          ${hw.content ? `<div class="hw-text" style="background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:14px"><b class="small">作业要求：</b><br/>${esc(hw.content).replace(/\n/g, '<br/>')}</div>` : ''}
+          ${subs.length ? subs.map((s) => `
+            <div class="grade-row" data-user="${s.userId}">
+              <div class="flex items-center justify-between gap8 wrap">
+                <div class="person"><span class="av">${esc(initial(s.name))}</span><div><b>${esc(s.name)}</b><span>${fmtDateTime(s.submittedAt)} 提交</span></div></div>
+                ${s.graded ? `<span class="tag ${s.passed ? 'green' : 'red'}">${s.passed ? '已及格' : '未及格'} · ${s.score} 分</span>` : '<span class="tag amber">待批改</span>'}
+              </div>
+              <div class="hw-text grade-answer">${esc(s.content).replace(/\n/g, '<br/>')}</div>
+              <div class="inline-form" style="margin-top:8px">
+                <input class="input small" data-grade-score type="number" min="0" max="100" placeholder="分数 0–100" value="${s.score != null ? s.score : ''}" style="width:110px" />
+                <input class="input small" data-grade-comment placeholder="评语（选填）" value="${esc(s.comment || '')}" maxlength="500" style="flex:1;min-width:180px" />
+                <button class="btn small primary" data-grade-save>${s.graded ? '更新批改' : '保存批改'}</button>
+              </div>
+            </div>`).join('') : `<div class="empty"><div class="big">◌</div>还没有学员提交本次作业</div>`}
+        </div>
+        <div class="modal-foot"><button class="btn" data-close>关闭</button></div>
+      </div>`;
+    document.body.appendChild(mask);
+    state.modal = mask;
+    mask.querySelector('.modal').addEventListener('click', (ev) => ev.stopPropagation());
+    mask.addEventListener('click', (ev) => { if (ev.target === mask) closeModal(); });
+    $$('[data-close]', mask).forEach((b) => b.addEventListener('click', closeModal));
+    $$('.grade-row', mask).forEach((row) => {
+      const btn = row.querySelector('[data-grade-save]');
+      btn.addEventListener('click', async () => {
+        const rawScore = row.querySelector('[data-grade-score]').value.trim();
+        const score = Number(rawScore);
+        if (rawScore === '' || !Number.isInteger(score) || score < 0 || score > 100) { toast('分数需为 0–100 的整数', 'error'); return; }
+        btn.disabled = true;
+        try {
+          const r = await api(`/api/teacher/homeworks/${hw.id}/grade`, {
+            method: 'POST',
+            body: { userId: Number(row.dataset.user), score, comment: row.querySelector('[data-grade-comment]').value.trim() },
+          });
+          closeModal();
+          toast(`已批改：${score} 分（${r.passed ? '及格，任务点完成' : '未及格'}）`, 'ok');
+          onDone();
+        } catch (e) { toast(e.message, 'error'); btn.disabled = false; }
+      });
+    });
+  }
+
+  function openPollBuilder(classId, onDone) {
+    const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
+    const mask = document.createElement('div');
+    mask.className = 'modal-mask';
+    mask.innerHTML = `
+      <div class="modal" role="dialog" aria-modal="true">
+        <div class="modal-head"><h3>发起课堂投票</h3><button class="link-btn" data-close>关闭</button></div>
+        <div class="modal-body">
+          <input class="input small mb12" id="poll-question" placeholder="投票问题，例如：下面哪种写法更符合 Python 规范？" maxlength="200" style="width:100%" />
+          <div class="poll-edit-opts">
+            ${letters.map((L, i) => `<div class="poll-opt-edit"><span class="letter">${L}</span><input class="input small" data-poll-opt="${i}" placeholder="选项 ${L}${i >= 2 ? '（可留空）' : ''}" maxlength="120" /></div>`).join('')}
+          </div>
+          <div class="small muted" style="margin-top:8px">至少填写 2 个选项，最多 6 个；每位学员只能投一票，投票后实时显示各选项得票和占比。</div>
+        </div>
+        <div class="modal-foot"><button class="btn" data-close>取消</button><button class="btn primary" id="poll-create-confirm">发起投票</button></div>
+      </div>`;
+    document.body.appendChild(mask);
+    state.modal = mask;
+    mask.querySelector('.modal').addEventListener('click', (ev) => ev.stopPropagation());
+    mask.addEventListener('click', (ev) => { if (ev.target === mask) closeModal(); });
+    $$('[data-close]', mask).forEach((b) => b.addEventListener('click', closeModal));
+    $('#poll-create-confirm', mask).addEventListener('click', async () => {
+      const question = $('#poll-question', mask).value.trim();
+      if (!question) { toast('请输入投票问题', 'error'); return; }
+      const options = $$('[data-poll-opt]', mask).map((el) => el.value.trim()).filter((x) => x);
+      if (options.length < 2) { toast('至少填写 2 个选项', 'error'); return; }
+      const btn = $('#poll-create-confirm', mask);
+      btn.disabled = true;
+      try {
+        await api(`/api/teacher/classes/${classId}/polls`, { method: 'POST', body: { question, options } });
+        closeModal();
+        toast('投票已发起，学员端实时可见', 'ok');
+        onDone();
+      } catch (e) { toast(e.message, 'error'); btn.disabled = false; }
+    });
+  }
+
+  function openDiscussionBuilder(role, classId, onDone) {
+    const mask = document.createElement('div');
+    mask.className = 'modal-mask';
+    mask.innerHTML = `
+      <div class="modal" role="dialog" aria-modal="true">
+        <div class="modal-head"><h3>${role === 'teacher' ? '发起主题讨论' : '发起讨论'}</h3><button class="link-btn" data-close>关闭</button></div>
+        <div class="modal-body">
+          <input class="input small mb12" id="disc-title" placeholder="讨论标题，例如：为什么 Python 列表推导式更受推荐？" maxlength="80" style="width:100%" />
+          <textarea class="input hw-input" id="disc-content" rows="6" maxlength="5000" placeholder="写下话题背景、引导问题或你的观点（选填）"></textarea>
+          <div class="small muted" style="margin-top:8px">班级内所有学员和老师都能看到并回复，请文明发言。</div>
+        </div>
+        <div class="modal-foot"><button class="btn" data-close>取消</button><button class="btn primary" id="disc-create-confirm">发布讨论</button></div>
+      </div>`;
+    document.body.appendChild(mask);
+    state.modal = mask;
+    mask.querySelector('.modal').addEventListener('click', (ev) => ev.stopPropagation());
+    mask.addEventListener('click', (ev) => { if (ev.target === mask) closeModal(); });
+    $$('[data-close]', mask).forEach((b) => b.addEventListener('click', closeModal));
+    $('#disc-create-confirm', mask).addEventListener('click', async () => {
+      const title = $('#disc-title', mask).value.trim();
+      if (!title) { toast('请输入讨论标题', 'error'); return; }
+      const btn = $('#disc-create-confirm', mask);
+      btn.disabled = true;
+      try {
+        await api(`/api/${role}/classes/${classId}/discussions`, { method: 'POST', body: { title, content: $('#disc-content', mask).value.trim() } });
+        closeModal();
+        toast('主题讨论已发布', 'ok');
+        onDone();
+      } catch (e) { toast(e.message, 'error'); btn.disabled = false; }
+    });
+  }
+
+  function openDiscussionModal(role, discId, onChanged) {
+    const mask = document.createElement('div');
+    mask.className = 'modal-mask';
+    mask.innerHTML = `
+      <div class="modal wide" role="dialog" aria-modal="true">
+        <div class="modal-head"><h3 id="disc-modal-title">主题讨论</h3><button class="link-btn" data-close>关闭</button></div>
+        <div class="modal-body"><div class="empty">加载中…</div></div>
+        <div class="modal-foot">
+          ${role === 'teacher' ? '<button class="link-btn" id="disc-delete" style="color:var(--red);margin-right:auto">删除讨论</button>' : ''}
+          <button class="btn" data-close>关闭</button>
+        </div>
+      </div>`;
+    document.body.appendChild(mask);
+    state.modal = mask;
+    mask.querySelector('.modal').addEventListener('click', (ev) => ev.stopPropagation());
+    mask.addEventListener('click', (ev) => { if (ev.target === mask) closeModal(); });
+    const closeBtns = () => $$('[data-close]', mask).forEach((b) => b.addEventListener('click', closeModal));
+    closeBtns();
+    let disc = null;
+
+    const renderDetail = async () => {
+      const r = await api(`/api/${role}/discussions/${discId}`);
+      disc = r.discussion;
+      const titleEl = mask.querySelector('#disc-modal-title');
+      if (titleEl) titleEl.textContent = disc.title;
+      const body = mask.querySelector('.modal-body');
+      body.innerHTML = `
+        <div class="disc-detail-head">
+          <span class="tag ${disc.authorRole === 'teacher' ? 'teal' : 'grey'}">${disc.authorRole === 'teacher' ? '教师' : '学员'}</span>
+          <span class="small muted">${esc(disc.authorName)} · ${fmtDateTime(disc.createdAt)} · ${disc.replies.length} 条回复</span>
+        </div>
+        ${disc.content ? `<div class="hw-text disc-content">${esc(disc.content).replace(/\n/g, '<br/>')}</div>` : ''}
+        <div class="section-title" style="margin:16px 0 8px;font-size:15px">回复 <span class="count">${disc.replies.length}</span></div>
+        <div class="reply-list">${disc.replies.length ? disc.replies.map((x) => `
+          <div class="reply-item">
+            <div class="disc-ic ${x.authorRole === 'teacher' ? 'teacher' : ''}">${x.authorRole === 'teacher' ? '师' : '生'}</div>
+            <div class="grow">
+              <div class="flex items-center gap8 small wrap"><b>${esc(x.authorName)}</b><span class="tag ${x.authorRole === 'teacher' ? 'teal' : 'grey'}">${x.authorRole === 'teacher' ? '教师' : '学员'}</span><span class="muted">${fmtDateTime(x.createdAt)}</span></div>
+              <div class="reply-text">${esc(x.content).replace(/\n/g, '<br/>')}</div>
+            </div>
+          </div>`).join('') : '<div class="small muted" style="padding:8px 0">还没有回复，来写第一条吧</div>'}</div>
+        <div class="reply-form">
+          <textarea class="input small" id="reply-content" rows="3" maxlength="2000" placeholder="写下你的回复…"></textarea>
+          <div class="flex justify-between items-center" style="margin-top:8px">
+            <span class="small muted">${role === 'teacher' ? '以教师身份回复' : '以学员身份回复'}</span>
+            <button class="btn small primary" id="reply-submit">发表回复</button>
+          </div>
+        </div>`;
+      body.querySelector('#reply-submit').addEventListener('click', async () => {
+        const content = (body.querySelector('#reply-content').value || '').trim();
+        if (!content) { toast('请输入回复内容', 'error'); return; }
+        const btn = body.querySelector('#reply-submit');
+        btn.disabled = true;
+        try {
+          await api(`/api/${role}/discussions/${discId}/reply`, { method: 'POST', body: { content } });
+          toast('回复已发表', 'ok');
+          await renderDetail();
+          onChanged();
+        } catch (e) { toast(e.message, 'error'); btn.disabled = false; }
+      });
+    };
+
+    renderDetail().catch((e) => {
+      const body = mask.querySelector('.modal-body');
+      if (body) body.innerHTML = `<div class="empty"><div class="big">!</div>${esc(e.message)}</div>`;
+    });
+
+    const delBtn = mask.querySelector('#disc-delete');
+    if (delBtn) delBtn.addEventListener('click', async () => {
+      if (!disc) return;
+      if (!confirm(`确定删除讨论「${disc.title}」吗？其下所有回复也会一并删除。`)) return;
+      try {
+        await api(`/api/teacher/discussions/${discId}`, { method: 'DELETE' });
+        closeModal();
+        toast('讨论已删除', 'ok');
+        onChanged();
+      } catch (e) { toast(e.message, 'error'); }
+    });
+  }
+
   async function renderTeacherClass(id) {
     clearTimer();
     let d;
@@ -774,6 +1204,9 @@
     const memberTotal = d.members.length;
     const an = d.analytics.metrics;
     const atRisk = d.members.filter((m) => m.risk && m.risk !== 'ok').sort((a, b) => (a.risk === 'high' ? 0 : 1) - (b.risk === 'high' ? 0 : 1));
+    const hws = d.homeworks || [];
+    const polls = d.polls || [];
+    const discs = d.discussions || [];
 
     appEl.innerHTML = `
     ${topbar()}
@@ -884,9 +1317,53 @@
                 </div>
               </div>`).join('')}</div>` : `<div class="empty"><div class="big">◌</div>还没有随堂测验${d.courses.length ? '：点右上角「新建随堂测验」，学员提交后自动判分并计入任务点' : '，请先为班级绑定课程'}</div>`}
           </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>作业 <span class="muted small" style="font-family:var(--sans)">${hws.length}</span></h2>
+              <button class="btn small primary" id="new-hw-btn" ${d.courses.length ? '' : 'disabled title="请先为班级绑定课程"'}>＋ 发布作业</button>
+            </div>
+            ${hws.length ? `<div class="hw-list">${hws.map((z) => `
+              <div class="hw-row">
+                <div class="hw-ic">作</div>
+                <div class="grow">
+                  <div class="flex items-center gap8 wrap"><b>${esc(z.title)}</b>${z.status === 'open' ? (z.overdue ? '<span class="tag amber">已截止</span>' : '<span class="tag green">进行中</span>') : '<span class="tag grey">已结束</span>'}</div>
+                  <div class="small muted">${esc(z.courseTitle || '未关联课程')} · ${z.deadline ? `截止 ${fmtDateTime(z.deadline)}` : '不限截止时间'} · 及格线 ${z.passScore} 分 · 已交 ${z.submittedCount}/${memberTotal} · 已批改 ${z.gradedCount}${z.avgScore != null ? ` · 平均 ${z.avgScore} 分` : ''}${z.passCount ? ` · 及格 ${z.passCount} 人` : ''}</div>
+                </div>
+                <div class="flex gap8 wrap">
+                  <button class="btn small primary" data-action="grade-hw" data-id="${z.id}">批改 / 查看</button>
+                  <button class="btn small" data-action="toggle-hw" data-id="${z.id}" data-status="${z.status === 'open' ? 'closed' : 'open'}">${z.status === 'open' ? '结束作业' : '重新开放'}</button>
+                  ${z.submittedCount === 0 ? `<button class="link-btn small" data-action="delete-hw" data-id="${z.id}" data-title="${esc(z.title)}" style="color:var(--red)">删除</button>` : ''}
+                </div>
+              </div>`).join('')}</div>` : `<div class="empty"><div class="big">◌</div>还没有发布作业${d.courses.length ? '：点右上角「发布作业」，学员提交后在线批改并计入任务点' : '，请先为班级绑定课程'}</div>`}
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>主题讨论 <span class="muted small" style="font-family:var(--sans)">${discs.length}</span></h2>
+              <button class="btn small primary" id="new-disc-btn">＋ 发起讨论</button>
+            </div>
+            ${discussionListHtml(discs, '还没有主题讨论：点右上角「发起讨论」，学员和老师都可以发帖与回复')}
+          </div>
         </section>
 
         <aside class="stack">
+          <div class="card">
+            <div class="card-head"><h2>课堂投票 <span class="muted small" style="font-family:var(--sans)">${polls.length}</span></h2><button class="btn small primary" id="new-poll-btn">＋ 发起投票</button></div>
+            ${polls.length ? polls.map((p) => `
+              <div class="poll-item">
+                <div class="flex justify-between items-center gap8"><b>${esc(p.question)}</b>${p.status === 'open' ? '<span class="tag amber">进行中</span>' : '<span class="tag grey">已结束</span>'}</div>
+                ${pollResultsHtml(p)}
+                <div class="flex justify-between items-center gap8" style="margin-top:6px">
+                  <span class="small muted">共 ${p.totalVotes} 人投票</span>
+                  <div class="flex gap8">
+                    <button class="btn small" data-action="toggle-poll" data-id="${p.id}" data-status="${p.status === 'open' ? 'closed' : 'open'}">${p.status === 'open' ? '结束投票' : '重新开放'}</button>
+                    ${p.totalVotes === 0 ? `<button class="link-btn small" data-action="delete-poll" data-id="${p.id}" data-question="${esc(p.question)}" style="color:var(--red)">删除</button>` : ''}
+                  </div>
+                </div>
+              </div>`).join('') : `<div class="empty"><div class="big">◌</div>还没有投票：点右上角「发起投票」，学员端实时投票并展示结果</div>`}
+          </div>
+
           <div class="card">
             <div class="card-head"><h2>课堂签到</h2><span class="hint">数字签到码 · 限时有效</span></div>
             ${active ? `
@@ -1016,6 +1493,53 @@
       } catch (e) { toast(e.message, 'error'); }
     }));
 
+    // 作业 / 课堂投票 / 主题讨论（v0.0.5）
+    const newHwBtn = $('#new-hw-btn');
+    if (newHwBtn) newHwBtn.addEventListener('click', () => openHomeworkBuilder(Number(id), d.courses, () => renderTeacherClass(id)));
+    $$('[data-action="grade-hw"]').forEach((b) => b.addEventListener('click', () => {
+      const hw = hws.find((x) => x.id === Number(b.dataset.id));
+      if (hw) openHomeworkGrader(Number(id), hw, memberTotal, () => renderTeacherClass(id));
+    }));
+    $$('[data-action="toggle-hw"]').forEach((b) => b.addEventListener('click', async () => {
+      const status = b.dataset.status;
+      b.disabled = true;
+      try {
+        await api(`/api/teacher/homeworks/${b.dataset.id}/status`, { method: 'POST', body: { status } });
+        toast(status === 'closed' ? '作业已结束' : '作业已重新开放', 'ok');
+        renderTeacherClass(id);
+      } catch (e) { toast(e.message, 'error'); b.disabled = false; }
+    }));
+    $$('[data-action="delete-hw"]').forEach((b) => b.addEventListener('click', async () => {
+      if (!confirm(`确定删除作业「${b.dataset.title}」吗？对应任务点也会一并删除。`)) return;
+      try {
+        await api(`/api/teacher/homeworks/${b.dataset.id}`, { method: 'DELETE' });
+        toast('作业已删除', 'ok');
+        renderTeacherClass(id);
+      } catch (e) { toast(e.message, 'error'); }
+    }));
+    const newPollBtn = $('#new-poll-btn');
+    if (newPollBtn) newPollBtn.addEventListener('click', () => openPollBuilder(Number(id), () => renderTeacherClass(id)));
+    $$('[data-action="toggle-poll"]').forEach((b) => b.addEventListener('click', async () => {
+      const status = b.dataset.status;
+      b.disabled = true;
+      try {
+        await api(`/api/teacher/polls/${b.dataset.id}/status`, { method: 'POST', body: { status } });
+        toast(status === 'closed' ? '投票已结束' : '投票已重新开放', 'ok');
+        renderTeacherClass(id);
+      } catch (e) { toast(e.message, 'error'); b.disabled = false; }
+    }));
+    $$('[data-action="delete-poll"]').forEach((b) => b.addEventListener('click', async () => {
+      if (!confirm(`确定删除投票「${b.dataset.question}」吗？`)) return;
+      try {
+        await api(`/api/teacher/polls/${b.dataset.id}`, { method: 'DELETE' });
+        toast('投票已删除', 'ok');
+        renderTeacherClass(id);
+      } catch (e) { toast(e.message, 'error'); }
+    }));
+    const newDiscBtn = $('#new-disc-btn');
+    if (newDiscBtn) newDiscBtn.addEventListener('click', () => openDiscussionBuilder('teacher', Number(id), () => renderTeacherClass(id)));
+    $$('.disc-row').forEach((r) => r.addEventListener('click', () => openDiscussionModal('teacher', Number(r.dataset.discId), () => renderTeacherClass(id))));
+
     // 发起签到
     const sf = $('#signin-form');
     if (sf) sf.addEventListener('submit', async (ev) => {
@@ -1103,6 +1627,8 @@
     }
     const qm = /^#\/student\/quiz\/(\d+)$/.exec(hash);
     if (qm) return renderStudentQuiz(Number(qm[1]));
+    const hm = /^#\/student\/homework\/(\d+)$/.exec(hash);
+    if (hm) return renderStudentHomework(Number(hm[1]));
     const m = /^#\/student\/class\/(\d+)$/.exec(hash);
     if (m) return renderStudentClass(Number(m[1]));
     if (hash !== '#/student') { history.replaceState(null, '', '#/student'); }
