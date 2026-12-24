@@ -6,7 +6,7 @@
 
 - 服务：`integration/server/src/index.js`（Node 22 + Express + MySQL，端口 9705），首次启动自动建 6 张 `integration_*` 表 + `learn_event`
 - 前端：`integration/web/`（无构建单页应用，纸感浅色主题，桌面 + 移动端自适应）
-- 部署：`deploy/docker-compose.yml` 新增 core 服务 `integration`（Dockerfile 见 `integration/server/Dockerfile`）；`deploy/nginx/nginx.conf` 新增 `portal.study.localhost -> integration:9705`；网关导航页新增「知行课堂 · 教学工作台」卡片；`.env.example` 新增 `INTEGRATION_*` / `PUBLIC_*_URL`
+- 部署：`deploy/docker-compose.yml` 新增 core 服务 `integration`（Dockerfile 见 `integration/server/Dockerfile`）；`deploy/nginx/nginx.conf` 新增 `portal.study.localhost -> integration:9705`；网关导航页新增「学习不通 · AI 学习工作台」卡片；`.env.example` 新增 `INTEGRATION_*` / `PUBLIC_*_URL`
 - 脚本：`scripts/seed-demo.py`（幂等写入部门、分类、图片、视频、学员、课程，自动生成本地演示素材）
 - 文档：`integration/README.md`（模块、表结构、API 一览、运行方式）、`docs/runbook.md` 第 8 节
 

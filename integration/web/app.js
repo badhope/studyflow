@@ -1,4 +1,4 @@
-/* 知行课堂 · 教学工作台 前端（无构建，纯 ES2020） */
+/* 学习不通 · AI 学习工作台 前端（无构建，纯 ES2020） */
 (() => {
   'use strict';
 
@@ -289,13 +289,14 @@
     <header class="topbar">
       <div class="topbar-inner">
         <div class="brand" id="brand-home">
-          <div class="brand-mark">知</div>
+          <div class="brand-mark">学</div>
           <div>
-            <div class="brand-name">知行课堂</div>
-            <div class="brand-sub">Teaching Hub</div>
+            <div class="brand-name">学习不通</div>
+            <div class="brand-sub">AI Learning Workspace</div>
           </div>
         </div>
         <div class="topbar-spacer"></div>
+        <a class="link-btn assistant-link" href="#/assistant"${location.hash.startsWith('#/assistant') ? ' aria-current="page"' : ''}><span class="assistant-full">AI 助手</span><span class="assistant-short">AI</span></a>
         <a class="link-btn" href="${esc(state.links.pc)}" target="_blank" rel="noopener">学习端 ↗</a>
         ${isTeacher ? `<a class="link-btn" href="${esc(state.links.admin)}" target="_blank" rel="noopener">管理后台 ↗</a>` : `<a class="link-btn" href="${esc(state.links.exam)}" target="_blank" rel="noopener">考试系统 ↗</a>`}
         <div class="user-chip">
@@ -450,6 +451,11 @@
   function renderLogin() {
     clearTimer();
     closeModal();
+    aiState.roleKey = null;
+    aiState.activeId = null;
+    aiState.messages = [];
+    aiState.conversations = [];
+    aiState.streaming = false;
     const demo = [
       { label: '学员 · 张三', email: 'zhangsan@example.com', pwd: 'student123', kind: 'student' },
       { label: '学员 · 李四', email: 'lisi@example.com', pwd: 'student123', kind: 'student' },
@@ -460,22 +466,23 @@
       <div class="login-card">
         <section class="login-hero">
           <div class="login-brand">
-            <div class="brand-mark">知</div>
+            <div class="brand-mark">学</div>
             <div>
-              <div class="brand-name" style="color:#fff">知行课堂</div>
-              <div class="brand-sub" style="color:rgba(255,255,255,.55)">Teaching Hub</div>
+              <div class="brand-name" style="color:#fff">学习不通</div>
+              <div class="brand-sub" style="color:rgba(255,255,255,.55)">AI Learning Workspace</div>
             </div>
           </div>
-          <h1>把课程、课堂与考试，<br/>收进同一个工作台</h1>
-          <p class="lead">基于 PlayEdu 与 SurveyKing 的可商用开源组合，加上自研的教学薄层：班级、任务点、课堂互动、作业附件与正式考试，一处登录，处处可用。</p>
+          <h1>把课程、课堂与考试，<br/>收进同一个 AI 工作台</h1>
+          <p class="lead">由 PlayEdu、SurveyKing 与自研教学薄层拼成课堂骨架，再接入改造后的 SciFlow 作为 AI 助手：学情看得懂，问题问得清，一处登录，处处可用。</p>
           <div class="login-points">
             <div class="login-point"><span class="dot">课</span><div><b>统一账号</b><span>沿用 PlayEdu 学员与管理员账号，一处登录进入全部教学环节</span></div></div>
             <div class="login-point"><span class="dot">务</span><div><b>任务与作业</b><span>视频课时、课程、作业与考试自动汇总为任务清单，完成进度一眼看清</span></div></div>
             <div class="login-point"><span class="dot">堂</span><div><b>课堂现场</b><span>数字 / 手势 / 定位签到、抢答投票、讨论与课堂投屏，现场组织更从容</span></div></div>
+            <div class="login-point"><span class="dot">问</span><div><b>AI 助手</b><span>由改造后的 SciFlow 驱动，结合课程进度、作业、出勤与学情回答问题、梳理待办</span></div></div>
           </div>
         </section>
         <section class="login-form">
-          <h2>登录教学工作台</h2>
+          <h2>登录学习不通</h2>
           <p class="sub">使用平台账号登录，教师与学员自动进入对应工作台</p>
           <form id="login-form" autocomplete="off">
             <div class="field"><label for="login-email">邮箱</label><input class="input" id="login-email" type="email" placeholder="name@example.com" required /></div>
@@ -587,10 +594,11 @@
           <div>
             <div class="eyebrow">学员工作台</div>
             <h1>${greeting()}，${esc(state.me.name)}</h1>
-            <p class="sub">${todayText()} · 课程进度、任务点、课堂签到与正式考试，都在这一页</p>
+            <p class="sub">${todayText()} · 课程进度、任务点、课堂签到与正式考试都在这一页；拿不准的事，先问问 AI 助手</p>
           </div>
           <div class="hero-actions">
-            <a class="btn primary" href="${esc(state.links.pc)}" target="_blank" rel="noopener">进入学习端 ↗</a>
+            <a class="btn primary" href="#/assistant">问 AI 助手 →</a>
+            <a class="btn" href="${esc(state.links.pc)}" target="_blank" rel="noopener">进入学习端 ↗</a>
             <a class="btn" href="${esc(state.links.h5)}" target="_blank" rel="noopener">手机 H5 ↗</a>
             <a class="btn" href="${esc(state.links.exam)}" target="_blank" rel="noopener">考试系统 ↗</a>
           </div>
@@ -621,6 +629,11 @@
             }).join('')}</div>` : `<div class="card"><div class="empty"><div class="big">◌</div>还没有加入班级<br/><span class="small">请联系任课教师将你加入教学班</span></div></div>`}
           </section>
           <aside class="stack">
+            <div class="card ai-entry-card">
+              <div class="card-head"><h2>AI 助手</h2><span class="hint">SciFlow 驱动</span></div>
+              <p class="small muted">排待办、看任务点、讲错题，回答会结合你的学习数据。</p>
+              <a class="btn primary" style="width:100%;justify-content:space-between;margin-top:16px" href="#/assistant"><span>问问学习不通 AI</span><span>→</span></a>
+            </div>
             <div class="card">
               <div class="card-head"><h2>快捷入口</h2><span class="hint">新窗口打开</span></div>
               <div class="stack">
@@ -1565,10 +1578,11 @@
           <div>
             <div class="eyebrow">教师工作台</div>
             <h1>${greeting()}，${esc(state.me.name)}</h1>
-            <p class="sub">${todayText()} · 管理班级、发布签到、跟踪任务点完成情况</p>
+            <p class="sub">${todayText()} · 管理班级、发布签到、跟踪任务点；学情拿不准时，让 AI 助手先帮你看一遍</p>
           </div>
           <div class="hero-actions">
-            <button class="btn primary" id="toggle-new-class">＋ 新建班级</button>
+            <a class="btn primary" href="#/assistant">问 AI 助手 →</a>
+            <button class="btn" id="toggle-new-class">＋ 新建班级</button>
             <a class="btn" href="${esc(state.links.admin)}" target="_blank" rel="noopener">管理后台 ↗</a>
           </div>
         </div>
@@ -1605,6 +1619,11 @@
               </div>`).join('')}</div>` : `<div class="card"><div class="empty"><div class="big">◌</div>还没有教学班<br/><span class="small">点击右上角「新建班级」开始</span></div></div>`}
           </section>
           <aside class="stack">
+            <div class="card ai-entry-card">
+              <div class="card-head"><h2>AI 助教</h2><span class="hint">SciFlow 驱动</span></div>
+              <p class="small muted">看一眼班级学情、待批改清单，或者让它帮你拟一份课堂小测。</p>
+              <a class="btn primary" style="width:100%;justify-content:space-between;margin-top:16px" href="#/assistant"><span>问问学习不通 AI</span><span>→</span></a>
+            </div>
             <div class="card">
               <div class="card-head"><h2>全站学情动态</h2><span class="hint">最近 8 条</span></div>
               ${feedHtml(d.events.slice(0, 8))}
@@ -3431,8 +3450,8 @@
       <div class="screen-wrap">
         <header class="screen-head">
           <div class="screen-brand">
-            <div class="brand-mark">知</div>
-            <div><div class="brand-name">知行课堂</div><div class="brand-sub">Classroom Screen · 课堂投屏</div></div>
+            <div class="brand-mark">学</div>
+            <div><div class="brand-name">学习不通</div><div class="brand-sub">Classroom Screen · 课堂投屏</div></div>
           </div>
           <div class="screen-title">
             <h1>${esc(d.className)}</h1>
@@ -3596,6 +3615,552 @@
     }, 1000);
   }
 
+  // ------------------------------------------------------------------ v0.0.13 AI 助手（SciFlow 引擎）
+  const aiState = {
+    roleKey: null, status: null, conversations: [], activeId: null, messages: [],
+    classes: [], classId: null, streaming: false, abort: null, meta: null,
+  };
+
+  function aiTimeShort(v) {
+    const d = parseDate(v);
+    if (!d) return '';
+    const now = new Date();
+    const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+    return sameDay ? fmtClock(v) : `${d.getMonth() + 1}/${d.getDate()}`;
+  }
+
+  // 轻量 Markdown 渲染：先转义再匹配，覆盖标题 / 列表 / 引用 / 代码 / 表格 / 加粗 / 行内代码。
+  function renderAiMarkdown(src) {
+    const inline = (s) => esc(s)
+      .replace(/`([^`]+)`/g, '<code>$1</code>')
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
+    const lines = String(src || '').replace(/\r\n?/g, '\n').split('\n');
+    let out = '';
+    let para = [];
+    const flushPara = () => {
+      if (!para.length) return;
+      out += `<p>${para.map(inline).join('<br/>')}</p>`;
+      para = [];
+    };
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      if (/^\s*```/.test(line)) {
+        flushPara();
+        const lang = line.replace(/^\s*```/, '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+        const buf = [];
+        i += 1;
+        while (i < lines.length && !/^\s*```/.test(lines[i])) { buf.push(lines[i]); i += 1; }
+        if (i < lines.length) i += 1;
+        out += `<pre class="ai-code"${lang ? ` data-lang="${esc(lang)}"` : ''}><code>${esc(buf.join('\n'))}</code></pre>`;
+        continue;
+      }
+      if (!line.trim()) { flushPara(); i += 1; continue; }
+      const hm = /^(#{1,4})\s+(.+)$/.exec(line);
+      if (hm) {
+        flushPara();
+        const lv = Math.min(4, hm[1].length + 1);
+        out += `<h${lv}>${inline(hm[2])}</h${lv}>`;
+        i += 1; continue;
+      }
+      if (/^\s*>\s?/.test(line)) {
+        flushPara();
+        const buf = [];
+        while (i < lines.length && /^\s*>\s?/.test(lines[i])) { buf.push(lines[i].replace(/^\s*>\s?/, '')); i += 1; }
+        out += `<blockquote>${buf.map(inline).join('<br/>')}</blockquote>`;
+        continue;
+      }
+      if (line.includes('|') && i + 1 < lines.length && /^\s*\|?[\s:|-]+\|[\s:|-]*$/.test(lines[i + 1])) {
+        flushPara();
+        const splitRow = (r) => r.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+        const head = splitRow(line);
+        i += 2;
+        const rows = [];
+        while (i < lines.length && lines[i].includes('|') && lines[i].trim()) { rows.push(splitRow(lines[i])); i += 1; }
+        out += `<div class="ai-table-wrap"><table><thead><tr>${head.map((c) => `<th>${inline(c)}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${inline(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+        continue;
+      }
+      if (/^\s*[-*+]\s+/.test(line)) {
+        flushPara();
+        const items = [];
+        while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) { items.push(lines[i].replace(/^\s*[-*+]\s+/, '')); i += 1; }
+        out += `<ul>${items.map((x) => `<li>${inline(x)}</li>`).join('')}</ul>`;
+        continue;
+      }
+      if (/^\s*\d+[.、]\s+/.test(line)) {
+        flushPara();
+        const items = [];
+        while (i < lines.length && /^\s*\d+[.、]\s+/.test(lines[i])) { items.push(lines[i].replace(/^\s*\d+[.、]\s+/, '')); i += 1; }
+        out += `<ol>${items.map((x) => `<li>${inline(x)}</li>`).join('')}</ol>`;
+        continue;
+      }
+      para.push(line);
+      i += 1;
+    }
+    flushPara();
+    return out || '<p></p>';
+  }
+
+  function aiQuickPrompts() {
+    const clsName = (aiState.classes.find((c) => Number(c.id) === Number(aiState.classId)) || {}).name || '';
+    if (state.me.role === 'teacher') {
+      return [
+        { title: '班级学情速览', desc: clsName ? `先看「${clsName}」哪里最需要你出手` : '所带班级的整体状态与优先事项', prompt: clsName ? `帮我看看「${clsName}」的整体学情，哪里最需要优先关注？` : '帮我看一下所带班级的整体学情，哪些班需要优先关注？' },
+        { title: '需要关注的学员', desc: '谁在掉队，原因是什么', prompt: clsName ? `「${clsName}」有哪些学员需要重点关注？原因是什么？` : '我班上有哪些学员需要重点关注？原因是什么？' },
+        { title: '待批改清单', desc: '作业与考试主观题别压着', prompt: '我现在还有哪些作业和考试主观题待批改？请按提交时间列出来。' },
+        { title: '拟一份课堂小测', desc: '5 道题，附答案与解析', prompt: '帮我围绕最近课程内容拟 5 道随堂小测题，并附答案与解析。' },
+      ];
+    }
+    return [
+      { title: '今天先做什么', desc: '把待办按紧急程度排一遍', prompt: '帮我排一下今天和这周的待办，按紧急程度列出，并告诉我先做哪一件。' },
+      { title: '作业和测验', desc: '还有哪些没交、什么时候截止', prompt: '我有哪些作业和测验还没完成？分别什么时候截止？' },
+      { title: '任务点与进度', desc: '哪一门最该先补', prompt: '我的任务点和课程进度怎么样？最该先补哪一块？' },
+      { title: '复习建议', desc: '结合最近成绩找薄弱点', prompt: '结合我最近的测验和作业成绩，给我一份复习建议。' },
+    ];
+  }
+
+  function aiWelcomeHtml() {
+    const prompts = aiQuickPrompts();
+    const clsName = (aiState.classes.find((c) => Number(c.id) === Number(aiState.classId)) || {}).name || '';
+    const who = state.me.role === 'teacher' && state.me.name === '超级管理员' ? '老师' : state.me.name;
+    return `<div class="ai-welcome">
+      <div class="ai-welcome-mark">问</div>
+      <h2>${greeting()}，${esc(who)}。今天想先解决哪件事？</h2>
+      <p class="ai-welcome-lead">${state.me.role === 'teacher'
+        ? '我会读你所带班级的实时学情：预警、待批改、测验掌握情况，再给出今天就能做的动作。'
+        : '我会读你的课程进度、任务点、作业、测验与考试记录，帮你把下一步排清楚；讲题时只讲思路，不替你交答案。'}</p>
+      <div class="ai-suggest-grid">
+        ${prompts.map((p, i) => `<button type="button" class="ai-suggest" data-ai-prompt="${esc(p.prompt)}">
+          <span class="ai-suggest-no">0${i + 1}</span>
+          <span class="ai-suggest-txt"><b>${esc(p.title)}</b><em>${esc(p.desc)}</em></span>
+          <span class="ai-suggest-arrow">→</span>
+        </button>`).join('')}
+      </div>
+      <p class="ai-welcome-foot">${clsName ? `当前回答范围：${esc(clsName)}，可在上方切换` : '当前回答范围：全部班级'} · 只读取你有权限看到的数据</p>
+    </div>`;
+  }
+
+  function aiMessageHtml(m, isLive = false, overrideMeta = null) {
+    if (m.role === 'user') {
+      return `<div class="ai-msg user">
+        <div class="ai-msg-main"><div class="ai-msg-name">你</div><div class="ai-bubble">${esc(m.content).replace(/\n/g, '<br/>')}</div></div>
+      </div>`;
+    }
+    const meta = overrideMeta || m.meta || {};
+    const tags = [];
+    if (meta.contextLabel) tags.push(`参考：${meta.contextLabel}`);
+    if (meta.mock) tags.push('演示模式');
+    if (meta.aborted || m.aborted) tags.push('已停止生成');
+    const body = isLive && !m.content
+      ? '<div class="ai-typing"><i></i><i></i><i></i><span>正在整理…</span></div>'
+      : (isLive ? `<div id="ai-live-body">${renderAiMarkdown(m.content)}</div>` : renderAiMarkdown(m.content));
+    return `<div class="ai-msg assistant">
+      <div class="ai-avatar">问</div>
+      <div class="ai-msg-main">
+        <div class="ai-msg-name">学习不通 AI${!meta.mock && meta.model ? ` · ${esc(meta.model)}` : ''}</div>
+        <div class="ai-bubble">${body}</div>
+        ${tags.length ? `<div class="ai-msg-tags">${tags.map((t) => `<span>${esc(t)}</span>`).join('')}</div>` : ''}
+      </div>
+    </div>`;
+  }
+
+  function scrollAiThread(force = false) {
+    const el = $('#ai-thread');
+    if (!el) return;
+    if (force || el.scrollHeight - el.scrollTop - el.clientHeight < 180) el.scrollTop = el.scrollHeight;
+  }
+
+  function paintAiThread() {
+    const el = $('#ai-thread');
+    if (!el) return;
+    if (!aiState.messages.length) {
+      el.innerHTML = aiWelcomeHtml();
+      $$('[data-ai-prompt]', el).forEach((b) => b.addEventListener('click', () => sendAiMessage(b.dataset.aiPrompt)));
+      return;
+    }
+    const lastIdx = aiState.messages.length - 1;
+    el.innerHTML = aiState.messages.map((m, i) => aiMessageHtml(m, i === lastIdx && aiState.streaming, i === lastIdx && aiState.streaming ? aiState.meta : null)).join('');
+    scrollAiThread(true);
+  }
+
+  function paintAiConversations() {
+    const list = $('#ai-conv-list');
+    if (!list) return;
+    if (!aiState.conversations.length) {
+      list.innerHTML = '<div class="ai-conv-empty">还没有对话。<br/>问出第一个问题，这里会替你留着记录。</div>';
+      return;
+    }
+    list.innerHTML = aiState.conversations.map((c) => `<div class="ai-conv-item${Number(c.id) === Number(aiState.activeId) ? ' active' : ''}">
+      <button type="button" class="ai-conv-open" data-ai-open="${c.id}">
+        <span class="ai-conv-title">${esc(c.title || '新的对话')}</span>
+        <span class="ai-conv-meta">${c.className ? `${esc(c.className)} · ` : ''}${esc(aiTimeShort(c.updatedAt))}</span>
+      </button>
+      <button type="button" class="ai-conv-del" data-ai-del="${c.id}" title="删除对话" aria-label="删除对话「${esc(c.title || '新的对话')}」">×</button>
+    </div>`).join('');
+    $$('[data-ai-open]', list).forEach((b) => b.addEventListener('click', () => openAiConversation(Number(b.dataset.aiOpen))));
+    $$('[data-ai-del]', list).forEach((b) => b.addEventListener('click', (ev) => { ev.stopPropagation(); deleteAiConversation(Number(b.dataset.aiDel)); }));
+  }
+
+  function aiClassOptionsHtml() {
+    const opts = ['<option value="">全部班级（总览）</option>'];
+    aiState.classes.forEach((c) => {
+      opts.push(`<option value="${c.id}"${Number(aiState.classId) === Number(c.id) ? ' selected' : ''}>${esc(c.name)}</option>`);
+    });
+    return opts.join('');
+  }
+
+  function makeAiScopeHint() {
+    if (!aiState.classes.length) return '暂时没有班级数据，也可以直接提问';
+    const c = aiState.classes.find((x) => Number(x.id) === Number(aiState.classId));
+    return c ? `本次回答会参考：${c.name}` : (state.me.role === 'teacher' ? '本次回答会参考你全部班级的学情' : '本次回答会参考你全部班级的学习数据');
+  }
+
+  function paintAiStatus() {
+    const badge = $('#ai-status-badge');
+    const st = aiState.status || {};
+    if (badge) {
+      if (st.online === false) { badge.className = 'ai-status offline'; badge.textContent = 'AI 引擎离线'; }
+      else if (st.mock) { badge.className = 'ai-status mock'; badge.textContent = '演示模式'; }
+      else { badge.className = 'ai-status online'; badge.textContent = `SciFlow 引擎在线${st.model ? ` · ${st.model}` : ''}`; }
+    }
+    paintAiScopeNote();
+  }
+
+  function paintAiScopeNote() {
+    const note = $('#ai-mock-note');
+    const hint = $('#ai-hint');
+    const offline = aiState.status && aiState.status.online === false;
+    if (note) {
+      if (offline) {
+        note.innerHTML = '<span>AI 引擎（SciFlow）暂时没有连上。</span><button type="button" class="link-btn ai-retry-link" id="ai-retry-btn">重新检测</button>';
+      } else if (aiState.status && aiState.status.mock) {
+        note.innerHTML = '<span>本地演示模式：回答来自演示网关，接入真实模型后自动切换。</span>';
+      } else {
+        note.innerHTML = '<span>回答由 SciFlow 引擎生成，并已结合平台实时数据。</span>';
+      }
+      const retry = $('#ai-retry-btn');
+      if (retry) retry.addEventListener('click', refreshAiStatus);
+    }
+    if (hint) hint.textContent = makeAiScopeHint();
+    const input = $('#ai-input');
+    const send = $('#ai-send-btn');
+    if (input) input.disabled = !!offline;
+    if (send) send.disabled = !!offline || aiState.streaming;
+  }
+
+  async function refreshAiStatus() {
+    try {
+      const r = await api('/api/assistant/status');
+      aiState.status = r.assistant;
+    } catch { /* 保持离线展示 */ }
+    paintAiStatus();
+    if (aiState.status && aiState.status.online) toast('AI 引擎已连接', 'ok');
+  }
+
+  function syncAiClassSelect() {
+    const sel = $('#ai-class-select');
+    if (sel) sel.innerHTML = aiClassOptionsHtml();
+    paintAiScopeNote();
+  }
+
+  function setAiComposerBusy(busy) {
+    const send = $('#ai-send-btn');
+    const stop = $('#ai-stop-btn');
+    const input = $('#ai-input');
+    if (send) send.disabled = busy || (aiState.status && aiState.status.online === false);
+    if (stop) stop.classList.toggle('hidden', !busy);
+    if (input) input.readOnly = busy;
+  }
+
+  function autoGrowAiInput() {
+    const el = $('#ai-input');
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(210, Math.max(78, el.scrollHeight))}px`;
+  }
+
+  async function openAiConversation(id) {
+    if (aiState.streaming) { toast('当前回答还没结束，先等一等或点停止', 'error'); return; }
+    try {
+      const d = await api(`/api/assistant/conversations/${id}`);
+      aiState.activeId = d.conversation.id;
+      aiState.messages = (d.messages || []).map((m) => ({ ...m }));
+      aiState.classId = d.conversation.classId || null;
+      aiState.meta = null;
+      syncAiClassSelect();
+      paintAiThread();
+      paintAiConversations();
+    } catch (e) { toast(e.message, 'error'); }
+  }
+
+  function newAiConversation() {
+    if (aiState.streaming) { toast('当前回答还没结束，先等一等或点停止', 'error'); return; }
+    aiState.activeId = null;
+    aiState.messages = [];
+    aiState.meta = null;
+    paintAiThread();
+    paintAiConversations();
+    const input = $('#ai-input');
+    if (input) input.focus({ preventScroll: true });
+  }
+
+  async function deleteAiConversation(id) {
+    if (aiState.streaming) { toast('当前回答还没结束，先等一等或点停止', 'error'); return; }
+    if (!window.confirm('删除这段对话？删除后无法恢复。')) return;
+    try {
+      await api(`/api/assistant/conversations/${id}`, { method: 'DELETE' });
+      aiState.conversations = aiState.conversations.filter((c) => Number(c.id) !== Number(id));
+      if (Number(aiState.activeId) === Number(id)) {
+        aiState.activeId = null; aiState.messages = []; aiState.meta = null;
+        paintAiThread();
+      }
+      paintAiConversations();
+      toast('对话已删除', 'ok');
+    } catch (e) { toast(e.message, 'error'); }
+  }
+
+  async function changeAiClass(value) {
+    aiState.classId = value ? Number(value) : null;
+    if (aiState.activeId) {
+      try {
+        const d = await api(`/api/assistant/conversations/${aiState.activeId}`, { method: 'PATCH', body: { classId: aiState.classId } });
+        const i = aiState.conversations.findIndex((c) => Number(c.id) === Number(aiState.activeId));
+        if (i >= 0) aiState.conversations[i] = { ...aiState.conversations[i], ...d.conversation };
+        paintAiConversations();
+      } catch (e) { toast(e.message, 'error'); }
+    }
+    paintAiScopeNote();
+    if (!aiState.messages.length) paintAiThread();
+  }
+
+  async function sendAiMessage(raw) {
+    const message = String(raw || '').trim();
+    if (!message || aiState.streaming) return;
+    if (!aiState.status || aiState.status.online === false) { toast('AI 引擎暂不可用，请稍后再试', 'error'); return; }
+    if (message.length > 4000) { toast('单条提问请控制在 4000 字以内', 'error'); return; }
+    aiState.streaming = true;
+    aiState.meta = null;
+    const input = $('#ai-input');
+    if (input) { input.value = ''; autoGrowAiInput(); }
+    aiState.messages.push({ role: 'user', content: message });
+    aiState.messages.push({ role: 'assistant', content: '', streaming: true });
+    setAiComposerBusy(true);
+    paintAiThread();
+    let convId = aiState.activeId;
+    try {
+      if (!convId) {
+        const c = await api('/api/assistant/conversations', { method: 'POST', body: { classId: aiState.classId } });
+        convId = c.conversation.id;
+        aiState.activeId = convId;
+        aiState.conversations.unshift(c.conversation);
+        paintAiConversations();
+      }
+      const ac = new AbortController();
+      aiState.abort = ac;
+      const res = await fetch(`/api/assistant/conversations/${convId}/messages`, {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message, classId: aiState.classId }),
+        signal: ac.signal,
+      });
+      if (!res.ok) {
+        let err = `发送失败（${res.status}）`;
+        try { const d = await res.json(); if (d && d.error) err = d.error; } catch { /* ignore */ }
+        throw new Error(err);
+      }
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        let idx;
+        while ((idx = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, idx).trim();
+          buf = buf.slice(idx + 1);
+          if (!line.startsWith('data:')) continue;
+          const data = line.slice(5).trim();
+          if (!data || data === '[DONE]') continue;
+          let evt;
+          try { evt = JSON.parse(data); } catch { continue; }
+          if (evt.meta) {
+            aiState.meta = evt.meta;
+            if (evt.meta.conversationTitle) {
+              const c = aiState.conversations.find((x) => Number(x.id) === Number(convId));
+              if (c) c.title = evt.meta.conversationTitle;
+            }
+            if (evt.meta.classId) aiState.classId = evt.meta.classId;
+            paintAiConversations();
+            paintAiStatus();
+          }
+          if (typeof evt.delta === 'string' && evt.delta) {
+            const last = aiState.messages[aiState.messages.length - 1];
+            last.content += evt.delta;
+            const live = $('#ai-live-body');
+            if (live) live.innerHTML = renderAiMarkdown(last.content);
+            scrollAiThread();
+          }
+          if (typeof evt.error === 'string' && evt.error) {
+            const last = aiState.messages[aiState.messages.length - 1];
+            last.content = `${last.content ? `${last.content}\n\n` : ''}> 出错了：${evt.error}`;
+            last.error = evt.error;
+            const live = $('#ai-live-body');
+            if (live) live.innerHTML = renderAiMarkdown(last.content);
+          }
+        }
+      }
+      const last = aiState.messages[aiState.messages.length - 1];
+      if (last) {
+        last.streaming = false;
+        if (!last.content.trim()) last.content = '这次没有收到回答。可以再试一次，或换一种问法。';
+        if (aiState.meta) last.meta = { ...(last.meta || {}), ...aiState.meta };
+      }
+      try {
+        const list = await api('/api/assistant/conversations');
+        aiState.conversations = list.conversations || [];
+        paintAiConversations();
+      } catch { /* 列表刷新失败不影响当前回答 */ }
+    } catch (e) {
+      const last = aiState.messages[aiState.messages.length - 1];
+      if (last && last.streaming) {
+        last.streaming = false;
+        if (e && e.name === 'AbortError') {
+          last.content = last.content ? `${last.content}\n\n（已停止生成）` : '已停止生成。';
+        } else {
+          last.content = last.content ? `${last.content}\n\n> ${e.message || '网络异常'}` : `抱歉，这次没有回答成功：${e.message || '网络异常'}`;
+        }
+      }
+    } finally {
+      aiState.streaming = false;
+      aiState.abort = null;
+      setAiComposerBusy(false);
+      paintAiThread();
+      const inputEl = $('#ai-input');
+      if (inputEl) inputEl.focus({ preventScroll: true });
+    }
+  }
+
+  function paintAssistantShell() {
+    const st = aiState.status || {};
+    appEl.innerHTML = `
+    ${topbar()}
+    <main class="page assistant-page">
+      <div class="assistant-head">
+        <div>
+          <div class="eyebrow">AI 助手 · SciFlow 引擎</div>
+          <h1>学习不通 AI 助手</h1>
+          <p class="sub">课程、作业、测验和学情，都可以从这里问起。回答会结合你当前能看到的数据。</p>
+        </div>
+        <div class="assistant-head-actions">
+          <span id="ai-status-badge" class="ai-status ${st.online === false ? 'offline' : st.mock ? 'mock' : 'online'}"></span>
+          <button type="button" class="btn primary" id="ai-new-btn">＋ 新对话</button>
+        </div>
+      </div>
+      <div class="assistant-layout">
+        <aside class="assistant-side card">
+          <div class="ai-side-head">
+            <h2>我的对话</h2>
+            <button type="button" class="btn small ai-side-new" id="ai-new-btn-mobile">＋ 新对话</button>
+          </div>
+          <div id="ai-conv-list" class="ai-conv-list"></div>
+        </aside>
+        <section class="assistant-main card">
+          <div class="ai-main-top">
+            <div class="ai-scope">
+              <label for="ai-class-select">回答范围</label>
+              <select id="ai-class-select" class="input">${aiClassOptionsHtml()}</select>
+            </div>
+            <div id="ai-mock-note" class="ai-mode-note"></div>
+          </div>
+          <div id="ai-thread" class="ai-thread" aria-live="polite"></div>
+          <form id="ai-composer" class="ai-composer">
+            <textarea id="ai-input" class="ai-input" rows="2" maxlength="4000" placeholder="问问课程、作业、考试或学情…（Enter 发送，Shift + Enter 换行）"></textarea>
+            <div class="ai-composer-foot">
+              <span class="ai-composer-hint" id="ai-hint">${esc(makeAiScopeHint())}</span>
+              <div class="ai-composer-btns">
+                <button type="button" class="btn hidden" id="ai-stop-btn">停止</button>
+                <button type="submit" class="btn primary" id="ai-send-btn">发送</button>
+              </div>
+            </div>
+          </form>
+        </section>
+      </div>
+    </main>`;
+    bindTopbar();
+    paintAiStatus();
+  }
+
+  function bindAiEvents() {
+    const form = $('#ai-composer');
+    const input = $('#ai-input');
+    if (form) form.addEventListener('submit', (ev) => { ev.preventDefault(); sendAiMessage(input ? input.value : ''); });
+    if (input) {
+      input.addEventListener('input', autoGrowAiInput);
+      input.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
+          ev.preventDefault();
+          sendAiMessage(input.value);
+        }
+      });
+      autoGrowAiInput();
+    }
+    const stop = $('#ai-stop-btn');
+    if (stop) stop.addEventListener('click', () => { if (aiState.abort) aiState.abort.abort(); });
+    const sel = $('#ai-class-select');
+    if (sel) sel.addEventListener('change', () => changeAiClass(sel.value));
+    const n1 = $('#ai-new-btn');
+    if (n1) n1.addEventListener('click', newAiConversation);
+    const n2 = $('#ai-new-btn-mobile');
+    if (n2) n2.addEventListener('click', newAiConversation);
+  }
+
+  async function renderAssistant() {
+    clearTimer();
+    closeModal();
+    window.scrollTo(0, 0);
+    if (!state.me) return renderLogin();
+    if (aiState.roleKey !== state.me.role) {
+      Object.assign(aiState, {
+        roleKey: state.me.role, status: null, conversations: [], activeId: null, messages: [],
+        classes: [], classId: null, streaming: false, abort: null, meta: null,
+      });
+    }
+    appEl.innerHTML = `${topbar()}<main class="page"><div class="card"><div class="empty">正在准备 AI 助手…</div></div></main>`;
+    bindTopbar();
+    try {
+      const [statusRes, convRes, classes] = await Promise.all([
+        api('/api/assistant/status'),
+        api('/api/assistant/conversations'),
+        state.me.role === 'teacher' ? api('/api/teacher/classes') : api('/api/student/classes'),
+      ]);
+      if (!state.me) return;
+      aiState.status = statusRes.assistant;
+      aiState.conversations = convRes.conversations || [];
+      aiState.classes = (classes.classes || []).map((c) => ({ id: c.id, name: c.name }));
+      if (aiState.activeId && !aiState.conversations.some((c) => Number(c.id) === Number(aiState.activeId))) {
+        aiState.activeId = null; aiState.messages = [];
+      }
+      if (!aiState.activeId && !aiState.messages.length && aiState.conversations.length) {
+        const first = aiState.conversations[0];
+        const d = await api(`/api/assistant/conversations/${first.id}`);
+        aiState.activeId = first.id;
+        aiState.messages = d.messages || [];
+        aiState.classId = d.conversation.classId || null;
+      }
+    } catch (e) {
+      if (!state.me) return;
+      appEl.innerHTML = `${topbar()}<main class="page"><div class="card"><div class="empty"><div class="big">!</div>${esc(e.message || '加载 AI 助手失败')}</div></div></main>`;
+      bindTopbar();
+      return;
+    }
+    paintAssistantShell();
+    paintAiThread();
+    paintAiConversations();
+    bindAiEvents();
+  }
+
   // ------------------------------------------------------------------ 路由
   function renderChromeError(msg) {
     appEl.innerHTML = `${topbar()}<main class="page"><div class="card"><div class="empty"><div class="big">!</div>${esc(msg)}</div></div></main>`;
@@ -3610,6 +4175,7 @@
     window.scrollTo(0, 0);
     if (!state.me) { renderLogin(); return; }
     const hash = location.hash || '';
+    if (hash === '#/assistant') return renderAssistant();
     const isTeacher = state.me.role === 'teacher';
     if (isTeacher) {
       // 防止把学员本地缓存的 hash 带到教师端

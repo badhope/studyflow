@@ -80,7 +80,7 @@
 - 学员 `zhangsan@example.com`：列表 / 班级 / 抢答 / 投票 / 分组 / 签到结构与方式字段完整，签到记录不含手势答案；作业 17 已批改 90 分、提交 2 个附件且不可再改；测验 25 最高 100 分、已作答 2 / 3 次、剩 1 次，4 道题且作答视图不下发答案；可下载教师参考附件。
 - 学员 `lisi@example.com`：作业 17 已提交待批改、1 个附件、可重交、可下载自己的附件；张三下载李四附件 403，教师下载 200。
 - 学员 `wangwu@example.com`：作业 17 未提交、可提交、能看到 2 个教师附件。
-- 静态资源 `/app.css` 含 `.workspace-tabs` / `.class-overview`，`/app.js` 含 `setupWorkspaceTabs` / `mountPanelCards`，工作台入口页返回 200 与「知行课堂」。
+- 静态资源 `/app.css` 含 `.workspace-tabs` / `.class-overview`，`/app.js` 含 `setupWorkspaceTabs` / `mountPanelCards`，工作台入口页返回 200 与「学习不通」。
 
 ### 3.2 浏览器端到端与可读性检查（Playwright 67 项断言全部通过）
 

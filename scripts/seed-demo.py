@@ -159,7 +159,7 @@ def main():
     api.put("/backend/v1/app-config", json={"data": {
         "s3.access_key": "S3RVER", "s3.secret_key": "S3RVER", "s3.bucket": "playedu",
         "s3.region": "us-east-1", "s3.endpoint": "http://127.0.0.1:9000",
-        "system.name": "学习通对标平台",
+        "system.name": "学习不通 · AI 学习工作台",
         "system.pc_url": "http://study.localhost:8088",
         "system.h5_url": "http://h5.study.localhost:8088",
     }})

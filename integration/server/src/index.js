@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
- * integration-hub —— 学习通对标平台 · 自研薄层服务
+ * integration-hub —— 学习不通 · 自研薄层服务
  *
- * 定位：把 PlayEdu（课程/视频/进度）与 SurveyKing（考试/题库）粘成一个「学习通」。
- * 本轮落地：统一登录（复用 PlayEdu 学员/管理员账号）、班级与选课、任务点（视频课时/整课完成）、
- *          课堂数字签到、随机选人、学情事件表 learn_event。
+ * 定位：把 PlayEdu（课程/视频/进度）与 SurveyKing（考试/题库）粘成「学习不通 · AI 学习工作台」。
+ * 覆盖：统一登录（复用 PlayEdu 学员/管理员账号）、班级与选课、任务点、课堂互动（签到 / 测验 / 作业 / 投票 / 讨论 / 抢答 / 投屏）、
+ *          正式考试（SurveyKing + 简答阅卷）、学情预警、AI 助手（v0.0.13 会话 / 学情上下文 / SciFlow SSE 代理）。
  *
  * 本轮落地（v0.0.5）：作业（提交 / 批改 / 任务点）、课堂投票（实时结果）、主题讨论（发帖 / 回复）。
  * v0.0.4：二维码签到、随堂测验（自动判分 + 测验及格任务点）、学情预警与综合成绩。
@@ -31,6 +31,9 @@ const PUBLIC_HUB_URL = (process.env.PUBLIC_HUB_URL || 'http://portal.study.local
 const SURVEYKING_URL = (process.env.SURVEYKING_URL || 'http://127.0.0.1:1991').replace(/\/$/, '');
 const SURVEYKING_ADMIN_USER = process.env.SURVEYKING_ADMIN_USER || 'admin';
 const SURVEYKING_ADMIN_PASSWORD = process.env.SURVEYKING_ADMIN_PASSWORD || '123456';
+// v0.0.13：SciFlow 改造成「学习不通」的 AI 助手引擎（默认本机 3001，只经服务端调用）
+const SCIFLOW_URL = (process.env.SCIFLOW_URL || 'http://127.0.0.1:3001').replace(/\/$/, '');
+const ASSISTANT_NAME = '学习不通 AI 助手';
 const UPLOAD_DIR = path.resolve(process.env.UPLOAD_DIR || path.join(__dirname, '..', 'uploads'));
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
 const MAX_TOTAL_UPLOAD = 20 * 1024 * 1024;
@@ -360,6 +363,25 @@ async function ensureSchema() {
       KEY idx_user (user_id),
       KEY idx_class (class_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='自研薄层·考试成绩（成绩来自 SurveyKing 判分）'`,
+    `CREATE TABLE IF NOT EXISTS integration_ai_conversation (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      user_id INT NOT NULL,
+      user_role VARCHAR(16) NOT NULL DEFAULT 'student',
+      title VARCHAR(120) NOT NULL DEFAULT '新的对话',
+      class_id INT UNSIGNED NULL COMMENT '回答聚焦的班级，空表示全部班级',
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      KEY idx_ai_conv_owner (user_role, user_id, updated_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·AI 助手会话（v0.0.13）'`,
+    `CREATE TABLE IF NOT EXISTS integration_ai_message (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      conversation_id INT UNSIGNED NOT NULL,
+      role VARCHAR(16) NOT NULL COMMENT 'user / assistant',
+      content MEDIUMTEXT NOT NULL,
+      meta JSON NULL COMMENT '模型、Mock 模式、是否中止等元信息',
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      KEY idx_ai_msg_conv (conversation_id, id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·AI 助手消息（v0.0.13）'`,
   ];
   for (const sql of tables) await pool.query(sql);
   // v0.0.7 迁移：project_id 允许为空（全主观题考试不建 SurveyKing 项目）；补主观题阅卷与切屏监测字段
@@ -3592,10 +3614,512 @@ app.get('/api/screen/:classId', asyncH(async (req, res) => {
   });
 }));
 
+// ---------------------------------------------------------------------------
+// v0.0.13 学习不通 AI 助手（SciFlow 引擎 + 平台实时学情）
+// ---------------------------------------------------------------------------
+let assistantStatusCache = { at: 0, data: null };
+
+async function getSciFlowStatus(force = false) {
+  if (!force && assistantStatusCache.data && Date.now() - assistantStatusCache.at < 5000) {
+    return assistantStatusCache.data;
+  }
+  let data = { online: false, mock: false, configured: false, model: '' };
+  try {
+    const r = await fetch(`${SCIFLOW_URL}/api/health`, { signal: AbortSignal.timeout(1800) });
+    if (r.ok) {
+      const h = await r.json();
+      const ai = h && h.ai ? h.ai : {};
+      data = {
+        online: h && (h.status === 'ok' || h.status === 'degraded'),
+        mock: !!ai.mock,
+        configured: !!ai.configured,
+        model: String(ai.model || ai.strongModel || ''),
+      };
+    }
+  } catch { /* 引擎离线：前端展示离线提示 */ }
+  assistantStatusCache = { at: Date.now(), data };
+  return data;
+}
+
+const ctxText = (value, max = 120) => String(value == null ? '' : value).replace(/\s+/g, ' ').trim().slice(0, max);
+function ctxDt(value) {
+  if (!value) return '未设置';
+  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/.exec(String(value));
+  if (m) return `${Number(m[2])}月${Number(m[3])}日 ${m[4]}:${m[5]}`;
+  const d = new Date(String(value).replace(' ', 'T'));
+  if (Number.isNaN(d.getTime())) return String(value);
+  return `${d.getMonth() + 1}月${d.getDate()}日 ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+const pad2 = (n) => String(n).padStart(2, '0');
+
+async function resolveAssistantClass(user, classId) {
+  if (!classId) return null;
+  const cid = Number(classId);
+  if (!Number.isFinite(cid) || cid <= 0) return null;
+  if (user.role === 'teacher') {
+    const row = await q1('SELECT id, name FROM integration_class WHERE id=? AND teacher_id=?', [cid, user.uid]);
+    if (!row) throw new HttpError(403, '无权访问该班级');
+    return row;
+  }
+  const row = await q1(
+    `SELECT c.id, c.name FROM integration_class c
+       JOIN integration_class_member m ON m.class_id=c.id AND m.user_id=? WHERE c.id=?`, [user.uid, cid]);
+  if (!row) throw new HttpError(403, '你不在该班级中');
+  return row;
+}
+
+async function buildStudentAssistantContext(user, requestedClassId) {
+  const uid = user.uid;
+  const target = await resolveAssistantClass(user, requestedClassId);
+  const classes = await q(
+    `SELECT c.id, c.name, c.term, au.name AS teacher_name
+       FROM integration_class c JOIN integration_class_member m ON m.class_id=c.id AND m.user_id=?
+       LEFT JOIN admin_users au ON au.id=c.teacher_id ORDER BY c.id DESC`, [uid]);
+  const lines = [];
+  lines.push(`# 学生学情数据（${ctxText(user.name, 30) || '学员'}）`);
+  lines.push(`生成时间：${new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })}`);
+  if (!classes.length) {
+    lines.push('当前尚未加入任何班级。可提醒学员联系任课教师加入教学班。');
+    return { context: lines.join('\n'), label: '你的学习数据', classId: null, className: '' };
+  }
+  const targetId = target ? Number(target.id) : null;
+  const coursesCount = new Set();
+  let taskTotal = 0;
+  let taskDone = 0;
+  let progressSum = 0;
+  let progressCount = 0;
+  const classLines = [];
+  for (const c of classes) {
+    const courses = await q(
+      `SELECT co.id, co.title FROM integration_class_course cc JOIN courses co ON co.id=cc.course_id
+        WHERE cc.class_id=? AND co.deleted_at IS NULL ORDER BY cc.created_at, co.id`, [c.id]);
+    const tps = await listClassTaskPoints(c.id, uid);
+    const done = tps.filter((t) => t.done).length;
+    taskTotal += tps.length;
+    taskDone += done;
+    const courseBits = [];
+    let classProgress = 0;
+    for (const co of courses) {
+      coursesCount.add(co.id);
+      const p = await getUserProgress(uid, co.id);
+      classProgress += p.percent;
+      progressSum += p.percent;
+      progressCount += 1;
+      courseBits.push(`${ctxText(co.title, 36)} ${p.percent}%`);
+    }
+    const avgProg = courses.length ? Math.round(classProgress / courses.length) : 0;
+    classLines.push(`- ${ctxText(c.name, 40)}（${ctxText(c.term, 20) || '本学期'}，教师 ${ctxText(c.teacher_name, 20) || '未设置'}）：课程 ${courses.length} 门${courseBits.length ? `（${courseBits.join('、')}）` : ''}；任务点 ${done}/${tps.length}；课程平均进度 ${avgProg}%`);
+  }
+  const dur = await q1('SELECT COALESCE(SUM(duration),0) AS s FROM user_learn_duration_stats WHERE user_id=?', [uid]);
+  const signin = await q1('SELECT COUNT(*) AS n FROM integration_signin_record WHERE user_id=?', [uid]);
+  const durationMin = Math.round(Number(dur?.s || 0) / 1000 / 60);
+  lines.push(`## 学习概况`);
+  lines.push(`- 在学班级 ${classes.length} 个，课程 ${coursesCount.size} 门，任务点完成 ${taskDone}/${taskTotal}，课程平均进度 ${progressCount ? Math.round(progressSum / progressCount) : 0}%，累计学习约 ${durationMin} 分钟，签到 ${Number(signin?.n || 0)} 次。`);
+  lines.push(`## 我的班级`);
+  lines.push(...classLines);
+  if (targetId) lines.push(`（本次回答聚焦班级：${ctxText(target.name, 40)}）`);
+
+  const scope = targetId ? 'AND h.class_id=?' : '';
+  const pendingHw = await q(
+    `SELECT h.id, h.title, h.deadline, c.name AS class_name FROM integration_homework h
+       JOIN integration_class c ON c.id=h.class_id
+       JOIN integration_class_member m ON m.class_id=h.class_id AND m.user_id=?
+      WHERE h.status='open' AND (h.deadline IS NULL OR h.deadline > NOW())
+        AND NOT EXISTS (SELECT 1 FROM integration_homework_submission s WHERE s.homework_id=h.id AND s.user_id=?)
+        ${scope} ORDER BY (h.deadline IS NULL), h.deadline LIMIT 8`,
+    [uid, uid, ...(targetId ? [targetId] : [])]);
+  const pendingQuiz = await q(
+    `SELECT q.id, q.title, q.pass_score, c.name AS class_name FROM integration_quiz q
+       JOIN integration_class c ON c.id=q.class_id
+       JOIN integration_class_member m ON m.class_id=q.class_id AND m.user_id=?
+      WHERE q.status='open' AND NOT EXISTS (SELECT 1 FROM integration_quiz_submission s WHERE s.quiz_id=q.id AND s.user_id=?)
+        ${targetId ? 'AND q.class_id=?' : ''} ORDER BY q.id DESC LIMIT 8`,
+    [uid, uid, ...(targetId ? [targetId] : [])]);
+  const examRows = await q(
+    `SELECT e.*, c.name AS class_name FROM integration_exam e
+       JOIN integration_class c ON c.id=e.class_id
+       JOIN integration_class_member m ON m.class_id=e.class_id AND m.user_id=?
+      WHERE e.status='published'
+        AND NOT EXISTS (SELECT 1 FROM integration_exam_submission s WHERE s.exam_id=e.id AND s.user_id=?)
+        ${targetId ? 'AND e.class_id=?' : ''} ORDER BY e.id DESC LIMIT 8`,
+    [uid, uid, ...(targetId ? [targetId] : [])]);
+  const activeSignins = await q(
+    `SELECT s.title, s.mode, s.expires_at, c.name AS class_name,
+            (SELECT COUNT(*) FROM integration_signin_record r WHERE r.signin_id=s.id AND r.user_id=?) AS signed
+       FROM integration_signin s JOIN integration_class c ON c.id=s.class_id
+       JOIN integration_class_member m ON m.class_id=s.class_id AND m.user_id=?
+      WHERE s.status='open' AND s.expires_at > NOW() ${targetId ? 'AND s.class_id=?' : ''} ORDER BY s.id DESC LIMIT 5`,
+    [uid, uid, ...(targetId ? [targetId] : [])]);
+  const activeRushes = await q(
+    `SELECT r.question, c.name AS class_name,
+            (SELECT rr.rank_no FROM integration_rush_response rr WHERE rr.rush_id=r.id AND rr.user_id=?) AS my_rank
+       FROM integration_rush r JOIN integration_class c ON c.id=r.class_id
+       JOIN integration_class_member m ON m.class_id=r.class_id AND m.user_id=?
+      WHERE r.status='open' ${targetId ? 'AND r.class_id=?' : ''} ORDER BY r.id DESC LIMIT 5`,
+    [uid, uid, ...(targetId ? [targetId] : [])]);
+  lines.push(`## 当前待办与课堂状态`);
+  if (!pendingHw.length && !pendingQuiz.length && !examRows.length && !activeSignins.length && !activeRushes.length) {
+    lines.push('- 当前没有未完成的作业、测验、考试或进行中的课堂活动。');
+  }
+  if (pendingHw.length) lines.push(`- 待交作业：${pendingHw.map((h) => `「${ctxText(h.title, 30)}」（${ctxText(h.class_name, 20)}，截止 ${ctxDt(h.deadline)}）`).join('；')}`);
+  if (pendingQuiz.length) lines.push(`- 待完成随堂测验：${pendingQuiz.map((z) => `「${ctxText(z.title, 30)}」（${ctxText(z.class_name, 20)}，及格线 ${z.pass_score} 分）`).join('；')}`);
+  if (examRows.length) {
+    lines.push(`- 正式考试（未交卷）：${examRows.map((e) => {
+      const st = examWindowState(e);
+      const stateText = st === 'open' ? '进行中' : st === 'not_started' ? `未开始（${ctxDt(e.start_at)} 开始）` : '已结束';
+      return `「${ctxText(e.title, 30)}」（${ctxText(e.class_name, 20)}，${stateText}${e.end_at ? `，截止 ${ctxDt(e.end_at)}` : ''}）`;
+    }).join('；')}`);
+  }
+  if (activeSignins.length) lines.push(`- 进行中的签到：${activeSignins.map((a) => `「${ctxText(a.title, 20)}」（${ctxText(a.class_name, 20)}，${Number(a.signed) ? '已签到' : '未签到'}，截止 ${ctxDt(a.expires_at)}）`).join('；')}`);
+  if (activeRushes.length) lines.push(`- 进行中的抢答：${activeRushes.map((r) => `「${ctxText(r.question, 40)}」（${ctxText(r.class_name, 20)}，${r.my_rank ? `已抢到第 ${r.my_rank} 名` : '尚未抢答'}）`).join('；')}`);
+
+  const hwScores = await q(
+    `SELECT h.title, c.name AS class_name, s.score, h.pass_score FROM integration_homework_submission s
+       JOIN integration_homework h ON h.id=s.homework_id JOIN integration_class c ON c.id=h.class_id
+      WHERE s.user_id=? AND s.score IS NOT NULL ORDER BY s.graded_at DESC, s.submitted_at DESC LIMIT 5`, [uid]);
+  const quizScores = await q(
+    `SELECT q.title, c.name AS class_name, s.score, q.pass_score, s.correct_count, s.total_count,
+            (SELECT COUNT(*) FROM integration_quiz_attempt a WHERE a.quiz_id=q.id AND a.user_id=?) AS attempts
+       FROM integration_quiz_submission s JOIN integration_quiz q ON q.id=s.quiz_id
+       JOIN integration_class c ON c.id=q.class_id
+      WHERE s.user_id=? ORDER BY s.submitted_at DESC LIMIT 5`, [uid, uid]);
+  const examScores = await q(
+    `SELECT e.title, c.name AS class_name, s.score, s.total_score, s.passed, s.pending_grade, s.submitted_at
+       FROM integration_exam_submission s JOIN integration_exam e ON e.id=s.exam_id
+       JOIN integration_class c ON c.id=e.class_id
+      WHERE s.user_id=? ORDER BY s.submitted_at DESC LIMIT 5`, [uid]);
+  if (hwScores.length || quizScores.length || examScores.length) {
+    lines.push(`## 最近成绩`);
+    for (const h of hwScores) lines.push(`- 作业「${ctxText(h.title, 30)}」（${ctxText(h.class_name, 20)}）：${h.score} 分（及格线 ${h.pass_score}）`);
+    for (const z of quizScores) lines.push(`- 随堂测验「${ctxText(z.title, 30)}」（${ctxText(z.class_name, 20)}）：最高 ${z.score} 分，答对 ${z.correct_count}/${z.total_count}，共作答 ${Number(z.attempts || 1)} 次，及格线 ${z.pass_score}`);
+    for (const e of examScores) lines.push(`- 正式考试「${ctxText(e.title, 30)}」（${ctxText(e.class_name, 20)}）：${Number(e.pending_grade) ? `客观题 ${e.score} 分，待教师批改` : `${e.score}/${e.total_score} 分，${Number(e.passed) ? '及格' : '未及格'}`}（${ctxDt(e.submitted_at)}）`);
+  }
+  if (targetId) {
+    lines.push(`## 聚焦班级详情：${ctxText(target.name, 40)}`);
+    const courses = await q(
+      `SELECT co.id, co.title FROM integration_class_course cc JOIN courses co ON co.id=cc.course_id
+        WHERE cc.class_id=? AND co.deleted_at IS NULL ORDER BY cc.created_at, co.id`, [targetId]);
+    if (courses.length) {
+      const bits = [];
+      for (const co of courses) {
+        const p = await getUserProgress(uid, co.id);
+        bits.push(`「${ctxText(co.title, 36)}」进度 ${p.percent}%`);
+      }
+      lines.push(`- 课程：${bits.join('；')}`);
+    }
+    const tps = await listClassTaskPoints(targetId, uid);
+    const undone = tps.filter((t) => !t.done);
+    lines.push(`- 任务点：${undone.length ? `还有 ${undone.length} 个未完成：${undone.slice(0, 8).map((t) => `「${ctxText(t.title, 36)}」`).join('、')}` : '全部已完成'}`);
+    const hws = await q(
+      `SELECT h.id, h.title, h.deadline, h.status, s.score, s.submitted_at FROM integration_homework h
+         LEFT JOIN integration_homework_submission s ON s.homework_id=h.id AND s.user_id=?
+        WHERE h.class_id=? ORDER BY h.id DESC LIMIT 8`, [uid, targetId]);
+    if (hws.length) {
+      lines.push(`- 作业状态：${hws.map((h) => {
+        if (h.submitted_at && h.score != null) return `「${ctxText(h.title, 28)}」已批改 ${h.score} 分`;
+        if (h.submitted_at) return `「${ctxText(h.title, 28)}」已提交待批改`;
+        if (h.status !== 'open') return `「${ctxText(h.title, 28)}」已截止未提交`;
+        return `「${ctxText(h.title, 28)}」未提交（截止 ${ctxDt(h.deadline)}）`;
+      }).join('；')}`);
+    }
+    const qzs = await q(
+      `SELECT q.title, q.pass_score, q.status, s.score, s.submitted_at,
+              (SELECT COUNT(*) FROM integration_quiz_attempt a WHERE a.quiz_id=q.id AND a.user_id=?) AS attempts
+         FROM integration_quiz q LEFT JOIN integration_quiz_submission s ON s.quiz_id=q.id AND s.user_id=?
+        WHERE q.class_id=? ORDER BY q.id DESC LIMIT 8`, [uid, uid, targetId]);
+    if (qzs.length) {
+      lines.push(`- 随堂测验状态：${qzs.map((z) => z.submitted_at
+        ? `「${ctxText(z.title, 28)}」最高 ${z.score} 分（及格线 ${z.pass_score}，作答 ${Number(z.attempts || 1)} 次）`
+        : `「${ctxText(z.title, 28)}」未作答（${z.status === 'open' ? '进行中' : '已结束'}）`).join('；')}`);
+    }
+    const exams = await listStudentExams(targetId, uid);
+    if (exams.length) {
+      lines.push(`- 正式考试状态：${exams.slice(0, 6).map((e) => {
+        if (!e.my) return `「${ctxText(e.title, 28)}」未交卷（${e.state === 'open' ? '进行中' : e.state === 'not_started' ? '未开始' : '已结束'}）`;
+        if (e.my.pendingGrade) return `「${ctxText(e.title, 28)}」已交卷，待教师批改`;
+        return `「${ctxText(e.title, 28)}」${e.my.score}/${e.my.totalScore} 分（${e.my.passed ? '及格' : '未及格'}）`;
+      }).join('；')}`);
+    }
+  }
+  const context = lines.join('\n').slice(0, 7500);
+  return { context, label: target ? `你的学习数据 · ${ctxText(target.name, 20)}` : '你的学习数据', classId: target ? targetId : null, className: target ? target.name : '' };
+}
+
+async function buildTeacherAssistantContext(user, requestedClassId) {
+  const tid = user.uid;
+  const target = await resolveAssistantClass(user, requestedClassId);
+  const classes = await q(
+    'SELECT id, name, term, invite_code FROM integration_class WHERE teacher_id=? ORDER BY id DESC', [tid]);
+  const lines = [];
+  lines.push(`# 教师班级学情数据（${ctxText(user.name, 30) || '教师'}）`);
+  lines.push(`生成时间：${new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })}`);
+  if (!classes.length) {
+    lines.push('当前尚未创建任何教学班。');
+    return { context: lines.join('\n'), label: '班级学情', classId: null, className: '' };
+  }
+  const targetId = target ? Number(target.id) : null;
+  const scope = targetId ? classes.filter((c) => Number(c.id) === targetId) : classes;
+  lines.push(`## 班级概览（${targetId ? '聚焦 1 个班级' : `共 ${classes.length} 个班级`}）`);
+  let totalMembers = 0;
+  let totalRisks = 0;
+  for (const c of scope) {
+    const m = await q1('SELECT COUNT(*) AS n FROM integration_class_member WHERE class_id=?', [c.id]);
+    const cc = await q1('SELECT COUNT(*) AS n FROM integration_class_course WHERE class_id=? AND course_id IN (SELECT id FROM courses WHERE deleted_at IS NULL)', [c.id]);
+    const an = await computeClassAnalytics(c.id);
+    totalMembers += Number(m?.n || 0);
+    totalRisks += an.metrics.riskTotal;
+    lines.push(`- ${ctxText(c.name, 40)}（${ctxText(c.term, 20) || '本学期'}，班级码 ${c.invite_code}）：学员 ${Number(m?.n || 0)} 人，课程 ${Number(cc?.n || 0)} 门，综合均分 ${an.metrics.avgScore}，任务点平均完成率 ${an.metrics.avgTaskRate == null ? '—' : an.metrics.avgTaskRate + '%'}，签到率 ${an.metrics.avgSigninRate == null ? '—' : an.metrics.avgSigninRate + '%'}，课程平均进度 ${an.metrics.avgProgress == null ? '—' : an.metrics.avgProgress + '%'}，考试均分 ${an.metrics.avgExam == null ? '—' : an.metrics.avgExam}，预警 ${an.metrics.riskTotal} 人（高风险 ${an.metrics.riskHigh}、需关注 ${an.metrics.riskMedium}）。`);
+    if (targetId) {
+      const riskStudents = an.students.filter((s) => s.risk !== 'ok').sort((a, b) => (a.risk === 'high' ? 0 : 1) - (b.risk === 'high' ? 0 : 1) || a.score - b.score);
+      if (riskStudents.length) {
+        lines.push(`### 需要关注的学员（${ctxText(c.name, 40)}）`);
+        for (const s of riskStudents.slice(0, 10)) {
+          lines.push(`- ${ctxText(s.name, 20)}：${s.risk === 'high' ? '高风险' : '需关注'}，综合分 ${s.score}，任务点 ${s.doneCount}/${s.taskTotal}，签到 ${s.signinCount}/${s.signinTotal}，课程进度 ${s.avgProgress == null ? '—' : s.avgProgress + '%'}${s.examAvg == null ? '' : `，考试均分 ${s.examAvg}`}；原因：${s.riskReasons.join('；')}`);
+        }
+      } else {
+        lines.push(`### 学情预警（${ctxText(c.name, 40)}）\n- 目前没有学员触发预警。`);
+      }
+      const pendingHw = await q(
+        `SELECT h.title, u.name, s.submitted_at FROM integration_homework_submission s
+           JOIN integration_homework h ON h.id=s.homework_id JOIN users u ON u.id=s.user_id
+          WHERE h.class_id=? AND s.score IS NULL ORDER BY s.submitted_at LIMIT 10`, [targetId]);
+      const pendingExam = await q(
+        `SELECT e.title, u.name, s.submitted_at FROM integration_exam_submission s
+           JOIN integration_exam e ON e.id=s.exam_id JOIN users u ON u.id=s.user_id
+          WHERE e.class_id=? AND s.pending_grade=1 ORDER BY s.submitted_at LIMIT 10`, [targetId]);
+      lines.push(`### 待批改（${ctxText(c.name, 40)}）`);
+      if (!pendingHw.length && !pendingExam.length) {
+        lines.push('- 作业与考试均已批改完毕。');
+      } else {
+        if (pendingHw.length) lines.push(`- 作业待批改：${pendingHw.map((x) => `${ctxText(x.name, 16)}「${ctxText(x.title, 28)}」（${ctxDt(x.submitted_at)} 提交）`).join('；')}`);
+        if (pendingExam.length) lines.push(`- 考试主观题待批改：${pendingExam.map((x) => `${ctxText(x.name, 16)}「${ctxText(x.title, 28)}」（${ctxDt(x.submitted_at)} 交卷）`).join('；')}`);
+      }
+      const quizzes = await q(
+        `SELECT q.title, q.pass_score, COUNT(s.user_id) AS submitted, AVG(s.score) AS avg_score,
+                SUM(CASE WHEN s.score >= q.pass_score THEN 1 ELSE 0 END) AS pass_count
+           FROM integration_quiz q LEFT JOIN integration_quiz_submission s ON s.quiz_id=q.id
+          WHERE q.class_id=? GROUP BY q.id ORDER BY q.id DESC LIMIT 6`, [targetId]);
+      if (quizzes.length) {
+        lines.push(`### 随堂测验（${ctxText(c.name, 40)}）`);
+        for (const z of quizzes) {
+          lines.push(`- 「${ctxText(z.title, 30)}」：${Number(z.submitted || 0)} 人提交，平均 ${z.avg_score == null ? '—' : Math.round(Number(z.avg_score))} 分，及格 ${Number(z.pass_count || 0)} 人（及格线 ${z.pass_score}）`);
+        }
+      }
+    }
+  }
+  if (!targetId && classes.length > 1) {
+    lines.push(`## 汇总`);
+    lines.push(`- 所带班级共 ${totalMembers} 人次学员，累计学情预警 ${totalRisks} 人次。`);
+  }
+  const context = lines.join('\n').slice(0, 7500);
+  return { context, label: target ? `班级学情 · ${ctxText(target.name, 20)}` : '全部班级学情', classId: target ? targetId : null, className: target ? target.name : '' };
+}
+
+async function buildAssistantContext(user, requestedClassId) {
+  return user.role === 'teacher'
+    ? buildTeacherAssistantContext(user, requestedClassId)
+    : buildStudentAssistantContext(user, requestedClassId);
+}
+
+const mapAiConversation = (row) => ({
+  id: row.id,
+  title: row.title,
+  classId: row.class_id == null ? null : Number(row.class_id),
+  className: row.class_name || '',
+  messageCount: Number(row.message_count || 0),
+  createdAt: row.created_at,
+  updatedAt: row.updated_at,
+});
+async function getOwnedAiConversation(id, user) {
+  const cid = Number(id);
+  if (!Number.isFinite(cid)) return null;
+  return q1(
+    'SELECT * FROM integration_ai_conversation WHERE id=? AND user_role=? AND user_id=?',
+    [cid, user.role, user.uid]);
+}
+async function getAiConversationOut(id, user) {
+  return q1(
+    `SELECT c.*, cl.name AS class_name,
+            (SELECT COUNT(*) FROM integration_ai_message m WHERE m.conversation_id=c.id) AS message_count
+       FROM integration_ai_conversation c LEFT JOIN integration_class cl ON cl.id=c.class_id
+      WHERE c.id=? AND c.user_role=? AND c.user_id=?`, [Number(id), user.role, user.uid]);
+}
+
+app.get('/api/assistant/status', auth(), asyncH(async (req, res) => {
+  const st = await getSciFlowStatus(true);
+  res.json({ assistant: { name: ASSISTANT_NAME, engine: 'SciFlow', ...st } });
+}));
+
+app.get('/api/assistant/conversations', auth(), asyncH(async (req, res) => {
+  const rows = await q(
+    `SELECT c.*, cl.name AS class_name,
+            (SELECT COUNT(*) FROM integration_ai_message m WHERE m.conversation_id=c.id) AS message_count
+       FROM integration_ai_conversation c LEFT JOIN integration_class cl ON cl.id=c.class_id
+      WHERE c.user_role=? AND c.user_id=? ORDER BY c.updated_at DESC, c.id DESC LIMIT 30`,
+    [req.user.role, req.user.uid]);
+  res.json({ conversations: rows.map(mapAiConversation) });
+}));
+
+app.post('/api/assistant/conversations', auth(), asyncH(async (req, res) => {
+  const cls = await resolveAssistantClass(req.user, req.body?.classId);
+  const title = ctxText(req.body?.title, 120) || '新的对话';
+  const r = await q(
+    'INSERT INTO integration_ai_conversation (user_id, user_role, title, class_id) VALUES (?,?,?,?)',
+    [req.user.uid, req.user.role, title, cls ? cls.id : null]);
+  const out = await getAiConversationOut(r.insertId, req.user);
+  res.json({ conversation: mapAiConversation(out) });
+}));
+
+app.get('/api/assistant/conversations/:id', auth(), asyncH(async (req, res) => {
+  const out = await getAiConversationOut(req.params.id, req.user);
+  if (!out) return res.status(404).json({ error: '对话不存在或已删除' });
+  const messages = await q(
+    'SELECT id, role, content, meta, created_at FROM integration_ai_message WHERE conversation_id=? ORDER BY id ASC', [out.id]);
+  res.json({
+    conversation: mapAiConversation(out),
+    messages: messages.map((m) => ({
+      id: m.id, role: m.role, content: m.content,
+      meta: typeof m.meta === 'string' ? safeJson(m.meta) : m.meta,
+      createdAt: m.created_at,
+    })),
+  });
+}));
+
+app.patch('/api/assistant/conversations/:id', auth(), asyncH(async (req, res) => {
+  const conv = await getOwnedAiConversation(req.params.id, req.user);
+  if (!conv) return res.status(404).json({ error: '对话不存在或已删除' });
+  const title = req.body?.title !== undefined ? ctxText(req.body.title, 120) : conv.title;
+  if (!title) return res.status(400).json({ error: '对话标题不能为空' });
+  let classId = conv.class_id;
+  if (Object.prototype.hasOwnProperty.call(req.body || {}, 'classId')) {
+    const cls = await resolveAssistantClass(req.user, req.body.classId);
+    classId = cls ? cls.id : null;
+  }
+  await q('UPDATE integration_ai_conversation SET title=?, class_id=?, updated_at=NOW() WHERE id=?', [title, classId, conv.id]);
+  const out = await getAiConversationOut(conv.id, req.user);
+  res.json({ conversation: mapAiConversation(out) });
+}));
+
+app.delete('/api/assistant/conversations/:id', auth(), asyncH(async (req, res) => {
+  const conv = await getOwnedAiConversation(req.params.id, req.user);
+  if (!conv) return res.status(404).json({ error: '对话不存在或已删除' });
+  await q('DELETE FROM integration_ai_message WHERE conversation_id=?', [conv.id]);
+  await q('DELETE FROM integration_ai_conversation WHERE id=?', [conv.id]);
+  res.json({ ok: true });
+}));
+
+// 发送消息：SSE 流式代理到 SciFlow，并把助手回复落库。
+app.post('/api/assistant/conversations/:id/messages', auth(), asyncH(async (req, res) => {
+  const user = req.user;
+  const conv = await getOwnedAiConversation(req.params.id, user);
+  if (!conv) return res.status(404).json({ error: '对话不存在或已删除' });
+  const message = String(req.body?.message || '').trim();
+  if (!message) return res.status(400).json({ error: '请输入问题' });
+  if (message.length > 4000) return res.status(400).json({ error: '单条提问请控制在 4000 字以内' });
+  const requestedClass = Object.prototype.hasOwnProperty.call(req.body || {}, 'classId') ? req.body.classId : conv.class_id;
+  const built = await buildAssistantContext(user, requestedClass);
+  const prior = await q(
+    'SELECT role, content FROM integration_ai_message WHERE conversation_id=? ORDER BY id DESC LIMIT 12', [conv.id]);
+  const history = prior.reverse()
+    .filter((m) => m.role === 'user' || m.role === 'assistant')
+    .map((m) => ({ role: m.role, content: m.content }));
+  let title = conv.title;
+  if (!title || title === '新的对话') {
+    const clean = message.replace(/\s+/g, ' ');
+    title = clean.slice(0, 26) + (clean.length > 26 ? '…' : '');
+  }
+  await q('INSERT INTO integration_ai_message (conversation_id, role, content) VALUES (?,?,?)', [conv.id, 'user', message]);
+  await q(
+    'UPDATE integration_ai_conversation SET title=?, class_id=?, updated_at=NOW() WHERE id=?',
+    [title, built.classId, conv.id]);
+
+  const st = await getSciFlowStatus();
+  res.status(200);
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+  const send = (obj) => { if (!res.writableEnded) res.write(`data: ${JSON.stringify(obj)}\n\n`); };
+  send({ meta: {
+    mock: !!st.mock, model: st.model || '', online: !!st.online,
+    contextLabel: built.label, className: built.className || '', classId: built.classId,
+    conversationTitle: title,
+  } });
+  if (!st.online) {
+    send({ error: 'AI 引擎（SciFlow）暂不可用，请稍后再试' });
+    res.write('data: [DONE]\n\n');
+    return res.end();
+  }
+
+  const ac = new AbortController();
+  let clientClosed = false;
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      clientClosed = true;
+      try { ac.abort(); } catch { /* noop */ }
+    }
+  });
+  let fullText = '';
+  let upstreamErr = '';
+  try {
+    const upstream = await fetch(`${SCIFLOW_URL}/api/chat/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+      body: JSON.stringify({ message, history, platformContext: built.context }),
+      signal: ac.signal,
+    });
+    if (!upstream.ok || !upstream.body) {
+      let detail = '';
+      try { detail = await upstream.text(); } catch { /* noop */ }
+      throw new Error(`AI 引擎返回 ${upstream.status}${detail ? `：${detail.slice(0, 160)}` : ''}`);
+    }
+    const reader = upstream.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!res.writableEnded) res.write(value);
+      buf += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (!line.startsWith('data:')) continue;
+        const data = line.slice(5).trim();
+        if (!data || data === '[DONE]') continue;
+        try {
+          const evt = JSON.parse(data);
+          if (typeof evt.delta === 'string') fullText += evt.delta;
+          if (typeof evt.error === 'string') upstreamErr = evt.error;
+        } catch { /* 非 JSON 行忽略 */ }
+      }
+    }
+  } catch (e) {
+    if (e && e.name !== 'AbortError') {
+      upstreamErr = e.message || 'AI 引擎请求失败';
+      send({ error: `AI 助手暂时没有回应：${upstreamErr}` });
+      if (!res.writableEnded) res.write('data: [DONE]\n\n');
+    }
+  }
+  if (fullText.trim()) {
+    try {
+      const metaOut = { mock: !!st.mock, model: st.model || '', contextLabel: built.label, classId: built.classId, aborted: clientClosed || undefined, error: upstreamErr || undefined };
+      await q('INSERT INTO integration_ai_message (conversation_id, role, content, meta) VALUES (?,?,?,?)',
+        [conv.id, 'assistant', fullText, JSON.stringify(metaOut)]);
+      await q('UPDATE integration_ai_conversation SET updated_at=NOW() WHERE id=?', [conv.id]);
+    } catch (e) {
+      console.warn('[hub] assistant message save failed:', e.message);
+    }
+  }
+  if (!res.writableEnded) res.end();
+}));
+
 // ---- 静态前端 ----
 const WEB_DIR = path.join(__dirname, '..', '..', 'web');
 app.use(express.static(WEB_DIR, { index: 'index.html', maxAge: 0 }));
-app.get(['/', '/login', '/student', '/teacher', '/class/*'], (req, res) => res.sendFile(path.join(WEB_DIR, 'index.html')));
+app.get(['/', '/login', '/student', '/teacher', '/assistant', '/class/*'], (req, res) => res.sendFile(path.join(WEB_DIR, 'index.html')));
 
 app.use((err, req, res, next) => {
   if (res.headersSent) return next(err);

@@ -1,10 +1,10 @@
-# integration · 自研教学薄层（v0.0.12 已落地）
+# integration · 自研教学薄层（v0.0.13 已落地）
 
-把 `apps/` 里的开源系统粘成一个「学习通」的唯一自研代码。**不侵入任何上游代码**：与 PlayEdu 同库不同表（`integration_*` / `learn_event`），读取 PlayEdu 的课程与学习记录，账号校验复用 PlayEdu 登录接口；正式考试由本服务调用 SurveyKing 管理 / 公开接口建卷、发布、判分并回写成绩（全简答考试完全本地托管，混合卷只把客观题交引擎判分），师生工作台内使用全程**无需 SurveyKing 账号**。v0.0.8 起课堂互动补齐抢答、匿名投票、讨论点赞 / 置顶 / 精华，并提供免登录只读的课堂投屏端（`/#/screen/<班级 id>?key=<班级码>`）；v0.0.9 补齐课堂组织能力：手势签到、定位签到、随机分组（含学员端「我的分组」与投屏端手势 / 定位卡片）；v0.0.10 将随堂测验升级为 2.0：班级题库（单选 / 多选 / 判断）、随机抽题、选项乱序、多次作答取最高分与作答历史 / 解析回顾；v0.0.11 补齐作业附件：教师发布参考附件、学员文字 + 附件提交、重交保留 / 替换、教师批改下载与跨班下载鉴权；v0.0.12 做舒展阅读与交互减负：正文 16px / 行高 1.75、点击目标放大到 38–52px，教师与学员班级页改为「概览 + 三栏页签」工作区，测验提交栏取消吸底遮挡，附件选择改为中文按钮。
+把 `apps/` 里的开源系统粘成一个「学习不通」的唯一自研代码。**不侵入任何上游代码**：与 PlayEdu 同库不同表（`integration_*` / `learn_event`），读取 PlayEdu 的课程与学习记录，账号校验复用 PlayEdu 登录接口；正式考试由本服务调用 SurveyKing 管理 / 公开接口建卷、发布、判分并回写成绩（全简答考试完全本地托管，混合卷只把客观题交引擎判分），师生工作台内使用全程**无需 SurveyKing 账号**。v0.0.8 起课堂互动补齐抢答、匿名投票、讨论点赞 / 置顶 / 精华，并提供免登录只读的课堂投屏端（`/#/screen/<班级 id>?key=<班级码>`）；v0.0.9 补齐课堂组织能力：手势签到、定位签到、随机分组（含学员端「我的分组」与投屏端手势 / 定位卡片）；v0.0.10 将随堂测验升级为 2.0：班级题库（单选 / 多选 / 判断）、随机抽题、选项乱序、多次作答取最高分与作答历史 / 解析回顾；v0.0.11 补齐作业附件：教师发布参考附件、学员文字 + 附件提交、重交保留 / 替换、教师批改下载与跨班下载鉴权；v0.0.12 做舒展阅读与交互减负：正文 16px / 行高 1.75、点击目标放大到 38–52px，教师与学员班级页改为「概览 + 三栏页签」工作区，测验提交栏取消吸底遮挡，附件选择改为中文按钮；v0.0.13 正式更名「学习不通」，接入改造后的 SciFlow 引擎（`apps/sciflow`）作为「学习不通 AI 助手」：按当前账号权限聚合实时学情上下文，提供会话管理、SSE 流式回答与落库。
 
 技术栈：Node.js 22 + Express + MySQL（`mysql2`）+ `qrcode`（服务端生成签到二维码）+ `multer`（v0.0.11 作业附件 multipart 解析），前端为无构建的原生 HTML/CSS/JS 单页应用（`web/`）。一个进程同时提供 API 与页面，默认端口 **9705**。
 
-## 已实现的模块（2026-12-24 实测通过）
+## 已实现的模块（2026-12-25 实测通过）
 
 | 模块 | 能力 | 说明 |
 |---|---|---|
@@ -27,6 +27,7 @@
 | 学情预警与综合成绩 | 教师班级页显示班级平均分、指标卡（任务点 / 签到 / 进度 / 考试平均分）与预警名单；学员行显示综合分、考试平均分与预警级别 | 班级有正式考试时：任务点 30% + 签到 20% + 课程进度 20% + 考试 30%；无考试时保留 40/30/30。考试平均分只统计已批改考试并折算百分制，纳入预警（<40 重点关注、<60 需要关注）；待批改不计入并在学员行标记「+待批改」 |
 | 统一学情事件 | `learn_event` 表 | 记录登录、签到、建班、加人、绑课、任务点、随机选人、测验（含 v0.0.10 题库 `question_create / question_update / question_delete` 与 `quiz_submit` 的 `attemptNo / isBest / bestScore`）、作业（v0.0.11 `homework_create` / `homework_submit` 的 `attachmentCount`）、投票、讨论、考试（建卷 / 发布 / 结束 / 开始 / 交卷 / 阅卷 / 重置 / 删除）等事件，两个工作台都有动态流 |
 | 工作台界面（v0.0.12） | 默认舒适阅读：正文 16px / 行高 1.75、次要文字 14px、卡片标题 22px、页面标题 38px；主按钮最小高 46px（登录 52px）、小按钮 38px、输入框 48px；`:focus-visible` 焦点环与 `prefers-reduced-motion` | 教师班级页 4 项概览 + 三页签「教学与作业 / 课堂互动 / 学员与学情」，学员班级页三页签「学习与作业 / 课堂互动 / 签到与提示」；卡片保留原事件绑定，按 `data-panel-card` / `data-panel-order` 归位并移除源网格；页签用 `sessionStorage` 记忆（`xt-tab-teacher-<id>` / `xt-tab-student-<id>`），支持 `aria-selected` 与左右方向键；进行中签到横幅固定在三页签上方；测验提交栏改文档流；手机 390px 无横向溢出，附件文件名换行显示；投屏端维持高密度，仅基础字号 15px |
+| AI 助手（v0.0.13） | 学员 / 教师登录后从顶栏「AI 助手」或首页入口进入 `/#/assistant`：多会话列表 / 新建 / 删除、回答范围（全部班级或指定班级）、4 个快捷提问、流式逐字回答、轻量 Markdown、停止生成、演示 / 离线状态 | `integration_ai_conversation` / `integration_ai_message`；上下文由薄层按当前登录账号实时聚合（学员只读自己的课程 / 任务点 / 待交作业 / 待做测验 / 未交卷考试 / 成绩；教师只读自己班级的概览、预警学员、待批改与测验统计），截断 7500 字后作为 `platformContext` 传给 SciFlow；会话归属按 `(user_role,user_id)` 校验，跨账号 / 跨角色返回 404；上下文校验班级归属，越权 403；SSE 透传上游 `delta`，客户端断开即中止上游并保存已生成内容；助手离线时明确报错不假装回答 |
 | 媒体代理 | `/api/media/:rid` | 由服务端从 S3 读取封面/图片再返回浏览器，避免跨域与暴露 S3 地址 |
 
 ## 目录
@@ -42,7 +43,7 @@ integration/
 └── web/
     ├── index.html
     ├── app.css             # 纸感浅色主题（松烟墨绿 + 米纸底色 + 琥珀点缀）
-    └── app.js              # hash 路由：登录 / 学员工作台 / 班级空间 / 测验 / 作业 / 正式考试 / 教师工作台 / 班级管理
+    └── app.js              # hash 路由：登录 / 学员工作台 / 班级空间 / 测验 / 作业 / 正式考试 / 教师工作台 / 班级管理 / AI 助手（#/assistant）
 ```
 
 ## 数据表（自动建表，位于 playedu 库）
@@ -71,9 +72,11 @@ integration/
 - `integration_signin`（班级签到：code、mode=code/gesture/location、gesture 点序如 `0-1-4-7`、radius_m、place_lat、place_lng、place_name、duration_min、status、expires_at）
 - `integration_signin_record`（签到记录：signin_id、user_id、method=code/gesture/location、lat、lng、distance_m、signed_at，PK signin_id+user_id）
 - `integration_group_set`（随机分组快照：class_id、teacher_id、title、group_count、groups_json JSON、created_at）
+- `integration_ai_conversation`（v0.0.13 AI 会话：user_id、user_role=student/teacher、title、class_id NULL、created_at、updated_at；索引 user_role+user_id+updated_at）
+- `integration_ai_message`（v0.0.13 AI 消息：conversation_id、role=user/assistant、content MEDIUMTEXT、meta JSON（mock/model/contextLabel/aborted/error）、created_at；索引 conversation_id+id）
 - `learn_event`（tenant_id、class_id、course_id、user_id、actor_role、event_type、payload JSON、occurred_at）
 
-> 共 24 张 `integration_*` 表 + `learn_event`，均在服务启动时 `CREATE TABLE IF NOT EXISTS` 自动建好；`integration_poll.anonymous`、`integration_discussion.pinned / essence`、v0.0.9 的签到方式 / 定位字段与 `integration_group_set`、v0.0.10 的题库 / 作答明细表与 `integration_quiz.max_attempts / shuffle_options`、旧答卷回填、v0.0.11 的 `integration_file` 均通过幂等迁移建好。
+> 共 26 张 `integration_*` 表 + `learn_event`，均在服务启动时 `CREATE TABLE IF NOT EXISTS` 自动建好；其中 v0.0.13 新增 `integration_ai_conversation` / `integration_ai_message`；`integration_poll.anonymous`、`integration_discussion.pinned / essence`、v0.0.9 的签到方式 / 定位字段与 `integration_group_set`、v0.0.10 的题库 / 作答明细表与 `integration_quiz.max_attempts / shuffle_options`、旧答卷回填、v0.0.11 的 `integration_file` 均通过幂等迁移建好。
 
 ## API 一览
 
@@ -83,6 +86,13 @@ integration/
 | POST | `/api/auth/logout` | 已登录 | 退出 |
 | GET | `/api/me` | 已登录 | 当前用户与站点链接 |
 | GET | `/api/health` | 公开 | 健康检查 |
+| GET | `/api/assistant/status` | 已登录 | AI 助手状态：`{ assistant: { name, engine: 'SciFlow', online, mock, configured, model } }`（5 秒缓存，不暴露密钥） |
+| GET | `/api/assistant/conversations` | 已登录 | 当前账号最近 30 条会话（含 `className / messageCount / createdAt / updatedAt`） |
+| POST | `/api/assistant/conversations` | 已登录 | 新建会话：`{ title?, classId? }`；`classId` 必须是当前账号可见班级（学员须在班、教师须为班级创建者），否则 403 |
+| GET | `/api/assistant/conversations/:id` | 已登录 | 会话详情与会话内消息（仅本人可见，跨账号 / 跨角色 404） |
+| PATCH | `/api/assistant/conversations/:id` | 已登录 | 修改标题（最长 120 字）与回答范围 `classId`（`null` 表示全部班级） |
+| DELETE | `/api/assistant/conversations/:id` | 已登录 | 删除会话及其全部消息 |
+| POST | `/api/assistant/conversations/:id/messages` | 已登录 | 发送提问（1–4000 字）→ SSE 流式返回：首帧 `meta`（`mock/model/online/contextLabel/className/classId/conversationTitle`），随后逐块 `delta`，最后 `[DONE]`；首轮自动以提问前 26 字命名；上游 SciFlow 离线或失败时发 `error` 帧；用户消息与助手回答落库 |
 | GET | `/api/media/:rid` | 公开 | PlayEdu 资源图片代理 |
 | GET | `/api/files/:id` | 已登录 | v0.0.11 作业附件下载：教师需为附件所属班级教师；学员需在班级中且附件为教师参考附件或自己的提交附件，否则 403；返回原文件名 `Content-Disposition: attachment`、`X-Content-Type-Options: nosniff`、`Cache-Control: private, no-store`；文件缺失 404 |
 | GET | `/api/student/overview` | 学员 | 统计、进行中的签到（`activeSignins` 含 `mode / placeName / radiusM / signed`，不下发手势答案与中心坐标）、进行中的抢答（`activeRushes`，含 `myRank / respondedCount`）、待完成测验 / 作业 / 正式考试（`pendingExams` / `stats.pendingExamCount`）、个人动态 |
@@ -167,13 +177,13 @@ PORT=9705 SESSION_SECRET=xuexitong-hub-local-secret \
 # 浏览器打开 http://portal.study.localhost:8088/（或直连 http://127.0.0.1:9705/）
 ```
 
-环境变量：`PORT`（9705）、`DB_HOST/DB_PORT/DB_USER/DB_PASS/DB_NAME`、`PLAYEDU_API`、`S3_PUBLIC_ENDPOINT`、`S3_BUCKET`、`SESSION_SECRET`、`PUBLIC_HUB_URL`（生成签到二维码链接，默认 `http://portal.study.localhost:8088`）、`PLAYEDU_PC_URL`、`PLAYEDU_ADMIN_URL`、`PLAYEDU_H5_URL`、`EXAM_URL`（后四个用于工作台里的跳转链接，Docker 下由 `deploy/.env.example` 的 `PUBLIC_*_URL` 注入）、`SURVEYKING_URL`（本地 / Docker 分别指向 `http://127.0.0.1:1991` / `http://surveyking:1991`）、`SURVEYKING_ADMIN_USER`、`SURVEYKING_ADMIN_PASSWORD`（integration 调 SurveyKing 管理接口的账号，需与卷王实际管理员密码一致，默认 `admin` / `123456`）、`UPLOAD_DIR`（v0.0.11 作业附件落盘目录，本地默认 `integration/server/uploads`，Docker compose 固定 `/data/uploads` 并使用 `integration-uploads` 命名卷持久化）。
+环境变量：`PORT`（9705）、`DB_HOST/DB_PORT/DB_USER/DB_PASS/DB_NAME`、`PLAYEDU_API`、`S3_PUBLIC_ENDPOINT`、`S3_BUCKET`、`SESSION_SECRET`、`PUBLIC_HUB_URL`（生成签到二维码链接，默认 `http://portal.study.localhost:8088`）、`PLAYEDU_PC_URL`、`PLAYEDU_ADMIN_URL`、`PLAYEDU_H5_URL`、`EXAM_URL`（后四个用于工作台里的跳转链接，Docker 下由 `deploy/.env.example` 的 `PUBLIC_*_URL` 注入）、`SURVEYKING_URL`（本地 / Docker 分别指向 `http://127.0.0.1:1991` / `http://surveyking:1991`）、`SURVEYKING_ADMIN_USER`、`SURVEYKING_ADMIN_PASSWORD`（integration 调 SurveyKing 管理接口的账号，需与卷王实际管理员密码一致，默认 `admin` / `123456`）、`UPLOAD_DIR`（v0.0.11 作业附件落盘目录，本地默认 `integration/server/uploads`，Docker compose 固定 `/data/uploads` 并使用 `integration-uploads` 命名卷持久化）、`SCIFLOW_URL`（v0.0.13 AI 助手引擎地址：本地 `http://127.0.0.1:3001`，Docker compose 为 `http://sciflow:3001`；引擎未启动时页面显示「AI 引擎离线」并允许重新检测）。
 
 Docker 下不需要单独启动：`deploy/docker-compose.yml` 的 `core` profile 已包含 `integration` 服务，`gateway` 已加 `portal.study.localhost` 路由。
 
 ## 验收与截图
 
-验收记录见 `docs/integration-acceptance.md`（v0.0.3）、`docs/classroom-interaction-acceptance.md`（v0.0.4）、`docs/assignment-poll-discussion-acceptance.md`（v0.0.5）、`docs/surveyking-exam-acceptance.md`（v0.0.6）、`docs/exam-subjective-integrity-acceptance.md`（v0.0.7）、`docs/classroom-interaction-ii-acceptance.md`（v0.0.8）、`docs/classroom-organization-acceptance.md`（v0.0.9）、`docs/quiz-bank-and-retake-acceptance.md`（v0.0.10）、`docs/homework-attachments-acceptance.md`（v0.0.11）与 `docs/readability-and-interaction-acceptance.md`（v0.0.12，48 项接口 / 静态资源断言 + 67 项 Playwright 检查），截图在 `docs/screenshots/hub-*.png`、`hub-v4-*.png`、`hub-v5-*.png`、`hub-v6-*.png`、`hub-v7-*.png`、`hub-v8-*.png`、`hub-v9-*.png`、`hub-v10-*.png`、`hub-v11-*.png` 与 `hub-v12-*.png`。
+验收记录见 `docs/integration-acceptance.md`（v0.0.3）、`docs/classroom-interaction-acceptance.md`（v0.0.4）、`docs/assignment-poll-discussion-acceptance.md`（v0.0.5）、`docs/surveyking-exam-acceptance.md`（v0.0.6）、`docs/exam-subjective-integrity-acceptance.md`（v0.0.7）、`docs/classroom-interaction-ii-acceptance.md`（v0.0.8）、`docs/classroom-organization-acceptance.md`（v0.0.9）、`docs/quiz-bank-and-retake-acceptance.md`（v0.0.10）、`docs/homework-attachments-acceptance.md`（v0.0.11）、`docs/readability-and-interaction-acceptance.md`（v0.0.12）与 `docs/ai-assistant-acceptance.md`（v0.0.13 AI 助手 / 正式更名 / 学情上下文），截图在 `docs/screenshots/hub-*.png`、`hub-v4-*.png` 至 `hub-v13-*.png`。
 
 ## 下一步
 
@@ -183,4 +193,4 @@ Docker 下不需要单独启动：`deploy/docker-compose.yml` 的 `core` profile
 4. 课堂互动扩展：抢答倒计时与提示音、投屏端历史场次切换、随堂测验错题本 / 按题统计正确率、分组后组内讨论 / 小组任务
 5. 统一账号单点登录：工作台签发一次性 ticket，SurveyKing 原生站点免密进入（工作台内考试已全程免 SurveyKing 账号）
 6. 学情分析增强：预警通知推送、按任务点维度的薄弱项分析、考试成绩趋势与班级对比
-7. AI 编排：RAGFlow 课程知识库 + SurveyKing AI 出题（OpenAI 兼容接口）
+7. AI 助手增强：真实模型接入评测与平台内模型配置页；把「拟一份课堂小测」做成可一键写入班级题目的工具调用；接入 RAGFlow 课程知识库做资料检索增强；SurveyKing AI 出题（OpenAI 兼容接口）

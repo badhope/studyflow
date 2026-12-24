@@ -1,14 +1,14 @@
-# 学习通对标平台 · 统一组合栈（Docker Compose v2）
+# 学习不通 · 统一组合栈（Docker Compose v2）
 #
 # 快速使用：
 #   cd deploy && cp .env.example .env
-#   docker compose --profile core up -d --build              # 核心：mysql + s3(rustfs) + playedu + integration + surveyking + kkfileview
+#   docker compose --profile core up -d --build              # 核心：mysql + s3(rustfs) + playedu + sciflow(助手引擎) + integration + surveyking + kkfileview
 #   docker compose --profile core --profile live up -d       # 追加直播：srs + livekit
 #   docker compose --profile core --profile live --profile gateway up -d   # 追加统一网关 :8088
 #
 # 说明：
 # - RAGFlow、ruoyi-vue-pro 体量大、依赖多，不放进本文件，按 docs/runbook.md 用各自官方 compose 单独启动。
-# - 所有服务都在同一个默认网络内，服务间用服务名互访（mysql / s3 / playedu / integration / surveyking / kkfileview / srs / livekit）。
+# - 所有服务都在同一个默认网络内，服务间用服务名互访（mysql / s3 / playedu / sciflow / integration / surveyking / kkfileview / srs / livekit）。
 # - PlayEdu 的视频/图片上传依赖 S3 协议对象存储，由 core 里的 s3(RustFS) 提供；首次进入管理后台需在「系统设置 → S3存储」填入 .env 中的 S3_* 配置。
 
 name: xuexitong-platform
@@ -114,6 +114,39 @@ services:
         condition: service_healthy
     logging: *default-logging
 
+  # AI 助手引擎（SciFlow：NestJS + SQLite，学习不通在其上改造为「学习不通 AI 助手」）
+  # 仅在内网供 integration 调用，默认不映射宿主端口；未配置模型 Key 时以本地演示模式（AI_MOCK=1）运行
+  sciflow:
+    profiles: ["core"]
+    build:
+      context: ../apps/sciflow
+      dockerfile: Dockerfile
+      target: server
+    image: ${SCIFLOW_IMAGE:-xuexitong-ai:local}
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      PORT: 3001
+      HOST: 0.0.0.0
+      ALLOW_INSECURE_BIND: "1"
+      AUTH_MODE: none
+      DATABASE_PATH: /data/assistant.db
+      AI_MOCK: ${AI_MOCK:-1}
+      AI_BASE_URL: ${AI_BASE_URL:-https://ark.cn-beijing.volces.com/api/v3}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_MODEL: ${AI_MODEL:-}
+      AGENT_TOOLS: "off"
+      LOG_LEVEL: warn
+    volumes:
+      - sciflow-data:/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 20s
+      timeout: 5s
+      retries: 10
+      start_period: 90s
+    logging: *default-logging
+
   # 自研薄层：统一登录 / 班级 / 任务点 / 课堂签到 / 学情事件（Node.js + MySQL，与 PlayEdu 同库不同表）
   integration:
     profiles: ["core"]
@@ -140,6 +173,7 @@ services:
       EXAM_URL: ${PUBLIC_EXAM_URL:-http://exam.localhost:8088}
       PUBLIC_HUB_URL: ${PUBLIC_HUB_URL:-http://portal.study.localhost:8088}
       SURVEYKING_URL: http://surveyking:1991
+      SCIFLOW_URL: http://sciflow:3001
       SURVEYKING_ADMIN_USER: ${SURVEYKING_ADMIN_USER:-admin}
       SURVEYKING_ADMIN_PASSWORD: ${SURVEYKING_ADMIN_PASSWORD:-123456}
       UPLOAD_DIR: /data/uploads
@@ -149,6 +183,8 @@ services:
       - "${INTEGRATION_PORT:-9705}:9705"
     depends_on:
       mysql:
+        condition: service_healthy
+      sciflow:
         condition: service_healthy
     logging: *default-logging
 
