@@ -181,6 +181,10 @@ RUN_DIR=$PWD/.local/surveyking-data bash scripts/run-surveyking-local.sh 1991 &
 | 工作台课程封面不显示 | 检查 S3（本地 9000 / compose 的 `s3`）是否正常；工作台通过 `/api/media/:rid` 代理读取封面 |
 | 学员扫码后没有自动签到 | 确认学员扫到的链接主机名是手机可访问的地址（`PUBLIC_HUB_URL` 不能是 `127.0.0.1`）；确认该签到仍在有效期内、学员属于该班级；未登录学员需先登录，登录后会自动完成签到 |
 | 工作台学员签到提示“签到码无效或已过期” | 签到码区分有效期（默认 5 分钟）且状态须为进行中；教师端「课堂签到」面板可看到剩余时间，过期后重新发起 |
+| 手势签到提示“手势不正确，请重新绘制” | 手势由教师在 3×3 九宫格上依次点出 4–9 个不重复点，学员须在班级页按完全相同的顺序点击并提交；接口不会把手势答案下发给学员，请让学员对照投屏或教师端画面绘制；失败后会自动清空，重新按顺序点击即可；同一班级同时只保留一场进行中签到 |
+| 定位签到提示超范围 / 无法获取位置 | 学员需允许浏览器获取位置（生产环境须 HTTPS，`localhost` 例外）；范围按教师填写的中心坐标与半径（20–5000 米）用 Haversine 计算，超出时会提示实际距离；前端每次点击都取新坐标（`maximumAge: 0`），若仍漂移可到开阔处重试，或让教师核对坐标 / 放宽半径后重新发起；定位结果可被模拟位置绕过，仅作课堂考勤参考 |
+| 投屏端看不到手势 / 定位卡片 | 投屏端 `#/screen/<班级 id>?key=<班级码>` 会根据当前签到 `mode` 自动切换为手势九宫格或定位地点 + 半径，不展示定位中心坐标；若仍显示旧版签到码布局，请确认 integration 服务已更新到 v0.0.9 并刷新投屏页 |
+| 学员端看不到「我的分组」 | 需要教师先在班级页「随机分组」卡片按组数或每组人数生成一次分组；学员须在分组后处于班级成员中；学员端只展示最新一次分组并高亮自己所在组，历史记录与删除入口在教师端（最近 5 次） |
 | 工作台创建 / 发布考试提示 502（SurveyKing 调用失败） | 确认 SurveyKing 已在 1991（或 compose 的 surveyking 服务）正常运行（`curl http://127.0.0.1:1991/api/system`）；确认 integration 的 `SURVEYKING_URL` 可达、`SURVEYKING_ADMIN_USER/PASSWORD` 与卷王实际管理员密码一致 |
 | 学员考试提交提示 502 / 无法判分 | SurveyKing 中对应项目（`integration_exam.project_id`）被删除或服务不可达；可在工作台删除该考试后重建（已有提交时需先清理），并检查 SurveyKing 服务状态 |
 | 课堂投屏页提示「投屏口令错误」/ 打不开 | 投屏地址为教师班级页「课堂投屏 ↗」生成的 `/#/screen/<班级 id>?key=<班级码>`，`key` 必须等于该班级当前 6 位班级码（大小写不敏感）；投屏端免登录只读，若班级被删除或 key 错误会显示错误页 |
@@ -216,7 +220,7 @@ curl -s http://127.0.0.1:9705/api/health
 - 学员：`zhangsan@example.com / student123`（李四 `lisi@example.com`、王五 `wangwu@example.com` 同密码）
 - 教师：`admin@playedu.xyz / playedu`
 
-首次启动会在 `playedu` 库自动创建 20 张 `integration_*` 表与 `learn_event`（v0.0.8 新增 `integration_discussion_like`、`integration_rush`、`integration_rush_response`，并幂等补 `integration_poll.anonymous`、`integration_discussion.pinned / essence` 列）。环境变量见 `deploy/.env.example` 的 `INTEGRATION_*` / `PUBLIC_*_URL` / `SURVEYKING_ADMIN_*`；`PUBLIC_HUB_URL` 用于生成签到二维码链接（学员手机要能访问）；`SURVEYKING_URL` 为 integration 访问 SurveyKing 的地址（本地 `http://127.0.0.1:1991`，Docker compose 已内置 `http://surveyking:1991`），`SURVEYKING_ADMIN_USER` / `SURVEYKING_ADMIN_PASSWORD` 必须与 SurveyKing 实际管理员账号密码一致（本地 `admin` / `123456`，首次登录若在卷王改过密码需同步修改），否则建卷 / 发布返回 502。
+首次启动会在 `playedu` 库自动创建 21 张 `integration_*` 表与 `learn_event`（v0.0.8 新增 `integration_discussion_like`、`integration_rush`、`integration_rush_response`，并幂等补 `integration_poll.anonymous`、`integration_discussion.pinned / essence` 列；v0.0.9 新增 `integration_group_set`，并幂等补 `integration_signin.mode / gesture / radius_m / place_lat / place_lng / place_name` 与 `integration_signin_record.method / lat / lng / distance_m` 列）。环境变量见 `deploy/.env.example` 的 `INTEGRATION_*` / `PUBLIC_*_URL` / `SURVEYKING_ADMIN_*`；`PUBLIC_HUB_URL` 用于生成签到二维码链接（学员手机要能访问）；`SURVEYKING_URL` 为 integration 访问 SurveyKing 的地址（本地 `http://127.0.0.1:1991`，Docker compose 已内置 `http://surveyking:1991`），`SURVEYKING_ADMIN_USER` / `SURVEYKING_ADMIN_PASSWORD` 必须与 SurveyKing 实际管理员账号密码一致（本地 `admin` / `123456`，首次登录若在卷王改过密码需同步修改），否则建卷 / 发布返回 502。
 
 v0.0.4 课堂互动：教师班级页发起签到后，面板右侧出现签到二维码（`${PUBLIC_HUB_URL}/?signin=<签到码>`），学员手机扫码直达并在登录后自动签到；「随堂测验」卡片可新建单选测验（默认 60 分及格，发布后自动生成「测验及格」任务点），学员在工作台或班级页作答提交后立刻出分；「学情预警」卡片按 任务点 40% + 签到 30% + 进度 30% 计算综合分并给出预警名单。
 
@@ -228,4 +232,6 @@ v0.0.7 考试增强：建卷弹窗新增「简答题」题型（题干 / 分值 
 
 v0.0.8 课堂互动增强 II：投票构造器新增「匿名投票」开关，匿名投票只展示各选项票数与占比，不返回 `myVote` / 不显示「我的选择」，学情事件不记录所选选项；主题讨论支持点赞（教师与学员 ID 隔离）、教师置顶与设为精华，列表按置顶 → 精华 → 最新排序；教师班级页「课堂抢答」卡片可发起题目（同一班同时只保留一场进行中）、实时榜单每 2 秒刷新、可结束 / 删除（有参与禁删），学员首页顶部与班级页出现抢答卡片，点击「抢答！」按事务提交顺序获得名次（重复点击幂等返回原名次）；教师班级页右上「课堂投屏 ↗」打开免登录只读大屏 `/#/screen/<班级 id>?key=<班级码>`，每 2 秒轮询展示签到码与二维码 / 出勤、抢答榜、最新投票、随堂测验统计与置顶 / 精华讨论；公开投屏接口校验 key=班级码且不返回班级码 / 成员隐私字段。启动自动建 3 张新表并幂等迁移 `integration_poll.anonymous`、`integration_discussion.pinned / essence`，无新增环境变量。
 
-快速路径：教师登录 → 新建班级 → 添加学员 → 添加课程（PlayEdu 课程库）→ 设为任务点（某课时视频 / 整门课）→ 发起课堂签到（4 位签到码）→ 随机选人 / 发布随堂测验 / 发布作业 / 发起投票（可匿名）与讨论（可点赞、置顶、精华）/ 发起抢答 / 点击「课堂投屏 ↗」投屏 / 新建并发布正式考试（含简答时阅卷并导出 CSV）；学员登录 → 顶部输入签到码 → 看到抢答横幅立即抢答 → 进入班级 → 「去学习」跳 PlayEdu PC 看完视频 → 回工作台完成测验、作业、投票、讨论与正式考试 → 任务点自动变绿。完整验收记录见 `docs/integration-acceptance.md`、`docs/classroom-interaction-acceptance.md`、`docs/assignment-poll-discussion-acceptance.md`、`docs/surveyking-exam-acceptance.md`、`docs/exam-subjective-integrity-acceptance.md`、`docs/classroom-interaction-ii-acceptance.md`，接口一览见 `integration/README.md`。
+v0.0.9 课堂组织增强：教师「课堂签到」卡片新增「签到方式」下拉（数字签到码 / 手势签到 / 定位签到）。手势模式在 3×3 九宫格依次点选 4–9 个不重复点后发起；定位模式填写地点名、半径（20–5000 米）与经纬度（可点「使用我当前的位置」读取浏览器坐标）后发起。同一班发起新签到会自动结束上一场，三种方式均生成 4 位签到码；进行中面板与投屏端按方式显示手势九宫格或地点 + 半径，出勤名单标注 `张三（手势）`、`李四（22m）`。学员首页与班级页出现对应签到横幅：手势在班级页九宫格绘制并提交（≥4 点启用提交，错误手势自动清空重绘），定位点击「定位签到」调用浏览器 Geolocation 并校验半径，超出范围提示实际距离。教师班级页新增「随机分组」卡片：可按组数（2–20 且不超过人数）或每组人数（2–20）随机分组、可填写标题，组间人数差 ≤1；保留最近 5 次分组记录并可删除；学员班级页「我的分组」卡片高亮自己所在组与成员。无新增环境变量，启动自动建 `integration_group_set` 并幂等迁移签到方式 / 定位 / 签到记录字段。
+
+快速路径：教师登录 → 新建班级 → 添加学员 → 添加课程（PlayEdu 课程库）→ 设为任务点（某课时视频 / 整门课）→ 发起课堂签到（数字签到码 / 手势 / 定位）→ 随机选人 / 随机分组 / 发布随堂测验 / 发布作业 / 发起投票（可匿名）与讨论（可点赞、置顶、精华）/ 发起抢答 / 点击「课堂投屏 ↗」投屏 / 新建并发布正式考试（含简答时阅卷并导出 CSV）；学员登录 → 按横幅输入签到码 / 到班级页绘制手势 / 点击定位签到 → 看到抢答横幅立即抢答 → 进入班级查看「我的分组」→ 「去学习」跳 PlayEdu PC 看完视频 → 回工作台完成测验、作业、投票、讨论与正式考试 → 任务点自动变绿。完整验收记录见 `docs/integration-acceptance.md`、`docs/classroom-interaction-acceptance.md`、`docs/assignment-poll-discussion-acceptance.md`、`docs/surveyking-exam-acceptance.md`、`docs/exam-subjective-integrity-acceptance.md`、`docs/classroom-interaction-ii-acceptance.md`、`docs/classroom-organization-acceptance.md`，接口一览见 `integration/README.md`。

@@ -1,6 +1,6 @@
-# integration · 自研教学薄层（v0.0.8 已落地）
+# integration · 自研教学薄层（v0.0.9 已落地）
 
-把 `apps/` 里的开源系统粘成一个「学习通」的唯一自研代码。**不侵入任何上游代码**：与 PlayEdu 同库不同表（`integration_*` / `learn_event`），读取 PlayEdu 的课程与学习记录，账号校验复用 PlayEdu 登录接口；正式考试由本服务调用 SurveyKing 管理 / 公开接口建卷、发布、判分并回写成绩（全简答考试完全本地托管，混合卷只把客观题交引擎判分），师生工作台内使用全程**无需 SurveyKing 账号**。v0.0.8 起课堂互动补齐抢答、匿名投票、讨论点赞 / 置顶 / 精华，并提供免登录只读的课堂投屏端（`/#/screen/<班级 id>?key=<班级码>`）。
+把 `apps/` 里的开源系统粘成一个「学习通」的唯一自研代码。**不侵入任何上游代码**：与 PlayEdu 同库不同表（`integration_*` / `learn_event`），读取 PlayEdu 的课程与学习记录，账号校验复用 PlayEdu 登录接口；正式考试由本服务调用 SurveyKing 管理 / 公开接口建卷、发布、判分并回写成绩（全简答考试完全本地托管，混合卷只把客观题交引擎判分），师生工作台内使用全程**无需 SurveyKing 账号**。v0.0.8 起课堂互动补齐抢答、匿名投票、讨论点赞 / 置顶 / 精华，并提供免登录只读的课堂投屏端（`/#/screen/<班级 id>?key=<班级码>`）；v0.0.9 补齐课堂组织能力：手势签到、定位签到、随机分组（含学员端「我的分组」与投屏端手势 / 定位卡片）。
 
 技术栈：Node.js 22 + Express + MySQL（`mysql2`）+ `qrcode`（服务端生成签到二维码），前端为无构建的原生 HTML/CSS/JS 单页应用（`web/`）。一个进程同时提供 API 与页面，默认端口 **9705**。
 
@@ -11,7 +11,8 @@
 | 统一登录 | 一个入口，教师/学员自动分流 | 学员走 PlayEdu 前台登录接口、管理员走后台登录接口；登录后签发独立的 HMAC 会话 Cookie（`hub_session`，HttpOnly，7 天） |
 | 班级与学期 | 教师建班、加学员、绑定 PlayEdu 课程 | 班级码（6 位）自动生成；成员去重；课程来自 PlayEdu 课程库 |
 | 任务点 | 视频课时看完 / 整门课完成 / 测验及格 / 作业及格 / 考试及格 | 视频与整课直接读 PlayEdu 学习记录判定；测验、作业、考试由薄层成绩判定（考试 ≥ 及格线才完成），学员端显示完成清单与进度 |
-| 课堂签到 | 教师发起 4 位数字签到码（1–60 分钟有效），学员输入签到码 | 教师端出勤名单每 3 秒自动刷新、倒计时结束后自动关闭；学员端工作台顶部出现签到横幅 |
+| 课堂签到（v0.0.3 / v0.0.9 增强） | 教师发起 4 位签到码（1–60 分钟）、手势（3×3 九宫格 4–9 个不重复点，至少 4 点）或定位（中心坐标 + 20–5000 米半径 + 地点名）签到；同班同时只保留一场进行中，发起新签到自动结束上一场；所有方式仍生成 4 位签到码 | `integration_signin.mode/gesture/radius_m/place_lat/place_lng/place_name`、`integration_signin_record.method/lat/lng/distance_m`；手势仅下发教师端与投屏端（学员接口不下发答案），定位服务端用 Haversine 校验距离并返回实际米数；学员班级页绘制手势 / 位置签到，首页与班级页展示进行中横幅；教师端出勤名单每 3 秒刷新并标注 `张三（手势）` / `李四（22m）`；倒计时结束自动关闭；仅 code 模式生成签到二维码 |
+| 随机分组（v0.0.9） | 教师按组数（2–20 且 ≤ 学员人数）或每组人数（2–20）随机分组，可填写标题；可删除历史分组记录 | `integration_group_set` 保存最近 5 次分组快照；`crypto.randomInt` + Fisher–Yates 洗牌后轮流分配，组间人数差 ≤1；学员班级页「我的分组」高亮自己所在组与成员；教师端展示最新分组与最近记录 |
 | 随机选人 | 按班级成员随机抽取 1–5 人 | 结果写入学情事件并在教师端展示 |
 | 二维码签到 | 教师签到面板展示签到二维码，学员扫一扫直达并自动签到 | 二维码编码 `${PUBLIC_HUB_URL}/?signin=CODE`；已登录学员打开即自动签到，未登录者登录后自动签到；原签到码输入方式保留 |
 | 随堂测验 | 教师出题（单选，2–6 个选项，自动判分），学员提交后立即出分并对照正确答案 | `integration_quiz` / `integration_quiz_submission`；发布时自动生成「测验及格：标题」任务点（默认及格线 60 分）；可结束 / 重新开放；有答卷时不可删除 |
@@ -19,7 +20,7 @@
 | 课堂投票（v0.0.5 / v0.0.8 匿名） | 教师发起单选投票（2–6 个选项），可选「匿名投票」；学员一人一票，投完即时看到各选项票数与占比 | `integration_poll`（v0.0.8 加 `anonymous`）/ `integration_poll_vote`；实名投票返回 `myVote` 与「我的选择」；匿名投票不返回 `myVote`、不显示「我的选择」，接口与学情事件不记录 / 暴露投票人所选选项；可结束 / 重新开放；已有票不可删除 |
 | 主题讨论（v0.0.5 / v0.0.8 增强） | 师生都可在班级内发起话题与回复；支持点赞 / 取消点赞，教师可置顶 / 设为精华，可删除整帖（级联删回复与点赞） | `integration_discussion`（v0.0.8 加 `pinned`、`essence`）/ `integration_discussion_reply` / `integration_discussion_like`；点赞按 `liker_role + user_id` 隔离教师与学员 ID 空间；列表按置顶 → 精华 → 最新排序，展示置顶 / 精华标签与点赞数 |
 | 课堂抢答（v0.0.8） | 教师发起抢答题目（同时只保留一场进行中），学员点击「抢答！」按提交顺序获得名次，可查看历史名次；教师端实时榜单每 2 秒刷新并可结束抢答 | `integration_rush` / `integration_rush_response`；事务 `SELECT ... FOR UPDATE` 串行取号，唯一键兜底同名次；重复抢答幂等返回原名次；已结束抢答不可作答；有参与记录禁删；学员工作台顶部与班级页展示进行中抢答，首页横幅可直接抢答 |
-| 课堂投屏只读端（v0.0.8） | 教师班级页「课堂投屏 ↗」打开免登录只读大屏，展示进行中签到码 / 二维码与出勤、实时抢答榜、最新投票（匿名标记）、随堂测验统计与置顶 / 精华讨论 | 路由 `/#/screen/<班级 id>?key=<班级码>`，前端在登录校验前拦截；公开接口 `GET /api/screen/:classId?key=CODE` 校验班级码（大小写不敏感），响应不包含班级码与成员隐私字段；每 2 秒轮询刷新，1440×900 与 390px 宽均无溢出 |
+| 课堂投屏只读端（v0.0.8 / v0.0.9 增强） | 教师班级页「课堂投屏 ↗」打开免登录只读大屏，展示进行中签到（签到码 / 手势九宫格 / 定位地点与半径）与出勤、实时抢答榜、最新投票（匿名标记）、随堂测验统计与置顶 / 精华讨论 | 路由 `/#/screen/<班级 id>?key=<班级码>`，前端在登录校验前拦截；公开接口 `GET /api/screen/:classId?key=CODE` 校验班级码（大小写不敏感），响应不包含班级码、成员隐私字段、手势答案（仅手势模式给教师 / 投屏端）与定位中心坐标；每 2 秒轮询刷新，1440×900 一屏完整、390px 无溢出 |
 | 正式考试（v0.0.6） | 教师建卷（单选 / 多选 / 判断，解析与分值）、发布 / 结束 / 重发、成绩统计、标准答案查看、重置重考；学员工作台内限时作答、自动交卷、即时出分与逐题复盘 | `integration_exam` / `integration_exam_attempt` / `integration_exam_submission`；建卷 / 发布 / 删除同步 SurveyKing 项目，学员交卷调 `POST /api/public/saveAnswer` 真实判分；可自动或补绑「考试及格」任务点；学员接口隐藏 `projectId`（教师成绩弹窗可见），未交卷不下发答案与解析 |
 | 考试增强（v0.0.7） | 建卷新增简答题（人工阅卷，待批改 / 已评分）；作答页切屏监测（页面隐藏 / 失焦计数与提示）；教师阅卷逐题打分 / 改分并联动任务点；教师端成绩 CSV 导出（含未交卷 / 待批改 / 切屏次数 / 逐题得分） | 全简答考试完全本地托管（`project_id` 为空）；混合卷只把客观题提交 SurveyKing，简答题原文本地保存，`pending_grade=1` 时总分 = 客观题得分且不完成任务点，阅卷后回写总分 / 及格状态 / 任务点；待批改复盘隐藏参考答案与解析；切屏仅记录不强制交卷；详见 `docs/exam-subjective-integrity-acceptance.md` |
 | 学情预警与综合成绩 | 教师班级页显示班级平均分、指标卡（任务点 / 签到 / 进度 / 考试平均分）与预警名单；学员行显示综合分、考试平均分与预警级别 | 班级有正式考试时：任务点 30% + 签到 20% + 课程进度 20% + 考试 30%；无考试时保留 40/30/30。考试平均分只统计已批改考试并折算百分制，纳入预警（<40 重点关注、<60 需要关注）；待批改不计入并在学员行标记「+待批改」 |
@@ -61,11 +62,12 @@ integration/
 - `integration_discussion_like`（讨论点赞：discussion_id、liker_role=student/teacher、user_id、created_at，主键 discussion_id+liker_role+user_id）
 - `integration_rush`（课堂抢答：class_id、teacher_id、question、status=open/closed、created_at、closed_at）
 - `integration_rush_response`（抢答记录：rush_id、user_id、rank_no、responded_at，主键 rush_id+user_id，唯一键 rush_id+rank_no）
-- `integration_signin`（班级签到：code、duration_min、status、expires_at）
-- `integration_signin_record`（签到记录）
+- `integration_signin`（班级签到：code、mode=code/gesture/location、gesture 点序如 `0-1-4-7`、radius_m、place_lat、place_lng、place_name、duration_min、status、expires_at）
+- `integration_signin_record`（签到记录：signin_id、user_id、method=code/gesture/location、lat、lng、distance_m、signed_at，PK signin_id+user_id）
+- `integration_group_set`（随机分组快照：class_id、teacher_id、title、group_count、groups_json JSON、created_at）
 - `learn_event`（tenant_id、class_id、course_id、user_id、actor_role、event_type、payload JSON、occurred_at）
 
-> 共 20 张 `integration_*` 表 + `learn_event`，均在服务启动时 `CREATE TABLE IF NOT EXISTS` 自动建好；`integration_poll.anonymous`、`integration_discussion.pinned / essence` 通过幂等迁移补列。
+> 共 21 张 `integration_*` 表 + `learn_event`，均在服务启动时 `CREATE TABLE IF NOT EXISTS` 自动建好；`integration_poll.anonymous`、`integration_discussion.pinned / essence` 以及 v0.0.9 的签到方式 / 定位字段与 `integration_group_set` 均通过幂等迁移建好。
 
 ## API 一览
 
@@ -76,10 +78,11 @@ integration/
 | GET | `/api/me` | 已登录 | 当前用户与站点链接 |
 | GET | `/api/health` | 公开 | 健康检查 |
 | GET | `/api/media/:rid` | 公开 | PlayEdu 资源图片代理 |
-| GET | `/api/student/overview` | 学员 | 统计、进行中的签到、进行中的抢答（`activeRushes`，含 `myRank / respondedCount`）、待完成测验 / 作业 / 正式考试（`pendingExams` / `stats.pendingExamCount`）、个人动态 |
+| GET | `/api/student/overview` | 学员 | 统计、进行中的签到（`activeSignins` 含 `mode / placeName / radiusM / signed`，不下发手势答案与中心坐标）、进行中的抢答（`activeRushes`，含 `myRank / respondedCount`）、待完成测验 / 作业 / 正式考试（`pendingExams` / `stats.pendingExamCount`）、个人动态 |
 | GET | `/api/student/classes` | 学员 | 我的班级列表 |
-| GET | `/api/student/classes/:id` | 学员 | 班级详情：课程、课时完成、进度、任务点、随堂测验与我的成绩、作业与我的提交、正式考试与我的成绩、课堂投票（匿名投票 `anonymous=true / myVoted=true / myVote=null`）、主题讨论（含 `pinned / essence / likeCount / liked`）、抢答（含 `myRank / myResponded` 与历史场次）、签到记录 |
-| POST | `/api/student/signin` | 学员 | 输入签到码签到 |
+| GET | `/api/student/classes/:id` | 学员 | 班级详情：课程、课时完成、进度、任务点、随堂测验与我的成绩、作业与我的提交、正式考试与我的成绩、课堂投票（匿名投票 `anonymous=true / myVoted=true / myVote=null`）、主题讨论（含 `pinned / essence / likeCount / liked`）、抢答（含 `myRank / myResponded` 与历史场次）、签到记录（含方式，不含手势答案与定位中心坐标）、最新随机分组 `groups`（含 `myGroupIndex`） |
+| POST | `/api/student/signin` | 学员 | 输入签到码签到（仅 `mode=code` 的进行中签到；手势 / 定位签到返回 400 并提示到班级页完成） |
+| POST | `/api/student/signins/:id/checkin` | 学员 | 手势 / 定位签到：`{ gesture: [0..8...] }` 或 `{ lat, lng }`；非本班 403、已结束 / 过期 409、签到码签到走此接口 400；手势顺序须与教师设置完全一致，定位按 Haversine 校验半径并返回 `distanceM`；已签到幂等 `already=true` |
 | POST | `/api/student/events` | 学员 | 上报行为事件（course_click / video_open / page_view） |
 | GET | `/api/student/quizzes/:id` | 学员 | 获取试卷（未交卷不下发正确答案；已交卷返回成绩与答案对照） |
 | POST | `/api/student/quizzes/:id/submit` | 学员 | 提交测验（自动判分，每人一次） |
@@ -99,13 +102,15 @@ integration/
 | GET | `/api/teacher/users` | 教师 | 学员列表（可搜索） |
 | GET | `/api/teacher/courses` | 教师 | PlayEdu 课程与课时列表 |
 | GET/POST | `/api/teacher/classes` | 教师 | 班级列表 / 新建班级 |
-| GET | `/api/teacher/classes/:id` | 教师 | 班级管理详情（成员与综合分、学情预警 analytics、课程、任务点、测验、作业与提交、正式考试与统计、投票结果含 `anonymous`、讨论含 `pinned / essence / liked / likeCount`、抢答与实时响应、含二维码的签到、动态） |
+| GET | `/api/teacher/classes/:id` | 教师 | 班级管理详情（成员与综合分、学情预警 analytics、课程、任务点、测验、作业与提交、正式考试与统计、投票结果含 `anonymous`、讨论含 `pinned / essence / liked / likeCount`、抢答与实时响应、签到（含 `mode / gesture / placeName / placeLat / placeLng / radiusM`，仅进行中的签到码模式带二维码）、最近 5 次随机分组 `groupSets`、动态） |
 | POST/DELETE | `/api/teacher/classes/:id/members[/:uid]` | 教师 | 添加 / 移除学员 |
 | POST/DELETE | `/api/teacher/classes/:id/courses[/:cid]` | 教师 | 绑定 / 移除课程（同时清理该课任务点） |
 | POST/DELETE | `/api/teacher/classes/:id/task-points`、`/api/teacher/task-points/:id` | 教师 | 新建 / 删除任务点（支持 playedu_hour / playedu_course / integration_quiz / integration_homework / integration_exam；POST 请求字段为 `courseId`、`source`、`sourceId`） |
-| POST | `/api/teacher/classes/:id/signins` | 教师 | 发起签到（返回 4 位签到码） |
+| POST | `/api/teacher/classes/:id/signins` | 教师 | 发起签到：`{ title, durationMin, mode: code|gesture|location, gesture?, lat?, lng?, radiusM?, placeName? }`；手势至少 4 个不重复点，定位校验经纬度与半径 20–5000；自动结束本班上一场进行中签到；返回签到与出勤信息（仅 code 模式带 `signinUrl / qrDataUrl`） |
 | POST | `/api/teacher/signins/:id/close` | 教师 | 结束签到 |
-| GET | `/api/teacher/signins/:id` | 教师 | 签到出勤详情（前端轮询用） |
+| GET | `/api/teacher/signins/:id` | 教师 | 签到出勤详情（前端轮询用，含方式、手势 / 定位信息与出勤记录 `method / distanceM`） |
+| POST | `/api/teacher/classes/:id/groups` | 教师 | 随机分组：`{ groupCount }` 或 `{ groupSize }`（2–20，组数不超过学员人数且最多 20 组），可选 `title`；班级至少 2 人；返回 `groupSet` 快照 |
+| DELETE | `/api/teacher/group-sets/:id` | 教师 | 删除一次分组记录（校验班级归属，不存在 404） |
 | POST | `/api/teacher/classes/:id/pick` | 教师 | 随机选人 |
 | POST | `/api/teacher/classes/:id/quizzes` | 教师 | 发布随堂测验（自动生成「测验及格」任务点） |
 | POST | `/api/teacher/quizzes/:id/status` | 教师 | 结束 / 重新开放测验 |
@@ -135,7 +140,7 @@ integration/
 | GET | `/api/teacher/rush/:id` | 教师 | 抢答实时榜单（前端每 2 秒轮询：名次、姓名、耗时、`status`） |
 | POST | `/api/teacher/rush/:id/close` | 教师 | 结束抢答 |
 | DELETE | `/api/teacher/rush/:id` | 教师 | 删除抢答（已有学员参与时禁止） |
-| GET | `/api/screen/:classId?key=CODE` | 公开（凭班级码只读） | 课堂投屏数据：班级名 / 学期 / 教师 / 学员数、进行中签到（含二维码）、进行中抢答榜、最新投票、进行中随堂测验统计、最新讨论；key 为班级码，错误 403 |
+| GET | `/api/screen/:classId?key=CODE` | 公开（凭班级码只读） | 课堂投屏数据：班级名 / 学期 / 教师 / 学员数、进行中签到（code 模式含二维码，gesture 模式含点序，location 模式含地点名与半径、不含中心坐标）、进行中抢答榜、最新投票、进行中随堂测验统计、最新讨论；key 为班级码，错误 403 |
 | GET | `/api/teacher/events?limit=` | 教师 | 学情事件流 |
 
 ## 本地运行
@@ -159,13 +164,13 @@ Docker 下不需要单独启动：`deploy/docker-compose.yml` 的 `core` profile
 
 ## 验收与截图
 
-验收记录见 `docs/integration-acceptance.md`（v0.0.3）、`docs/classroom-interaction-acceptance.md`（v0.0.4）、`docs/assignment-poll-discussion-acceptance.md`（v0.0.5）、`docs/surveyking-exam-acceptance.md`（v0.0.6）、`docs/exam-subjective-integrity-acceptance.md`（v0.0.7）与 `docs/classroom-interaction-ii-acceptance.md`（v0.0.8），截图在 `docs/screenshots/hub-*.png`、`hub-v4-*.png`、`hub-v5-*.png`、`hub-v6-*.png`、`hub-v7-*.png` 与 `hub-v8-*.png`。
+验收记录见 `docs/integration-acceptance.md`（v0.0.3）、`docs/classroom-interaction-acceptance.md`（v0.0.4）、`docs/assignment-poll-discussion-acceptance.md`（v0.0.5）、`docs/surveyking-exam-acceptance.md`（v0.0.6）、`docs/exam-subjective-integrity-acceptance.md`（v0.0.7）、`docs/classroom-interaction-ii-acceptance.md`（v0.0.8）与 `docs/classroom-organization-acceptance.md`（v0.0.9），截图在 `docs/screenshots/hub-*.png`、`hub-v4-*.png`、`hub-v5-*.png`、`hub-v6-*.png`、`hub-v7-*.png`、`hub-v8-*.png` 与 `hub-v9-*.png`。
 
 ## 下一步
 
 1. 考试增强：题库随机抽题与选项乱序、多次作答 / 最高分取分、填空 / 计算 / 编程等更多题型、离线防作弊与更完整的切屏策略、跨考试汇总成绩导出
 2. 作业增强：附件上传（复用 S3 适配层）、批量评分 / 批量导出、截止前提醒
-3. 课堂互动扩展：手势 / 定位签到、随机分组、抢答倒计时与音效、投屏端历史场次切换、多题型随堂测验
+3. 课堂互动扩展：抢答倒计时与提示音、投屏端历史场次切换、多题型随堂测验与题库抽题、分组后组内讨论 / 小组任务
 4. 统一账号单点登录：工作台签发一次性 ticket，SurveyKing 原生站点免密进入（工作台内考试已全程免 SurveyKing 账号）
 5. 学情分析增强：预警通知推送、按任务点维度的薄弱项分析、考试成绩趋势与班级对比
 6. AI 编排：RAGFlow 课程知识库 + SurveyKing AI 出题（OpenAI 兼容接口）

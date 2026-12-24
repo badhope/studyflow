@@ -12,7 +12,7 @@
     const qs = bootParams.toString();
     history.replaceState(null, '', location.pathname + (qs ? `?${qs}` : '') + location.hash);
   }
-  const state = { me: null, links: null, timer: null, rushTimer: null, pickResult: null, modal: null, pendingSignin: scannedSignin };
+  const state = { me: null, links: null, timer: null, rushTimer: null, pickResult: null, modal: null, gestureDraft: [], pendingSignin: scannedSignin };
 
   // ------------------------------------------------------------------ 工具
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -37,6 +37,89 @@
   const greeting = () => { const h = new Date().getHours(); return h < 6 ? '夜深了' : h < 9 ? '早上好' : h < 12 ? '上午好' : h < 14 ? '中午好' : h < 18 ? '下午好' : '晚上好'; };
   const todayText = () => { const d = new Date(); const w = ['日', '一', '二', '三', '四', '五', '六'][d.getDay()]; return `${d.getMonth() + 1} 月 ${d.getDate()} 日 · 星期${w}`; };
   const initial = (name) => (name || '?').trim().slice(0, 1).toUpperCase();
+
+  // ------------------------------------------------------------------ v0.0.9 签到方式与随机分组工具
+  const SIGNIN_MODE_TEXT = { code: '签到码', gesture: '手势', location: '定位' };
+  const signinModeText = (m) => SIGNIN_MODE_TEXT[m] || '签到码';
+  const recordLabel = (r) => `${r.name}${r.method === 'location' && r.distanceM != null ? `（${r.distanceM}m）` : r.method === 'gesture' ? '（手势）' : ''}`;
+  const attendNamesHtml = (records) => (records.length ? records.map((r) => esc(recordLabel(r))).join('、') : '还没有人签到');
+
+  // 3×3 九宫格手势图：points 为 0–8 的点序；interactive 时点位为可点击按钮
+  function gesturePadHtml(points = [], { interactive = false, large = false, showOrder = true } = {}) {
+    const xy = [[16.7, 16.7], [50, 16.7], [83.3, 16.7], [16.7, 50], [50, 50], [83.3, 50], [16.7, 83.3], [50, 83.3], [83.3, 83.3]];
+    const poly = points.map((i) => xy[i] ? xy[i].join(',') : '').filter(Boolean).join(' ');
+    const cells = xy.map(([x, y], i) => {
+      const pos = points.indexOf(i);
+      const cls = pos >= 0 ? 'on' : '';
+      const label = pos >= 0 && showOrder ? pos + 1 : '';
+      if (interactive) {
+        return `<button type="button" class="gesture-cell ${cls}" style="left:${x}%;top:${y}%" data-gesture-dot="${i}" aria-label="手势点 ${i + 1}"><span class="gesture-dot">${label}</span></button>`;
+      }
+      return `<span class="gesture-cell ${cls}" style="left:${x}%;top:${y}%"><span class="gesture-dot">${label}</span></span>`;
+    }).join('');
+    return `<div class="gesture-pad ${large ? 'large' : ''}">${poly ? `<svg class="gesture-lines" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><polyline points="${poly}" /></svg>` : ''}${cells}</div>`;
+  }
+
+  function getBrowserPosition() {
+    return new Promise((resolve, reject) => {
+      if (!navigator.geolocation) return reject(new Error('当前浏览器不支持定位，请改用支持定位的手机浏览器'));
+      navigator.geolocation.getCurrentPosition(
+        (pos) => resolve({ lat: Number(pos.coords.latitude.toFixed(7)), lng: Number(pos.coords.longitude.toFixed(7)) }),
+        (err) => reject(new Error(err && err.code === 1 ? '定位权限被拒绝，请在浏览器设置中允许定位' : '无法获取当前位置，请到开阔处或稍后重试')),
+        { enableHighAccuracy: true, timeout: 9000, maximumAge: 0 },
+      );
+    });
+  }
+
+  function bindLocationSignin(button, signinId, onDone) {
+    button.addEventListener('click', async () => {
+      const old = button.textContent;
+      button.disabled = true;
+      button.textContent = '定位中…';
+      try {
+        const p = await getBrowserPosition();
+        const r = await api(`/api/student/signins/${signinId}/checkin`, { method: 'POST', body: p });
+        toast(r.already ? '你已签到过，无需重复签到' : `定位签到成功：${r.title}${r.distanceM != null ? `（距签到点 ${r.distanceM} 米）` : ''}`, 'ok');
+        onDone();
+      } catch (e) {
+        toast(e.message, 'error');
+        button.disabled = false;
+        button.textContent = old;
+      }
+    });
+  }
+
+  function bindGestureSignin(box, signinId, submitBtn, onDone) {
+    let pts = [];
+    const hint = $(`#gesture-hint-${signinId}`);
+    const paint = () => {
+      box.innerHTML = gesturePadHtml(pts, { interactive: true });
+      if (hint) hint.textContent = pts.length ? `已连接 ${pts.length} 个点（至少 4 个）` : '请依次点击 3×3 点位，至少 4 个点';
+      submitBtn.disabled = pts.length < 4;
+    };
+    paint();
+    box.addEventListener('click', (ev) => {
+      const cell = ev.target.closest('[data-gesture-dot]');
+      if (!cell) return;
+      const idx = Number(cell.dataset.gestureDot);
+      if (pts.includes(idx)) return;
+      pts.push(idx);
+      paint();
+    });
+    submitBtn.addEventListener('click', async () => {
+      if (pts.length < 4) { toast('至少连接 4 个点', 'error'); return; }
+      submitBtn.disabled = true;
+      try {
+        const r = await api(`/api/student/signins/${signinId}/checkin`, { method: 'POST', body: { gesture: pts } });
+        toast(r.already ? '你已签到过，无需重复签到' : `手势签到成功：${r.title}`, 'ok');
+        onDone();
+      } catch (e) {
+        toast(e.message, 'error');
+        pts = [];
+        paint();
+      }
+    });
+  }
 
   let toastTimer = null;
   function toast(msg, kind = '') {
@@ -117,8 +200,10 @@
     switch (e.eventType) {
       case 'login': return `${who} 登录了工作台`;
       case 'sign_in': return `${who} 完成签到${p.title ? `「${esc(p.title)}」` : ''}`;
-      case 'signin_start': return `${who} 发起了签到${p.title ? `「${esc(p.title)}」` : ''}`;
+      case 'signin_start': return `${who} 发起了${p.mode === 'gesture' ? '手势' : p.mode === 'location' ? '定位' : ''}签到${p.title ? `「${esc(p.title)}」` : ''}`;
       case 'signin_close': return `${who} 结束了签到，出勤 ${p.count ?? '-'} 人`;
+      case 'group_create': return `${who} 随机分组 ${p.groupCount ?? '-'} 组（${p.memberCount ?? '-'} 人）`;
+      case 'group_delete': return `${who} 删除了 1 次分组记录`;
       case 'class_create': return `${who} 创建了班级「${esc(p.name || '')}」`;
       case 'member_add': return `${who} 添加了 ${Array.isArray(p.userIds) ? p.userIds.length : 0} 名学员`;
       case 'course_bind': return `${who} 将课程${p.title ? `「${esc(p.title)}」` : ''}加入班级`;
@@ -298,14 +383,24 @@
       const classes = clsData.classes;
       const durationVal = s.durationSeconds < 60 ? s.durationSeconds : s.durationSeconds < 3600 ? Math.round(s.durationSeconds / 60) : (s.durationSeconds / 3600).toFixed(1);
       const durationUnit = s.durationSeconds < 60 ? '秒' : s.durationSeconds < 3600 ? '分钟' : '小时';
-      const activeBanner = (ov.activeSignins || []).map((a) => `
+      const activeBanner = (ov.activeSignins || []).map((a) => {
+        const mode = a.mode || 'code';
+        const hint = a.signed ? ' · 你已签到 ✓'
+          : mode === 'gesture' ? ' · 照着投屏手势在班级页依次连接点位'
+          : mode === 'location' ? ` · 需在「${esc(a.placeName || '课堂地点')}」${a.radiusM || 100} 米内完成定位签到`
+          : ' · 输入老师投屏的签到码，或直接扫二维码';
+        const action = a.signed ? '<span class="tag green">已签到</span>'
+          : mode === 'gesture' ? `<a class="btn warm" href="#/student/class/${a.classId}">去手势签到 →</a>`
+          : mode === 'location' ? `<button class="btn warm" data-location-signin="${a.id}">定位签到</button>`
+          : `<input class="input code-input" maxlength="6" placeholder="签到码" aria-label="签到码" />
+          <button class="btn warm" data-action="student-signin">立即签到</button>`;
+        return `
         <div class="signin-banner" data-signin-banner="${a.id}">
           <span class="pulse"></span>
-          <div class="txt"><b>课堂签到进行中 · ${esc(a.className)}</b><span>${esc(a.title)} · 截止 ${fmtClock(a.expiresAt)}${a.signed ? ' · 你已签到 ✓' : ' · 输入老师投屏的签到码，或直接扫二维码'}</span></div>
-          ${a.signed ? '<span class="tag green">已签到</span>' : `
-          <input class="input code-input" maxlength="6" placeholder="签到码" aria-label="签到码" />
-          <button class="btn warm" data-action="student-signin">立即签到</button>`}
-        </div>`).join('');
+          <div class="txt"><b>课堂签到进行中 · ${esc(a.className)} <span class="tag ${mode === 'code' ? 'grey' : 'teal'}">${signinModeText(mode)}</span></b><span>${esc(a.title)} · 截止 ${fmtClock(a.expiresAt)}${hint}</span></div>
+          ${action}
+        </div>`;
+      }).join('');
       const rushBanner = (ov.activeRushes || []).map((r) => `
         <div class="quiz-banner rush">
           <span class="qmark">抢</span>
@@ -403,6 +498,7 @@
           renderStudentHome();
         } catch (e) { toast(e.message, 'error'); b.disabled = false; }
       }));
+      $$('[data-location-signin]').forEach((b) => bindLocationSignin(b, Number(b.dataset.locationSignin), renderStudentHome));
       $$('[data-rush-id]').forEach((b) => b.addEventListener('click', async () => {
         b.disabled = true;
         try {
@@ -426,6 +522,7 @@
       const rushes = d.rushes || [];
       const activeRush = rushes.find((r) => r.status === 'open');
       const pastRushes = rushes.filter((r) => r.status !== 'open').slice(0, 3);
+      const groups = d.groups;
       const rushHtml = `
         ${activeRush ? `
           <div class="rush-live">
@@ -439,12 +536,40 @@
           </div>` : `<div class="empty"><div class="big">◌</div>暂无进行中的抢答</div>`}
         ${pastRushes.length ? `<div class="rush-past">${pastRushes.map((r) => `
           <div class="rush-past-row"><span class="grow">${esc(r.question)}</span>${r.myRank ? `<span class="tag teal">第 ${r.myRank} 名</span>` : '<span class="tag grey">未参与</span>'}<span class="small muted">${r.respondedCount} 人</span></div>`).join('')}</div>` : ''}`;
-      const banners = activeSignins.map((s) => `
-        <div class="signin-banner">
+      const banners = activeSignins.map((s) => {
+        const mode = s.mode || 'code';
+        let action = '';
+        let sub = '';
+        if (s.signed) {
+          action = '<span class="tag green">已签到</span>';
+          sub = `截止 ${fmtClock(s.expiresAt || s.expires_at)} · 你已签到 ✓`;
+        } else if (mode === 'gesture') {
+          sub = `截止 ${fmtClock(s.expiresAt || s.expires_at)} · 照着老师投屏的手势，在下方依次连接至少 4 个点`;
+        } else if (mode === 'location') {
+          action = `<button class="btn warm" data-location-signin="${s.id}">定位签到</button>`;
+          sub = `截止 ${fmtClock(s.expiresAt || s.expires_at)} · 需在「${esc(s.placeName || '课堂地点')}」${s.radiusM || 100} 米范围内，允许浏览器获取位置后签到`;
+        } else {
+          action = `<input class="input code-input" maxlength="6" placeholder="签到码" aria-label="签到码" /><button class="btn warm" data-action="student-signin">立即签到</button>`;
+          sub = `截止 ${fmtClock(s.expiresAt || s.expires_at)} · 输入老师投屏的签到码`;
+        }
+        return `
+        <div class="signin-banner ${mode !== 'code' ? 'signin-banner-ext' : ''}">
           <span class="pulse"></span>
-          <div class="txt"><b>课堂签到进行中 · ${esc(s.title)}</b><span>截止 ${fmtClock(s.expiresAt || s.expires_at)}${s.signed ? ' · 你已签到 ✓' : ' · 输入老师投屏的签到码'}</span></div>
-          ${s.signed ? '<span class="tag green">已签到</span>' : `<input class="input code-input" maxlength="6" placeholder="签到码" aria-label="签到码" /><button class="btn warm" data-action="student-signin">立即签到</button>`}
-        </div>`).join('');
+          <div class="txt"><b>课堂签到进行中 · ${esc(s.title)} <span class="tag ${mode === 'code' ? 'grey' : 'teal'}">${signinModeText(mode)}</span></b><span>${sub}</span></div>
+          ${action}
+          ${mode === 'gesture' && !s.signed ? `
+          <div class="gesture-signin-box">
+            <div class="gesture-builder">
+              <div id="gesture-pad-${s.id}"></div>
+              <div class="gesture-side">
+                <div class="small muted" id="gesture-hint-${s.id}">请依次点击 3×3 点位，至少 4 个点</div>
+                <button type="button" class="btn warm" id="gesture-submit-${s.id}" disabled>完成手势签到</button>
+                <span class="small muted">手势不显示在手机上，请对照老师投屏或教师端画面绘制；点错可刷新页面重来。</span>
+              </div>
+            </div>
+          </div>` : ''}
+        </div>`;
+      }).join('');
 
       appEl.innerHTML = `
       ${topbar()}
@@ -564,11 +689,22 @@
                 </div>`).join('') : `<div class="empty"><div class="big">◌</div>老师还没有发起投票</div>`}
             </div>
             <div class="card">
+              <div class="card-head"><h2>我的分组</h2><span class="hint">${groups ? `${esc(groups.title)} · ${fmtDateTime(groups.createdAt)}` : '随机分组'}</span></div>
+              ${groups ? `
+                ${groups.myGroupIndex ? `<div class="my-group-banner">你在 <b>第 ${groups.myGroupIndex} 组</b> · 共 ${groups.groupCount} 组 · ${groups.groups.reduce((a, g) => a + (g.members || []).length, 0)} 人</div>` : `<div class="small muted mb8">最新一次随机分组（你不在名单中，可能分组后加入班级）</div>`}
+                <div class="group-grid">${groups.groups.map((g) => `
+                  <div class="group-card ${g.index === groups.myGroupIndex ? 'mine' : ''}">
+                    <div class="group-title"><span>${esc(g.name)}</span><span class="small muted">${(g.members || []).length} 人</span></div>
+                    <div class="group-members">${(g.members || []).map((m) => `<span class="group-chip ${Number(m.id) === Number(state.me.id) ? 'me' : ''}">${esc(m.name)}</span>`).join('')}</div>
+                  </div>`).join('')}</div>`
+                : `<div class="empty" style="padding:18px 10px"><div class="big">◌</div>老师还没有分组</div>`}
+            </div>
+            <div class="card">
               <div class="card-head"><h2>签到记录</h2><span class="hint">最近 10 次</span></div>
               ${d.signins.length ? `<table class="table">
                 <thead><tr><th>签到</th><th>时间</th><th>状态</th></tr></thead>
                 <tbody>${d.signins.map((s) => `<tr>
-                  <td><b>${esc(s.title)}</b></td>
+                  <td><b>${esc(s.title)}</b> <span class="tag ${s.mode === 'code' || !s.mode ? 'grey' : 'teal'}">${signinModeText(s.mode)}</span></td>
                   <td class="muted">${fmtDateTime(s.created_at)}</td>
                   <td>${s.signed ? '<span class="tag green">已签到</span>' : s.active ? '<span class="tag amber">进行中</span>' : '<span class="tag grey">未签到</span>'}</td>
                 </tr>`).join('')}</tbody>
@@ -576,7 +712,7 @@
             </div>
             <div class="card">
               <div class="card-head"><h2>学习提示</h2></div>
-              <p class="small muted" style="line-height:1.9">· 视频课时需要看完（进度 100%）才会被计入任务点；<br/>· 点「去学习」会在学习端打开对应课程；<br/>· 老师发起签到时，输入投屏上的签到码，或用手机扫投屏二维码直达签到；<br/>· 随堂测验提交后立即出分，达到及格线即自动完成对应任务点，不可重复作答；<br/>· 作业提交后、老师批改前可反复修改；老师批改达到及格线后自动完成「作业及格」任务点；<br/>· 正式考试由 SurveyKing 引擎计时判分：点「进入考试」即开始计时，交卷立即出分并展示逐题得分与正确答案，达到及格线自动完成「考试及格」任务点；<br/>· 课堂投票每人一票，投完即时看到各选项得票，匿名投票不展示谁投了什么；课堂抢答由老师发起，点击「抢答！」按提交顺序获得名次；主题讨论支持点赞、置顶与精华。</p>
+              <p class="small muted" style="line-height:1.9">· 视频课时需要看完（进度 100%）才会被计入任务点；<br/>· 点「去学习」会在学习端打开对应课程；<br/>· 老师发起签到时，可按投屏提示输入签到码 / 扫码，或按投屏手势在班级页绘制手势、在范围内打开定位签到；<br/>· 老师随机分组后，可在「我的分组」查看自己所在小组与成员；<br/>· 随堂测验提交后立即出分，达到及格线即自动完成对应任务点，不可重复作答；<br/>· 作业提交后、老师批改前可反复修改；老师批改达到及格线后自动完成「作业及格」任务点；<br/>· 正式考试由 SurveyKing 引擎计时判分：点「进入考试」即开始计时，交卷立即出分并展示逐题得分与正确答案，达到及格线自动完成「考试及格」任务点；<br/>· 课堂投票每人一票，投完即时看到各选项得票，匿名投票不展示谁投了什么；课堂抢答由老师发起，点击「抢答！」按提交顺序获得名次；主题讨论支持点赞、置顶与精华。</p>
             </div>
           </aside>
         </div>
@@ -634,6 +770,12 @@
           renderStudentClass(id);
         } catch (e) { toast(e.message, 'error'); b.disabled = false; }
       }));
+      $$('[data-location-signin]').forEach((b) => bindLocationSignin(b, Number(b.dataset.locationSignin), () => renderStudentClass(id)));
+      activeSignins.filter((s) => (s.mode || 'code') === 'gesture' && !s.signed).forEach((s) => {
+        const box = $(`#gesture-pad-${s.id}`);
+        const submitBtn = $(`#gesture-submit-${s.id}`);
+        if (box && submitBtn) bindGestureSignin(box, s.id, submitBtn, () => renderStudentClass(id));
+      });
     } catch (e) {
       if (state.me) appEl.innerHTML = `${topbar()}<main class="page"><button class="back-link" id="back-home">← 返回工作台</button><div class="card"><div class="empty">${esc(e.message)}</div></div></main>`;
       const b = $('#back-home'); if (b) b.addEventListener('click', () => { location.hash = '#/student'; });
@@ -2020,6 +2162,8 @@
     const rushes = d.rushes || [];
     const activeRush = rushes.find((r) => r.status === 'open');
     const pastRushes = rushes.filter((r) => r.status !== 'open').slice(0, 3);
+    const groupSets = d.groupSets || [];
+    const latestGroupSet = groupSets[0] || null;
     const discs = d.discussions || [];
     const exams = d.exams || [];
     const anWeights = d.analytics.weights || { task: 40, signin: 30, progress: 30 };
@@ -2241,21 +2385,30 @@
               <div class="rush-past-row"><span class="grow">${esc(r.question)}</span><span class="small muted">${r.respondedCount} 人</span>${r.respondedCount === 0 ? `<button class="link-btn small" data-action="delete-rush" data-id="${r.id}" style="color:var(--red)">删除</button>` : ''}</div>`).join('')}</div>` : ''}
           </div>
 
-          <div class="card">
-            <div class="card-head"><h2>课堂签到</h2><span class="hint">数字签到码 · 限时有效</span></div>
+          <div class="card" id="signin-card">
+            <div class="card-head"><h2>课堂签到</h2><span class="hint">签到码 / 手势 / 定位 · 限时有效</span></div>
             ${active ? `
-              <div class="signin-live" id="signin-live" data-signin-id="${active.id}">
-                <div class="top"><span>${esc(active.title)}</span><span>剩余 <b id="signin-countdown">--:--</b></span></div>
+              <div class="signin-live" id="signin-live" data-signin-id="${active.id}" data-signin-mode="${active.mode || 'code'}">
+                <div class="top"><span>${esc(active.title)} <span class="tag ${(active.mode || 'code') === 'code' ? 'grey' : 'teal'}">${signinModeText(active.mode)}</span></span><span>剩余 <b id="signin-countdown">--:--</b></span></div>
+                ${(active.mode || 'code') === 'gesture' ? `
+                <div class="signin-mode-box gesture-live">
+                  ${gesturePadHtml(active.gesture || [], { large: true })}
+                  <div class="signin-mode-tip"><b>手势签到</b><span>让学员照着投屏（或此图）在手机班级页依次连接相同的点位，至少 4 个点。</span></div>
+                </div>` : (active.mode || 'code') === 'location' ? `
+                <div class="signin-mode-box location-live">
+                  <div class="loc-pin">⌖</div>
+                  <div class="loc-text"><b>${esc(active.placeName || '课堂地点')}</b><span>学员需在 <b>${active.radiusM || 100} 米</b>范围内，打开班级页点击「定位签到」</span>${active.placeLat != null && active.placeLng != null ? `<span class="small muted">中心坐标 ${Number(active.placeLat).toFixed(5)}, ${Number(active.placeLng).toFixed(5)}</span>` : ''}</div>
+                </div>` : `
                 <div class="signin-main">
                   <div class="signin-code-block">
                     <div class="code-big" id="signin-code">${esc(active.code)}</div>
                     <div class="code-note">投屏签到码，或让学员用手机扫码直达签到</div>
                   </div>
                   ${active.qrDataUrl ? `<div class="signin-qr"><img src="${active.qrDataUrl}" alt="签到二维码" /><span>扫一扫 · 自动签到</span></div>` : ''}
-                </div>
+                </div>`}
                 <div class="attend">
                   <div class="flex justify-between"><span>已签到 <b id="attend-count">${active.signedCount}</b> / ${memberTotal} 人</span><span class="muted small" style="color:rgba(243,239,227,.6)">每 3 秒自动刷新</span></div>
-                  <div class="names mt8" id="attend-names">${active.records.length ? active.records.map((r) => esc(r.name)).join('、') : '还没有人签到'}</div>
+                  <div class="names mt8" id="attend-names">${attendNamesHtml(active.records)}</div>
                 </div>
                 <div class="actions">
                   <button class="btn warm" id="pick-btn" style="flex:1">随机选人</button>
@@ -2264,21 +2417,77 @@
               </div>` : `
               <form id="signin-form" class="stack">
                 <div class="inline-form">
-                  <input class="input small" id="signin-title" placeholder="签到标题，例如：第 3 周课堂签到" style="flex:1;min-width:150px" value="课堂签到" />
-                  <select class="input small" id="signin-duration" style="width:110px">
+                  <input class="input small" id="signin-title" placeholder="签到标题，例如：第 3 周课堂签到" style="flex:1;min-width:140px" value="课堂签到" />
+                  <select class="input small" id="signin-mode" style="width:128px" aria-label="签到方式">
+                    <option value="code">数字签到码</option>
+                    <option value="gesture">手势签到</option>
+                    <option value="location">定位签到</option>
+                  </select>
+                  <select class="input small" id="signin-duration" style="width:104px" aria-label="签到时长">
                     <option value="5">5 分钟</option><option value="10">10 分钟</option><option value="15">15 分钟</option><option value="30">30 分钟</option>
                   </select>
                 </div>
+                <div class="signin-mode-panel" data-signin-panel="gesture" hidden>
+                  <div class="small muted">依次点击 3×3 九宫格点位（至少 4 个），上课时学员照着投屏在手机班级页绘出同一手势。</div>
+                  <div class="gesture-builder">
+                    <div id="signin-gesture-pad"></div>
+                    <div class="gesture-side">
+                      <div class="small muted" id="signin-gesture-hint">已连接 0 个点（至少 4 个）</div>
+                      <button type="button" class="btn small" id="signin-gesture-reset">重绘</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="signin-mode-panel" data-signin-panel="location" hidden>
+                  <div class="inline-form">
+                    <input class="input small" id="signin-place-name" placeholder="地点名，例如：第三教学楼 302" style="flex:1;min-width:150px" value="课堂地点" aria-label="签到地点" />
+                    <input class="input small" id="signin-radius" type="number" min="20" max="5000" step="10" value="100" style="width:92px" aria-label="签到半径（米）" />
+                    <span class="small muted">米范围内</span>
+                  </div>
+                  <div class="inline-form">
+                    <input class="input small" id="signin-lat" placeholder="纬度，例如 23.6690" style="flex:1" aria-label="纬度" />
+                    <input class="input small" id="signin-lng" placeholder="经度，例如 116.6360" style="flex:1" aria-label="经度" />
+                    <button type="button" class="btn small" id="signin-locate-btn">使用我当前的位置</button>
+                  </div>
+                  <div class="small muted">学员需在范围内打开班级页点击「定位签到」；请允许浏览器获取位置，或手动填写经纬度。</div>
+                </div>
                 <button class="btn primary" type="submit" style="width:100%">发起课堂签到</button>
-                ${latest ? `<div class="small muted">上次签到：${esc(latest.title)} · ${fmtDateTime(latest.created_at)} · 出勤 ${latest.signedCount}/${memberTotal}</div>` : ''}
+                ${latest ? `<div class="small muted">上次签到：${esc(latest.title)} · ${signinModeText(latest.mode)} · ${fmtDateTime(latest.created_at)} · 出勤 ${latest.signedCount}/${memberTotal}</div>` : ''}
               </form>`}
             ${pickNames ? `<div class="pick-result"><div class="small muted">随机选人结果</div><div class="name">${pickNames.map(esc).join('、')}</div><div class="note">已记录到学情事件</div></div>` : ''}
             ${d.signins.length ? `<div style="margin-top:14px;padding-top:12px;border-top:1px dashed var(--line)">
               <div class="small muted mb8">签到记录</div>
-              <table class="table">
-                <thead><tr><th>签到</th><th>时间</th><th>出勤</th></tr></thead>
-                <tbody>${d.signins.map((s) => `<tr><td>${esc(s.title)} <span class="code-chip">${esc(s.code)}</span></td><td class="muted">${fmtDateTime(s.created_at)}</td><td>${s.signedCount}/${memberTotal}${s.active ? ' <span class="tag amber">进行中</span>' : ''}</td></tr>`).join('')}</tbody>
+              <table class="table signin-history">
+                <thead><tr><th>签到</th><th>方式</th><th>时间</th><th>出勤</th></tr></thead>
+                <tbody>${d.signins.map((s) => `<tr><td>${esc(s.title)} <span class="code-chip">${esc(s.code)}</span></td><td><span class="tag ${(s.mode || 'code') === 'code' ? 'grey' : 'teal'}">${signinModeText(s.mode)}</span></td><td class="muted">${fmtDateTime(s.created_at)}</td><td>${s.signedCount}/${memberTotal}${s.active ? ' <span class="tag amber">进行中</span>' : ''}</td></tr>`).join('')}</tbody>
               </table>
+            </div>` : ''}
+          </div>
+
+          <div class="card" id="group-card">
+            <div class="card-head"><h2>随机分组</h2><span class="hint">平衡分配 · 可重抽</span></div>
+            <form id="group-form" class="stack">
+              <div class="inline-form">
+                <select class="input small" id="group-mode" style="width:130px" aria-label="分组方式">
+                  <option value="count">按组数分</option>
+                  <option value="size">按每组人数</option>
+                </select>
+                <input class="input small" id="group-value" type="number" min="2" max="20" value="2" style="width:86px" aria-label="分组数量" />
+                <button class="btn primary small" type="submit" style="flex:1">随机分组</button>
+              </div>
+              <div class="small muted" id="group-hint">按组数：2–20 组且不超过学员人数；组间人数差不超过 1。</div>
+            </form>
+            ${latestGroupSet ? `
+              <div class="group-result">
+                <div class="flex justify-between items-center gap8 wrap"><b>${esc(latestGroupSet.title)}</b><span class="small muted">${fmtDateTime(latestGroupSet.createdAt)} · ${latestGroupSet.memberCount} 人 / ${latestGroupSet.groupCount} 组</span></div>
+                <div class="group-grid">${latestGroupSet.groups.map((g) => `
+                  <div class="group-card">
+                    <div class="group-title"><span>${esc(g.name)}</span><span class="small muted">${(g.members || []).length} 人</span></div>
+                    <div class="group-members">${(g.members || []).map((m) => `<span class="group-chip">${esc(m.name)}</span>`).join('')}</div>
+                  </div>`).join('')}</div>
+              </div>` : `<div class="empty" style="padding:18px 10px"><div class="big">◌</div>还没有分组，设置组数后点「随机分组」</div>`}
+            ${groupSets.length > 1 ? `<div class="group-history">
+              <div class="small muted mb8">分组记录（最近 ${groupSets.length} 次）</div>
+              ${groupSets.map((gs) => `<div class="rush-past-row"><span class="grow">${esc(gs.title)}</span><span class="small muted">${fmtDateTime(gs.createdAt)} · ${gs.memberCount} 人</span><button class="link-btn small" data-action="delete-group" data-id="${gs.id}" style="color:var(--red)">删除</button></div>`).join('')}
             </div>` : ''}
           </div>
 
@@ -2515,19 +2724,104 @@
       }, 2000);
     }
 
-    // 发起签到
+    // 发起签到（数字签到码 / 手势 / 定位）
     const sf = $('#signin-form');
-    if (sf) sf.addEventListener('submit', async (ev) => {
-      ev.preventDefault();
-      try {
-        const r = await api(`/api/teacher/classes/${id}/signins`, {
-          method: 'POST',
-          body: { title: $('#signin-title').value.trim() || '课堂签到', durationMin: Number($('#signin-duration').value) },
+    if (sf) {
+      const modeSel = $('#signin-mode');
+      const togglePanels = () => {
+        const m = modeSel.value;
+        $$('[data-signin-panel]', sf).forEach((p) => { p.hidden = p.dataset.signinPanel !== m; });
+      };
+      togglePanels();
+      modeSel.addEventListener('change', togglePanels);
+      state.gestureDraft = [];
+      const gBox = $('#signin-gesture-pad');
+      const gHint = $('#signin-gesture-hint');
+      const paintGesture = () => {
+        if (gBox) gBox.innerHTML = gesturePadHtml(state.gestureDraft, { interactive: true });
+        if (gHint) gHint.textContent = `已连接 ${state.gestureDraft.length} 个点（至少 4 个）`;
+      };
+      if (gBox) {
+        paintGesture();
+        gBox.addEventListener('click', (ev) => {
+          const cell = ev.target.closest('[data-gesture-dot]');
+          if (!cell) return;
+          const idx = Number(cell.dataset.gestureDot);
+          if (state.gestureDraft.includes(idx)) return;
+          state.gestureDraft.push(idx);
+          paintGesture();
         });
-        toast(`签到已发起，签到码 ${r.signin.code}`, 'ok');
+        const resetBtn = $('#signin-gesture-reset');
+        if (resetBtn) resetBtn.addEventListener('click', () => { state.gestureDraft = []; paintGesture(); });
+      }
+      const locateBtn = $('#signin-locate-btn');
+      if (locateBtn) locateBtn.addEventListener('click', async () => {
+        const old = locateBtn.textContent;
+        locateBtn.disabled = true;
+        locateBtn.textContent = '定位中…';
+        try {
+          const p = await getBrowserPosition();
+          $('#signin-lat').value = p.lat;
+          $('#signin-lng').value = p.lng;
+          toast('已填入当前位置坐标', 'ok');
+        } catch (e) { toast(e.message, 'error'); }
+        locateBtn.disabled = false;
+        locateBtn.textContent = old;
+      });
+      sf.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const mode = modeSel.value;
+        const body = { title: $('#signin-title').value.trim() || '课堂签到', durationMin: Number($('#signin-duration').value), mode };
+        if (mode === 'gesture') {
+          if (state.gestureDraft.length < 4) { toast('请至少连接 4 个手势点', 'error'); return; }
+          body.gesture = state.gestureDraft.slice();
+        } else if (mode === 'location') {
+          const latRaw = $('#signin-lat').value.trim();
+          const lngRaw = $('#signin-lng').value.trim();
+          body.lat = Number(latRaw);
+          body.lng = Number(lngRaw);
+          body.radiusM = Number($('#signin-radius').value);
+          body.placeName = $('#signin-place-name').value.trim() || '课堂地点';
+          if (!latRaw || !lngRaw || !Number.isFinite(body.lat) || !Number.isFinite(body.lng)) { toast('请填写经纬度，或点「使用我当前的位置」', 'error'); return; }
+        }
+        try {
+          const r = await api(`/api/teacher/classes/${id}/signins`, { method: 'POST', body });
+          state.gestureDraft = [];
+          toast(mode === 'code' ? `签到已发起，签到码 ${r.signin.code}` : `${signinModeText(mode)}签到已发起`, 'ok');
+          renderTeacherClass(id);
+        } catch (e) { toast(e.message, 'error'); }
+      });
+    }
+
+    // 随机分组
+    const gf = $('#group-form');
+    if (gf) {
+      const gMode = $('#group-mode');
+      const gVal = $('#group-value');
+      const gHint = $('#group-hint');
+      if (gMode && gHint) gMode.addEventListener('change', () => {
+        gHint.textContent = gMode.value === 'count' ? '按组数：2–20 组且不超过学员人数；组间人数差不超过 1。' : '按每组人数：2–20 人，自动计算组数；组间人数差不超过 1。';
+      });
+      gf.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const value = Number(gVal.value);
+        if (!Number.isInteger(value) || value < 2 || value > 20) { toast('请输入 2–20 的整数', 'error'); return; }
+        try {
+          const body = gMode.value === 'count' ? { groupCount: value } : { groupSize: value };
+          const r = await api(`/api/teacher/classes/${id}/groups`, { method: 'POST', body });
+          toast(`已随机分成 ${r.groupSet.groupCount} 组`, 'ok');
+          renderTeacherClass(id);
+        } catch (e) { toast(e.message, 'error'); }
+      });
+    }
+    $$('[data-action="delete-group"]').forEach((b) => b.addEventListener('click', async () => {
+      if (!confirm('确定删除这次分组记录吗？')) return;
+      try {
+        await api(`/api/teacher/group-sets/${b.dataset.id}`, { method: 'DELETE' });
+        toast('分组记录已删除', 'ok');
         renderTeacherClass(id);
       } catch (e) { toast(e.message, 'error'); }
-    });
+    }));
 
     // 随机选人
     const pickBtn = $('#pick-btn');
@@ -2574,7 +2868,7 @@
           const cnt = $('#attend-count');
           const names = $('#attend-names');
           if (cnt) cnt.textContent = s.signedCount;
-          if (names) names.textContent = s.records.length ? s.records.map((x) => x.name).join('、') : '还没有人签到';
+          if (names) names.innerHTML = attendNamesHtml(s.records);
           if (!s.active) { clearTimer(); renderTeacherClass(id); }
         } catch { /* ignore polling errors */ }
       }, 1000);
@@ -2618,19 +2912,41 @@
     if (signinEl) {
       if (s) {
         const left = Math.max(0, Math.floor((parseDate(s.expiresAt).getTime() - Date.now()) / 1000));
+        const mode = s.mode || 'code';
+        const countdown = `剩余 <b>${pad(Math.floor(left / 60))}:${pad(left % 60)}</b>`;
+        let headBadge = '进行中';
+        let bodyHtml = '';
+        if (mode === 'gesture') {
+          headBadge = '手势签到';
+          bodyHtml = `
+            <div class="sc-gesture-live">
+              ${gesturePadHtml(s.gesture || [], { large: true })}
+              <div class="sc-gesture-tip"><b>照着屏幕手势</b><span>打开手机班级页，依次连接相同的点位（至少 4 个点）</span><div class="sc-countdown">${countdown}</div></div>
+            </div>`;
+        } else if (mode === 'location') {
+          headBadge = '定位签到';
+          bodyHtml = `
+            <div class="sc-loc-live">
+              <div class="sc-loc-pin">⌖</div>
+              <div class="sc-loc-text"><b>${esc(s.placeName || '课堂地点')}</b><span>在 <b>${s.radiusM || 100} 米</b>范围内打开班级页点击「定位签到」</span><div class="sc-countdown">${countdown}</div><span class="small muted">请允许浏览器获取位置后签到</span></div>
+            </div>`;
+        } else {
+          bodyHtml = `
+            <div class="sc-signin">
+              <div class="sc-code-wrap">
+                <div class="sc-label">签到码</div>
+                <div class="sc-code">${esc(s.code)}</div>
+                <div class="sc-countdown">${countdown}</div>
+              </div>
+              ${s.qrDataUrl ? `<div class="sc-qr"><img src="${s.qrDataUrl}" alt="签到二维码" /><span>扫码直达签到</span></div>` : ''}
+            </div>`;
+        }
         signinEl.innerHTML = `
-          <div class="sc-head"><h2>课堂签到</h2><span class="sc-badge live">进行中</span></div>
+          <div class="sc-head"><h2>课堂签到</h2><span class="sc-badge live">${headBadge}</span></div>
           <div class="sc-sub">${esc(s.title || '课堂签到')}</div>
-          <div class="sc-signin">
-            <div class="sc-code-wrap">
-              <div class="sc-label">签到码</div>
-              <div class="sc-code">${esc(s.code)}</div>
-              <div class="sc-countdown">剩余 <b>${pad(Math.floor(left / 60))}:${pad(left % 60)}</b></div>
-            </div>
-            ${s.qrDataUrl ? `<div class="sc-qr"><img src="${s.qrDataUrl}" alt="签到二维码" /><span>扫码直达签到</span></div>` : ''}
-          </div>
+          ${bodyHtml}
           <div class="sc-names"><b>${s.signedCount}</b> / ${d.totalMembers} 人已签到${s.records.length ? ` · ${s.records.map((x) => esc(x.name)).join('、')}` : ' · 等待第一位同学签到'}</div>`;
-      } else signinEl.innerHTML = screenEmpty('课堂签到', '老师发起签到后，这里会显示签到码与二维码');
+      } else signinEl.innerHTML = screenEmpty('课堂签到', '老师发起签到后，这里会显示签到码、手势或定位要求');
     }
     // 抢答
     const r = d.rush;

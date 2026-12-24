@@ -684,3 +684,117 @@ label.q-opt:hover { border-color: var(--primary); background: var(--primary-soft
 .modal-head { gap: 12px; }
 .modal-head h3 { flex: 1; min-width: 0; }
 .modal-head .link-btn { flex: none; white-space: nowrap; }
+
+/* ---------- v0.0.9 签到方式（手势 / 定位）与随机分组 ---------- */
+.gesture-pad {
+  position: relative; width: 176px; max-width: 100%; aspect-ratio: 1 / 1; flex: none;
+  margin: 4px 0; border-radius: 18px; border: 1px solid var(--line-strong);
+  background: radial-gradient(circle at 30% 20%, #fdfbf4, #f0ebdd);
+  box-shadow: inset 0 0 0 5px rgba(255,255,255,.55), var(--shadow-sm);
+  user-select: none; -webkit-user-select: none; touch-action: manipulation; overflow: hidden;
+}
+.gesture-pad.large { width: 208px; }
+.gesture-lines { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.gesture-lines polyline { fill: none; stroke: #0e6b5c; stroke-width: 3.4; stroke-linecap: round; stroke-linejoin: round; opacity: .8; }
+.gesture-cell {
+  position: absolute; transform: translate(-50%, -50%); width: 40px; height: 40px; padding: 0; margin: 0;
+  border: 0; background: none; display: flex; align-items: center; justify-content: center;
+  font: inherit; color: inherit; cursor: default;
+}
+button.gesture-cell { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.gesture-dot {
+  width: 28px; height: 28px; border-radius: 50%; border: 2px solid rgba(29,43,42,.32); background: #fffdf8;
+  display: flex; align-items: center; justify-content: center; font-size: 12.5px; font-weight: 700; line-height: 1;
+  color: transparent; transition: transform .12s, background .12s, border-color .12s, box-shadow .12s;
+}
+.gesture-cell.on .gesture-dot { background: var(--primary); border-color: var(--primary); color: #fff; box-shadow: 0 0 0 5px rgba(14,107,92,.16); transform: scale(1.06); }
+.gesture-pad.large .gesture-cell { width: 48px; height: 48px; }
+.gesture-pad.large .gesture-dot { width: 34px; height: 34px; font-size: 14.5px; }
+
+.gesture-builder { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-top: 8px; }
+.gesture-side { flex: 1; min-width: 140px; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.gesture-side .btn { width: 100%; }
+.signin-mode-panel { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px dashed var(--line-strong); border-radius: 12px; background: var(--surface-2); }
+.signin-mode-panel[hidden] { display: none; }
+
+.signin-banner-ext { flex-wrap: wrap; }
+.gesture-signin-box { flex: 1 1 100%; width: 100%; padding-top: 2px; }
+.signin-banner .gesture-builder { margin-top: 2px; }
+.signin-banner .gesture-side .small { color: #9a5a17; }
+.signin-banner .gesture-pad { background: radial-gradient(circle at 30% 20%, #fffdf8, #f5efe0); }
+
+.signin-live .top .tag { background: rgba(255,255,255,.16); color: #f3efe3; }
+.signin-mode-box { margin-top: 12px; padding: 12px; border-radius: 12px; background: rgba(255,255,255,.08); }
+.signin-mode-box.gesture-live { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.signin-mode-box.gesture-live .gesture-pad { width: 156px; background: radial-gradient(circle at 30% 20%, #fffdf8, #ece6d7); }
+.signin-mode-box.gesture-live .gesture-pad.large .gesture-cell { width: 40px; height: 40px; }
+.signin-mode-box.gesture-live .gesture-pad.large .gesture-dot { width: 28px; height: 28px; font-size: 12.5px; }
+.signin-mode-tip { flex: 1; min-width: 140px; display: flex; flex-direction: column; gap: 5px; }
+.signin-mode-tip b { font-family: var(--serif); font-size: 18px; color: #fff; }
+.signin-mode-tip span { font-size: 12.5px; color: rgba(243,239,227,.78); line-height: 1.7; }
+.signin-mode-box.location-live { display: flex; align-items: center; gap: 14px; }
+.loc-pin { flex: none; width: 58px; height: 58px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 30px; color: #fff; background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.22); }
+.loc-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.loc-text b { font-family: var(--serif); font-size: 18px; color: #fff; }
+.loc-text span { font-size: 12.5px; color: rgba(243,239,227,.8); line-height: 1.65; }
+.loc-text .small { color: rgba(243,239,227,.55); }
+
+.group-result { margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--line); display: flex; flex-direction: column; gap: 10px; }
+.group-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.group-card { min-width: 0; padding: 9px 10px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface-2); }
+.group-card.mine { border-color: #7fbcae; background: #edf6f2; box-shadow: inset 0 0 0 1px rgba(14,107,92,.15); }
+.group-title { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; font-size: 12.5px; font-weight: 700; color: var(--primary-strong); }
+.group-members { display: flex; flex-wrap: wrap; gap: 5px; }
+.group-chip { display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 999px; background: #fff; border: 1px solid var(--line); font-size: 12px; color: var(--ink-2); line-height: 1.65; }
+.group-chip.me { background: var(--primary); border-color: var(--primary); color: #fff; font-weight: 600; }
+.my-group-banner { margin-bottom: 10px; padding: 7px 10px; border-radius: 9px; background: var(--primary-soft); color: var(--primary-strong); font-size: 12.5px; }
+.my-group-banner b { font-family: var(--serif); font-size: 15px; }
+.group-history { margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--line); }
+
+/* 投屏端手势 / 定位签到卡片 */
+.sc-gesture-live { flex: 1; min-height: 0; display: flex; align-items: center; gap: 18px; }
+.sc-gesture-live .gesture-pad.large { width: clamp(132px, 11vw, 178px); margin: 0; }
+.sc-gesture-live .gesture-pad.large .gesture-cell { width: 40px; height: 40px; }
+.sc-gesture-live .gesture-pad.large .gesture-dot { width: 28px; height: 28px; font-size: 12.5px; }
+.sc-gesture-tip { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.sc-gesture-tip b { font-family: var(--serif); font-size: clamp(20px, 1.7vw, 26px); color: var(--primary-strong); }
+.sc-gesture-tip span { font-size: 13px; line-height: 1.7; color: var(--ink-2); }
+.sc-loc-live { flex: 1; min-height: 0; display: flex; align-items: center; gap: 18px; }
+.sc-loc-pin { flex: none; width: clamp(76px, 7vw, 104px); height: clamp(76px, 7vw, 104px); border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: clamp(40px, 4vw, 56px); color: #fff; background: linear-gradient(150deg, #0e6b5c, #3fa38f); box-shadow: 0 8px 20px rgba(14,107,92,.25); }
+.sc-loc-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.sc-loc-text b { font-family: var(--serif); font-size: clamp(22px, 2vw, 30px); line-height: 1.3; color: var(--ink); }
+.sc-loc-text span { font-size: 13.5px; line-height: 1.7; color: var(--ink-2); }
+.sc-loc-text .sc-countdown { margin-top: 2px; }
+
+@media (max-width: 900px) {
+  .signin-mode-box.gesture-live { align-items: flex-start; }
+}
+@media (max-width: 560px) {
+  .group-grid { grid-template-columns: 1fr; }
+  .gesture-builder { flex-wrap: nowrap; align-items: flex-start; gap: 10px; }
+  .gesture-builder .gesture-pad { width: 154px; }
+  .gesture-side { min-width: 0; }
+  .signin-banner-ext { gap: 10px; }
+  .sc-gesture-live { gap: 12px; }
+  .sc-gesture-live .gesture-pad.large { width: 126px; }
+  .sc-gesture-live .gesture-pad.large .gesture-cell { width: 32px; height: 32px; }
+  .sc-gesture-live .gesture-pad.large .gesture-dot { width: 23px; height: 23px; font-size: 11px; }
+  .sc-gesture-tip b { font-size: 18px; }
+  .sc-gesture-tip span { font-size: 12px; }
+  .sc-loc-live { gap: 12px; }
+  .sc-loc-pin { width: 64px; height: 64px; font-size: 34px; }
+  .sc-loc-text b { font-size: 20px; }
+}
+
+/* v0.0.9 签到记录表：窄卡片与移动端下方式、出勤列不折字 */
+.signin-history th:nth-child(2), .signin-history td:nth-child(2),
+.signin-history th:nth-child(4), .signin-history td:nth-child(4) { white-space: nowrap; }
+.signin-history .tag, .signin-history .code-chip { white-space: nowrap; }
+.signin-history th, .signin-history td { vertical-align: middle; }
+
+@media (max-width: 560px) {
+  .signin-history { font-size: 12px; }
+  .signin-history th { font-size: 11px; padding-left: 4px; padding-right: 4px; }
+  .signin-history td { padding-left: 4px; padding-right: 4px; }
+  .signin-history th:nth-child(3), .signin-history td:nth-child(3) { white-space: nowrap; }
+}

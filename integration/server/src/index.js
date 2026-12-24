@@ -125,6 +125,16 @@ async function ensureSchema() {
       PRIMARY KEY (signin_id, user_id),
       KEY idx_user (user_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='自研薄层·签到记录'`,
+    `CREATE TABLE IF NOT EXISTS integration_group_set (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      class_id INT UNSIGNED NOT NULL,
+      teacher_id INT NOT NULL,
+      title VARCHAR(80) NOT NULL DEFAULT '随机分组',
+      group_count INT NOT NULL,
+      groups_json JSON NOT NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      KEY idx_class (class_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='自研薄层·随机分组快照'`,
     `CREATE TABLE IF NOT EXISTS learn_event (
       id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
       tenant_id INT NOT NULL DEFAULT 1,
@@ -330,6 +340,17 @@ async function ensureSchema() {
   await addCol('integration_poll', 'anonymous', "TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 表示匿名投票'", 'status');
   await addCol('integration_discussion', 'pinned', "TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 表示置顶'", 'content');
   await addCol('integration_discussion', 'essence', "TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 表示精华'", 'pinned');
+  // v0.0.9 迁移：签到方式（签到码 / 手势 / 定位）与定位留痕；随机分组表由上方自动建表
+  await addCol('integration_signin', 'mode', "VARCHAR(16) NOT NULL DEFAULT 'code' COMMENT 'code / gesture / location'", 'code');
+  await addCol('integration_signin', 'gesture', "VARCHAR(64) NOT NULL DEFAULT '' COMMENT '手势签到点序，如 0-1-4-7'", 'mode');
+  await addCol('integration_signin', 'radius_m', "INT NOT NULL DEFAULT 100 COMMENT '定位签到半径（米）'", 'gesture');
+  await addCol('integration_signin', 'place_lat', "DECIMAL(10,7) NULL COMMENT '定位签到中心纬度'", 'radius_m');
+  await addCol('integration_signin', 'place_lng', "DECIMAL(10,7) NULL COMMENT '定位签到中心经度'", 'place_lat');
+  await addCol('integration_signin', 'place_name', "VARCHAR(80) NOT NULL DEFAULT '' COMMENT '定位签到地点名'", 'place_lng');
+  await addCol('integration_signin_record', 'method', "VARCHAR(16) NOT NULL DEFAULT 'code' COMMENT 'code / gesture / location'", 'user_id');
+  await addCol('integration_signin_record', 'lat', 'DECIMAL(10,7) NULL', 'method');
+  await addCol('integration_signin_record', 'lng', 'DECIMAL(10,7) NULL', 'lat');
+  await addCol('integration_signin_record', 'distance_m', 'INT NULL', 'lng');
 }
 
 async function addEvent({ userId, role = 'student', classId = null, courseId = null, eventType, payload = null }) {
@@ -483,6 +504,39 @@ async function qrDataUrl(text) {
   }
 }
 const signinUrl = (code) => `${PUBLIC_HUB_URL}/?signin=${encodeURIComponent(code)}`;
+const SIGNIN_MODE_LABEL = { code: '签到码', gesture: '手势', location: '定位' };
+
+// v0.0.9：手势签到点序（0-8 九宫格，至少 4 个不重复点）、定位距离与随机分组解析
+function normalizeGesture(input) {
+  if (!Array.isArray(input) || input.length < 4 || input.length > 9) return null;
+  const pts = input.map((n) => Number(n));
+  if (pts.some((n) => !Number.isInteger(n) || n < 0 || n > 8)) return null;
+  if (new Set(pts).size !== pts.length) return null;
+  return pts;
+}
+const gestureFromStr = (s) => String(s || '').split('-').filter((x) => x !== '').map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 8);
+function haversineMeters(lat1, lng1, lat2, lng2) {
+  const rad = (d) => (d * Math.PI) / 180;
+  const R = 6371000;
+  const dLat = rad(lat2 - lat1);
+  const dLng = rad(lng2 - lng1);
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return Math.round(2 * R * Math.asin(Math.min(1, Math.sqrt(a))));
+}
+function parseGroups(raw) {
+  try {
+    const v = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    return Array.isArray(v) ? v : [];
+  } catch { return []; }
+}
+function groupSetShape(row) {
+  const groups = parseGroups(row.groups_json);
+  return {
+    id: row.id, classId: row.class_id, title: row.title, groupCount: Number(row.group_count || groups.length),
+    groups, createdAt: row.created_at,
+    memberCount: groups.reduce((a, g) => a + (g.members?.length || 0), 0),
+  };
+}
 
 const RISK_LABEL = { high: '重点关注', medium: '需要关注', ok: '正常' };
 
@@ -1222,7 +1276,7 @@ app.get('/api/student/overview', auth('student'), asyncH(async (req, res) => {
   const dur = await q1('SELECT COALESCE(SUM(duration),0) AS s FROM user_learn_duration_stats WHERE user_id=?', [uid]);
   const signin = await q1('SELECT COUNT(*) AS n FROM integration_signin_record WHERE user_id=?', [uid]);
   const active = await q(
-    `SELECT s.id, s.class_id, s.title, s.expires_at, c.name AS class_name,
+    `SELECT s.id, s.class_id, s.title, s.expires_at, s.mode, s.place_name, s.radius_m, c.name AS class_name,
             (SELECT COUNT(*) FROM integration_signin_record r WHERE r.signin_id=s.id AND r.user_id=?) AS signed
        FROM integration_signin s
        JOIN integration_class c ON c.id=s.class_id
@@ -1276,7 +1330,7 @@ app.get('/api/student/overview', auth('student'), asyncH(async (req, res) => {
       pendingHomeworkCount: pendingHomeworks.length,
       pendingExamCount: pendingExams.length,
     },
-    activeSignins: active.map((a) => ({ id: a.id, classId: a.class_id, className: a.class_name, title: a.title, expiresAt: a.expires_at, signed: !!a.signed })),
+    activeSignins: active.map((a) => ({ id: a.id, classId: a.class_id, className: a.class_name, title: a.title, expiresAt: a.expires_at, signed: !!a.signed, mode: a.mode || 'code', placeName: a.place_name || '', radiusM: Number(a.radius_m || 100) })),
     activeRushes: activeRushes.map((r) => ({ id: r.id, classId: r.class_id, className: r.class_name, question: r.question, respondedCount: Number(r.responded_count || 0), myRank: r.my_rank == null ? null : Number(r.my_rank), myResponded: r.my_rank != null, startedAt: r.created_at })),
     pendingQuizzes: pendingQuizzes.map((z) => ({ id: z.id, classId: z.class_id, className: z.class_name, title: z.title, passScore: z.pass_score })),
     pendingHomeworks: pendingHomeworks.map((h) => ({ id: h.id, classId: h.class_id, className: h.class_name, title: h.title, deadline: h.deadline })),
@@ -1326,7 +1380,7 @@ app.get('/api/student/classes/:id', auth('student'), asyncH(async (req, res) => 
     co.href = `${LINKS.pc}/course/${co.id}`;
   }
   const signins = await q(
-    `SELECT s.id, s.title, s.status, s.duration_min, s.created_at, s.expires_at,
+    `SELECT s.id, s.title, s.status, s.duration_min, s.created_at, s.expires_at, s.mode, s.place_name, s.radius_m,
             (s.status='open' AND s.expires_at > NOW()) AS active,
             (SELECT COUNT(*) FROM integration_signin_record r WHERE r.signin_id=s.id AND r.user_id=?) AS signed
        FROM integration_signin s WHERE s.class_id=? ORDER BY s.id DESC LIMIT 10`, [uid, classId]);
@@ -1367,6 +1421,14 @@ app.get('/api/student/classes/:id', auth('student'), asyncH(async (req, res) => 
     return { ...r, myRank: mine ? mine.rank : null, myResponded: !!mine };
   });
   const exams = await listStudentExams(classId, uid);
+  // v0.0.9：最新一次随机分组（只读展示，含「我在哪一组」）
+  const gsRow = await q1('SELECT * FROM integration_group_set WHERE class_id=? ORDER BY id DESC LIMIT 1', [classId]);
+  let groups = null;
+  if (gsRow) {
+    const gs = groupSetShape(gsRow);
+    const myGroup = gs.groups.find((g) => (g.members || []).some((m) => Number(m.id) === Number(uid)));
+    groups = { id: gs.id, title: gs.title, groupCount: gs.groupCount, createdAt: gs.createdAt, groups: gs.groups, myGroupIndex: myGroup ? myGroup.index : null };
+  }
   res.json({
     cls,
     courses,
@@ -1376,7 +1438,8 @@ app.get('/api/student/classes/:id', auth('student'), asyncH(async (req, res) => 
     polls,
     discussions,
     rushes,
-    signins: signins.map((s) => ({ ...s, expiresAt: s.expires_at, active: !!Number(s.active), signed: !!Number(s.signed) })),
+    groups,
+    signins: signins.map((s) => ({ ...s, mode: s.mode || 'code', placeName: s.place_name || '', radiusM: Number(s.radius_m || 100), expiresAt: s.expires_at, active: !!Number(s.active), signed: !!Number(s.signed) })),
   });
 }));
 
@@ -1390,12 +1453,55 @@ app.post('/api/student/signin', auth('student'), asyncH(async (req, res) => {
       JOIN integration_class_member m ON m.class_id=s.class_id AND m.user_id=?
      WHERE s.code=? AND s.status='open' AND s.expires_at > NOW() ORDER BY s.id DESC LIMIT 1`, [uid, code]);
   if (!s) return res.status(404).json({ error: '签到码无效或已过期' });
+  const mode = s.mode || 'code';
+  if (mode !== 'code') return res.status(400).json({ error: `该签到为${SIGNIN_MODE_LABEL[mode] || ''}签到，请到班级页完成` });
   const existed = await q1('SELECT signed_at FROM integration_signin_record WHERE signin_id=? AND user_id=?', [s.id, uid]);
   if (!existed) {
-    await q('INSERT INTO integration_signin_record (signin_id, user_id) VALUES (?,?)', [s.id, uid]);
-    await addEvent({ userId: uid, role: 'student', classId: s.class_id, eventType: 'sign_in', payload: { signinId: s.id, title: s.title } });
+    await q('INSERT INTO integration_signin_record (signin_id, user_id, method) VALUES (?,?,?)', [s.id, uid, 'code']);
+    await addEvent({ userId: uid, role: 'student', classId: s.class_id, eventType: 'sign_in', payload: { signinId: s.id, title: s.title, method: 'code' } });
   }
-  res.json({ ok: true, signinId: s.id, title: s.title, className: s.class_name, already: !!existed });
+  res.json({ ok: true, signinId: s.id, title: s.title, className: s.class_name, already: !!existed, method: 'code' });
+}));
+
+// v0.0.9：手势 / 定位签到（签到码模式不走这里，避免绕过）
+app.post('/api/student/signins/:id/checkin', auth('student'), asyncH(async (req, res) => {
+  const uid = req.user.uid;
+  const signinId = Number(req.params.id);
+  const raw = await q1(
+    `SELECT s.*, c.name AS class_name FROM integration_signin s
+       JOIN integration_class c ON c.id=s.class_id WHERE s.id=?`, [signinId]);
+  if (!raw) return res.status(404).json({ error: '签到不存在' });
+  const member = await q1('SELECT 1 AS ok FROM integration_class_member WHERE class_id=? AND user_id=?', [raw.class_id, uid]);
+  if (!member) return res.status(403).json({ error: '你不在该班级中' });
+  if (raw.status !== 'open' || new Date(raw.expires_at).getTime() <= Date.now()) return res.status(409).json({ error: '签到已结束或已过期' });
+  const mode = raw.mode || 'code';
+  if (mode === 'code') return res.status(400).json({ error: '该签到请使用签到码完成' });
+  let lat = null;
+  let lng = null;
+  let distanceM = null;
+  if (mode === 'gesture') {
+    const pts = normalizeGesture(req.body?.gesture);
+    if (!pts) return res.status(400).json({ error: '请依次连接至少 4 个不重复的点完成手势' });
+    if (pts.join('-') !== gestureFromStr(raw.gesture).join('-')) return res.status(400).json({ error: '手势不正确，请重新绘制' });
+  } else if (mode === 'location') {
+    lat = Number(req.body?.lat);
+    lng = Number(req.body?.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+      return res.status(400).json({ error: '无法获取当前位置，请允许浏览器定位后重试' });
+    }
+    if (raw.place_lat == null || raw.place_lng == null) return res.status(400).json({ error: '签到地点未配置，请联系教师' });
+    distanceM = haversineMeters(Number(raw.place_lat), Number(raw.place_lng), lat, lng);
+    const radius = Number(raw.radius_m || 100);
+    if (distanceM > radius) return res.status(400).json({ error: `当前位置距离签到地点约 ${distanceM} 米，超出 ${radius} 米范围`, distanceM });
+  } else {
+    return res.status(400).json({ error: '不支持的签到方式' });
+  }
+  const existed = await q1('SELECT signed_at FROM integration_signin_record WHERE signin_id=? AND user_id=?', [signinId, uid]);
+  if (!existed) {
+    await q('INSERT INTO integration_signin_record (signin_id, user_id, method, lat, lng, distance_m) VALUES (?,?,?,?,?,?)', [signinId, uid, mode, lat, lng, distanceM]);
+    await addEvent({ userId: uid, role: 'student', classId: raw.class_id, eventType: 'sign_in', payload: { signinId, title: raw.title, method: mode, ...(distanceM != null ? { distanceM } : {}) } });
+  }
+  res.json({ ok: true, signinId, title: raw.title, className: raw.class_name, already: !!existed, method: mode, distanceM });
 }));
 
 app.post('/api/student/events', auth('student'), asyncH(async (req, res) => {
@@ -2004,12 +2110,18 @@ app.get('/api/teacher/classes/:id', auth('teacher'), asyncH(async (req, res) => 
   const signins = await q('SELECT * FROM integration_signin WHERE class_id=? ORDER BY id DESC LIMIT 10', [classId]);
   for (const s of signins) {
     const recs = await q(
-      `SELECT r.user_id, u.name, r.signed_at FROM integration_signin_record r
+      `SELECT r.user_id, u.name, r.signed_at, r.method, r.distance_m FROM integration_signin_record r
          JOIN users u ON u.id=r.user_id WHERE r.signin_id=? ORDER BY r.signed_at`, [s.id]);
-    s.records = recs;
+    s.records = recs.map((r) => ({ ...r, method: r.method || 'code', distanceM: r.distance_m == null ? null : Number(r.distance_m) }));
+    s.mode = s.mode || 'code';
+    s.gesture = gestureFromStr(s.gesture);
+    s.radiusM = Number(s.radius_m || 100);
+    s.placeName = s.place_name || '';
+    s.placeLat = s.place_lat == null ? null : Number(s.place_lat);
+    s.placeLng = s.place_lng == null ? null : Number(s.place_lng);
     s.active = s.status === 'open' && new Date(s.expires_at).getTime() > Date.now();
     s.signedCount = recs.length;
-    if (s.active) {
+    if (s.active && s.mode === 'code') {
       s.signinUrl = signinUrl(s.code);
       s.qrDataUrl = await qrDataUrl(s.signinUrl);
     }
@@ -2061,6 +2173,8 @@ app.get('/api/teacher/classes/:id', auth('teacher'), asyncH(async (req, res) => 
   const discussions = await listDiscussions(classId, 20, 'teacher', req.user.uid);
   const rushes = await listRushesWithResponses(classId);
   const exams = await listTeacherExams(classId);
+  const groupSetRows = await q('SELECT * FROM integration_group_set WHERE class_id=? ORDER BY id DESC LIMIT 5', [classId]);
+  const groupSets = groupSetRows.map(groupSetShape);
   const events = await recentEvents({ where: 'WHERE e.class_id=?', params: [classId], limit: 20 });
   res.json({
     cls: { id: cls.id, name: cls.name, term: cls.term, inviteCode: cls.invite_code },
@@ -2074,6 +2188,7 @@ app.get('/api/teacher/classes/:id', auth('teacher'), asyncH(async (req, res) => 
     polls,
     discussions,
     rushes,
+    groupSets,
     signins,
     events,
   });
@@ -2701,19 +2816,52 @@ app.post('/api/teacher/classes/:id/signins', auth('teacher'), asyncH(async (req,
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
   const title = String(req.body?.title || '课堂签到').trim().slice(0, 60) || '课堂签到';
   const durationMin = Math.min(60, Math.max(1, Number(req.body?.durationMin || 5)));
+  const mode = String(req.body?.mode || 'code');
+  if (!['code', 'gesture', 'location'].includes(mode)) return res.status(400).json({ error: '不支持的签到方式' });
+  let gestureStr = '';
+  if (mode === 'gesture') {
+    const pts = normalizeGesture(req.body?.gesture);
+    if (!pts) return res.status(400).json({ error: '手势至少需要依次连接 4 个不重复的点（3×3 九宫格）' });
+    gestureStr = pts.join('-');
+  }
+  let radiusM = 100;
+  let placeLat = null;
+  let placeLng = null;
+  let placeName = '';
+  if (mode === 'location') {
+    placeLat = Number(req.body?.lat ?? req.body?.placeLat);
+    placeLng = Number(req.body?.lng ?? req.body?.placeLng);
+    if (!Number.isFinite(placeLat) || !Number.isFinite(placeLng) || placeLat < -90 || placeLat > 90 || placeLng < -180 || placeLng > 180) {
+      return res.status(400).json({ error: '请填写有效的签到地点经纬度' });
+    }
+    radiusM = Math.round(Math.min(5000, Math.max(20, Number(req.body?.radiusM || req.body?.radius || 100) || 100)));
+    placeName = String(req.body?.placeName || '课堂地点').trim().slice(0, 60) || '课堂地点';
+  }
   let code;
   for (let i = 0; i < 20; i++) {
     code = randomCode(4);
     const dup = await q1("SELECT 1 AS x FROM integration_signin WHERE code=? AND status='open' AND expires_at > NOW()", [code]);
     if (!dup) break;
   }
+  // 同一班级同时只保留一场进行中的签到（新发起自动结束旧签到）
+  await q("UPDATE integration_signin SET status='closed', closed_at=NOW(3) WHERE class_id=? AND status='open'", [classId]);
   const r = await q(
-    'INSERT INTO integration_signin (class_id, teacher_id, title, code, duration_min, expires_at) VALUES (?,?,?,?,?, DATE_ADD(NOW(), INTERVAL ? MINUTE))',
-    [classId, req.user.uid, title, code, durationMin, durationMin]);
-  await addEvent({ userId: req.user.uid, role: 'teacher', classId, eventType: 'signin_start', payload: { signinId: r.insertId, title, code, durationMin } });
+    `INSERT INTO integration_signin (class_id, teacher_id, title, code, mode, gesture, radius_m, place_lat, place_lng, place_name, duration_min, expires_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?, DATE_ADD(NOW(), INTERVAL ? MINUTE))`,
+    [classId, req.user.uid, title, code, mode, gestureStr, radiusM, placeLat, placeLng, placeName, durationMin, durationMin]);
+  await addEvent({ userId: req.user.uid, role: 'teacher', classId, eventType: 'signin_start', payload: { signinId: r.insertId, title, code, durationMin, mode } });
   const s = await q1('SELECT * FROM integration_signin WHERE id=?', [r.insertId]);
-  const sUrl = signinUrl(s.code);
-  res.json({ signin: { id: s.id, title: s.title, code: s.code, status: s.status, durationMin: s.duration_min, createdAt: s.created_at, expiresAt: s.expires_at, records: [], signedCount: 0, active: true, signinUrl: sUrl, qrDataUrl: await qrDataUrl(sUrl) } });
+  const sUrl = mode === 'code' ? signinUrl(s.code) : null;
+  res.json({
+    signin: {
+      id: s.id, title: s.title, code: s.code, status: s.status, mode,
+      durationMin: s.duration_min, createdAt: s.created_at, expiresAt: s.expires_at,
+      radiusM, placeName, ...(mode === 'gesture' ? { gesture: gestureFromStr(s.gesture) } : {}),
+      ...(mode === 'location' ? { placeLat, placeLng } : {}),
+      records: [], signedCount: 0, active: true,
+      signinUrl: sUrl, qrDataUrl: sUrl ? await qrDataUrl(sUrl) : null,
+    },
+  });
 }));
 
 app.post('/api/teacher/signins/:id/close', auth('teacher'), asyncH(async (req, res) => {
@@ -2732,14 +2880,19 @@ app.get('/api/teacher/signins/:id', auth('teacher'), asyncH(async (req, res) => 
   const own = await classOwnedBy(s.class_id, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
   const records = await q(
-    `SELECT r.user_id, u.name, u.email, r.signed_at FROM integration_signin_record r
+    `SELECT r.user_id, u.name, u.email, r.signed_at, r.method, r.distance_m FROM integration_signin_record r
        JOIN users u ON u.id=r.user_id WHERE r.signin_id=? ORDER BY r.signed_at`, [s.id]);
+  const mode = s.mode || 'code';
   res.json({
     signin: {
-      id: s.id, title: s.title, code: s.code, status: s.status, classId: s.class_id,
+      id: s.id, title: s.title, code: s.code, status: s.status, classId: s.class_id, mode,
       durationMin: s.duration_min, createdAt: s.created_at, expiresAt: s.expires_at,
+      radiusM: Number(s.radius_m || 100), placeName: s.place_name || '',
+      ...(mode === 'gesture' ? { gesture: gestureFromStr(s.gesture) } : {}),
+      ...(mode === 'location' ? { placeLat: s.place_lat == null ? null : Number(s.place_lat), placeLng: s.place_lng == null ? null : Number(s.place_lng) } : {}),
       active: s.status === 'open' && new Date(s.expires_at).getTime() > Date.now(),
-      records, signedCount: records.length,
+      records: records.map((r) => ({ ...r, method: r.method || 'code', distanceM: r.distance_m == null ? null : Number(r.distance_m) })),
+      signedCount: records.length,
     },
   });
 }));
@@ -2754,6 +2907,57 @@ app.post('/api/teacher/classes/:id/pick', auth('teacher'), asyncH(async (req, re
   const shuffled = [...members].sort(() => Math.random() - 0.5).slice(0, Math.min(count, members.length));
   await addEvent({ userId: req.user.uid, role: 'teacher', classId, eventType: 'random_pick', payload: { picked: shuffled.map((p) => p.name) } });
   res.json({ picked: shuffled });
+}));
+
+// v0.0.9：随机分组（按组数或每组人数，Fisher–Yates 洗牌后轮流分配，组间人数差不超过 1）
+app.post('/api/teacher/classes/:id/groups', auth('teacher'), asyncH(async (req, res) => {
+  const classId = Number(req.params.id);
+  const own = await classOwnedBy(classId, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  const members = await q(
+    `SELECT u.id, u.name FROM integration_class_member m JOIN users u ON u.id=m.user_id
+      WHERE m.class_id=? ORDER BY u.id`, [classId]);
+  if (members.length < 2) return res.status(400).json({ error: '班级至少需要 2 名学员才能分组' });
+  let groupCount;
+  let mode;
+  if (req.body?.groupCount != null) {
+    mode = 'count';
+    groupCount = Number(req.body.groupCount);
+    if (!Number.isInteger(groupCount) || groupCount < 2 || groupCount > 20) return res.status(400).json({ error: '组数需为 2–20 的整数' });
+    if (groupCount > members.length) return res.status(400).json({ error: `组数不能超过学员人数（${members.length} 人）` });
+  } else if (req.body?.groupSize != null) {
+    mode = 'size';
+    const size = Number(req.body.groupSize);
+    if (!Number.isInteger(size) || size < 2 || size > 20) return res.status(400).json({ error: '每组人数需为 2–20 的整数' });
+    groupCount = Math.ceil(members.length / size);
+    if (groupCount > 20) return res.status(400).json({ error: '分组过多（超过 20 组），请调大每组人数' });
+  } else {
+    return res.status(400).json({ error: '请提供 groupCount（按组数）或 groupSize（按每组人数）' });
+  }
+  const shuffled = [...members];
+  for (let i = shuffled.length - 1; i > 0; i--) {
+    const j = crypto.randomInt(0, i + 1);
+    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+  }
+  const groups = Array.from({ length: groupCount }, (_, i) => ({ index: i + 1, name: `第 ${i + 1} 组`, members: [] }));
+  shuffled.forEach((m, i) => groups[i % groupCount].members.push({ id: m.id, name: m.name }));
+  const title = String(req.body?.title || '').trim().slice(0, 60) || `随机分组 · ${groupCount} 组`;
+  const r = await q(
+    'INSERT INTO integration_group_set (class_id, teacher_id, title, group_count, groups_json) VALUES (?,?,?,?,?)',
+    [classId, req.user.uid, title, groupCount, JSON.stringify(groups)]);
+  const row = await q1('SELECT * FROM integration_group_set WHERE id=?', [r.insertId]);
+  await addEvent({ userId: req.user.uid, role: 'teacher', classId, eventType: 'group_create', payload: { setId: r.insertId, title, groupCount, memberCount: members.length, mode } });
+  res.json({ ok: true, groupSet: groupSetShape(row) });
+}));
+
+app.delete('/api/teacher/group-sets/:id', auth('teacher'), asyncH(async (req, res) => {
+  const row = await q1('SELECT * FROM integration_group_set WHERE id=?', [Number(req.params.id)]);
+  if (!row) return res.status(404).json({ error: '分组记录不存在' });
+  const own = await classOwnedBy(row.class_id, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  await q('DELETE FROM integration_group_set WHERE id=?', [row.id]);
+  await addEvent({ userId: req.user.uid, role: 'teacher', classId: row.class_id, eventType: 'group_delete', payload: { setId: row.id, groupCount: row.group_count } });
+  res.json({ ok: true });
 }));
 
 app.get('/api/teacher/events', auth('teacher'), asyncH(async (req, res) => {
@@ -2821,12 +3025,21 @@ app.get('/api/screen/:classId', asyncH(async (req, res) => {
   let signin = null;
   if (s) {
     const recs = await q('SELECT r.user_id, u.name, r.signed_at FROM integration_signin_record r JOIN users u ON u.id=r.user_id WHERE r.signin_id=? ORDER BY r.signed_at', [s.id]);
-    const url = signinUrl(s.code);
+    const mode = s.mode || 'code';
     signin = {
-      id: s.id, title: s.title, code: s.code, expiresAt: s.expires_at,
+      id: s.id, title: s.title, code: s.code, mode, expiresAt: s.expires_at,
       signedCount: recs.length, records: recs.map((x) => ({ name: x.name, signedAt: x.signed_at })).slice(0, 30),
-      signinUrl: url, qrDataUrl: await qrDataUrl(url),
     };
+    if (mode === 'gesture') {
+      signin.gesture = gestureFromStr(s.gesture);
+    } else if (mode === 'location') {
+      signin.placeName = s.place_name || '课堂地点';
+      signin.radiusM = Number(s.radius_m || 100);
+    } else {
+      const url = signinUrl(s.code);
+      signin.signinUrl = url;
+      signin.qrDataUrl = await qrDataUrl(url);
+    }
   }
   const rushes = await listRushesWithResponses(classId, 3);
   const rush = rushes.find((r) => r.status === 'open') || rushes[0] || null;
