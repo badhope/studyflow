@@ -177,4 +177,37 @@ RUN_DIR=$PWD/.local/surveyking-data bash scripts/run-surveyking-local.sh 1991 &
 | pnpm 11 报 ERR_PNPM_IGNORED_BUILDS | 三端已带 `pnpm-workspace.yaml` 的 allowBuilds；新增依赖需在对应目录补 allowBuilds 后重装 |
 | PlayEdu 上传提示“存储配置有问题或存储无法正常访问” | 检查 S3 配置与桶权限：Docker 用 core 的 s3(RustFS)，无 Docker 本地用 s3rver + `scripts/local/s3-adapter.js`，endpoint 在本地填 `http://127.0.0.1:9000` |
 | SurveyKing 登录报“错误的用户名和密码” | 删除旧 `survey.mv.db`（H2 1.4 格式）后用 `scripts/run-surveyking-local.sh` 重新初始化（init-h2.sql） |
+| 工作台 `portal.study.localhost` 502 / 打不开 | 确认 integration 服务在 9705 运行（`curl http://127.0.0.1:9705/api/health`）；compose 需 `--profile core`（含 `integration`）与 `--profile gateway` 同时启用 |
+| 工作台课程封面不显示 | 检查 S3（本地 9000 / compose 的 `s3`）是否正常；工作台通过 `/api/media/:rid` 代理读取封面 |
+| 工作台学员签到提示“签到码无效或已过期” | 签到码区分有效期（默认 5 分钟）且状态须为进行中；教师端「课堂签到」面板可看到剩余时间，过期后重新发起 |
 | 前端上传大文件失败 | 网关已放 `client_max_body_size 500m`；PlayEdu 单文件上限 10MB（`application.yml` multipart 配置），按需在源码调整 |
+
+## 8. 自研薄层 integration（知行课堂 · 教学工作台）本地运行
+
+前置：按第 6 节启动 MySQL / PlayEdu API(9898) / 本地 S3(9000) / nginx(8088)，并写入演示数据：
+
+```bash
+python3 scripts/seed-demo.py   # 幂等：部门 / 分类 / 图片 / 视频 / 学员 / 课程（需要 requests、Pillow、ffmpeg）
+```
+
+启动 integration 服务（Node 22 + MySQL，默认端口 9705）：
+
+```bash
+cd integration/server
+npm install --omit=dev --registry=https://registry.npmmirror.com
+PORT=9705 SESSION_SECRET=xuexitong-hub-local-secret \
+  DB_HOST=127.0.0.1 DB_PORT=3306 DB_NAME=playedu DB_USER=root DB_PASS=playeduxyz \
+  PLAYEDU_API=http://127.0.0.1:9898 S3_PUBLIC_ENDPOINT=http://127.0.0.1:9000 \
+  nohup node src/index.js > ../../.local/logs/integration.log 2>&1 &
+curl -s http://127.0.0.1:9705/api/health
+```
+
+网关：`deploy/nginx/nginx.conf` 已新增 `portal.study.localhost -> integration:9705`（本地 `.local/nginx/gateway.conf` 对应 `127.0.0.1:9705`），重载 nginx 后访问：
+
+- 工作台：`http://portal.study.localhost:8088/`
+- 学员：`zhangsan@example.com / student123`（李四 `lisi@example.com`、王五 `wangwu@example.com` 同密码）
+- 教师：`admin@playedu.xyz / playedu`
+
+首次启动会在 `playedu` 库自动创建 6 张 `integration_*` 表与 `learn_event`。环境变量见 `deploy/.env.example` 的 `INTEGRATION_*` / `PUBLIC_*_URL`。
+
+快速路径：教师登录 → 新建班级 → 添加学员 → 添加课程（PlayEdu 课程库）→ 设为任务点（某课时视频 / 整门课）→ 发起课堂签到（4 位签到码）→ 随机选人；学员登录 → 顶部输入签到码 → 进入班级 → 「去学习」跳 PlayEdu PC 看完视频 → 回工作台任务点自动变绿。完整验收记录见 `docs/integration-acceptance.md`，接口一览见 `integration/README.md`。

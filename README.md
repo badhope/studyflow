@@ -25,9 +25,12 @@ xuexitong-platform/
 │   ├── architecture.md       # 架构、能力映射、端口、集成路线、数据模型草案
 │   ├── licenses.md           # 许可证台账 + 合规检查清单
 │   └── runbook.md            # 启动、验证、可选组件、FAQ
-├── integration/              # 自研薄层（班级/任务点/课堂互动/埋点/统一账号）占位
+├── integration/              # 自研教学薄层（v0.0.3 已落地）：统一登录 / 班级 / 任务点 / 课堂签到 / 随机选人 / 学情事件
+│   ├── server/               # Node 22 + Express + MySQL 服务（端口 9705，含 Dockerfile）
+│   └── web/                  # 无构建单页前端「知行课堂 · 教学工作台」
 ├── scripts/
 │   ├── run-surveyking-local.sh  # 无 Docker 时本地构建并启动 SurveyKing（已验证可用）
+│   ├── seed-demo.py             # 幂等写入演示数据（部门/分类/图片/视频/学员/课程）
 │   └── local/s3-adapter.js      # 本地演示用 S3 适配层（补 s3rver 缺失的 ACL / aws-chunked / ListParts / Abort）
 └── Makefile
 ```
@@ -36,13 +39,14 @@ xuexitong-platform/
 
 ```bash
 cd deploy && cp .env.example .env
-docker compose --profile core up -d --build     # 核心四件套
+docker compose --profile core up -d --build     # 核心：mysql + s3 + playedu + integration + surveyking + kkfileview
 docker compose --profile core --profile live --profile gateway up -d   # 追加直播与统一网关
 ```
 
 | 入口 | 地址 | 默认账号 |
 |---|---|---|
 | 服务导航（网关） | http://localhost:8088 | — |
+| 知行课堂 · 教学工作台（自研薄层） | http://portal.study.localhost:8088 | 学员 `zhangsan@example.com` / `student123`；教师 `admin@playedu.xyz` / `playedu` |
 | PlayEdu 管理后台 | http://localhost:9900 | `admin@playedu.xyz` / `playedu` |
 | PlayEdu 学员 PC / H5 | http://localhost:9800 / 9801 | 后台创建学员（演示账号见 runbook 第 6 节） |
 | SurveyKing 卷王 | http://localhost:1991 | `admin` / `123456` |
@@ -66,7 +70,15 @@ docker compose --profile core --profile live --profile gateway up -d   # 追加�
   - [x] compose 补 S3 对象存储（RustFS）+ 本地 s3rver 适配层，打通图片 / 视频上传与分片合并
   - [x] 学员端视频播放完成并回传进度，课程进度 100%，管理端统计与 H5 同步生效
   - [x] 8088 统一网关接入 PlayEdu 三端与 SurveyKing，截图入库 `docs/screenshots/`
-- [ ] 自研薄层 `integration/` 代码（下一步：统一账号 + 任务点 + 课堂互动）
+- [x] **v0.0.3 自研薄层 `integration/` 落地并验收**（2026-12-24，见 `docs/integration-acceptance.md`）：
+  - [x] 统一登录入口：复用 PlayEdu 学员/管理员账号，自动分流学员工作台与教师工作台
+  - [x] 班级与学期：建班、班级码、加/移学员、绑定/移除 PlayEdu 课程
+  - [x] 任务点：视频课时看完 / 整门课完成，实时读取 PlayEdu 学习记录判定完成
+  - [x] 课堂互动：4 位数字签到码 + 倒计时 + 出勤名单自动刷新 + 随机选人
+  - [x] 统一学情事件表 `learn_event` 与双端动态流、媒体代理、移动端适配
+  - [x] 接入 compose（core 服务 `integration`）与网关 `portal.study.localhost`、导航页
+  - [x] `scripts/seed-demo.py` 幂等演示数据脚本；截图入库 `docs/screenshots/hub-*.png`
+- [ ] 自研薄层下一步：课程 ↔ 考试绑定（SurveyKing）、考试类任务点、SurveyKing 单点登录、二维码/抢答/投票签到、学情预警
 - [ ] 生产化：MySQL 替代 SurveyKing H2、HTTPS、域名、备份脚本
 - [ ] 在 Docker 环境实测 compose（含 RustFS）与 kkFileView / SRS / LiveKit / RAGFlow / ruoyi-vue-pro
 

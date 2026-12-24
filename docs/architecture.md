@@ -34,11 +34,11 @@
 | 直播推流 / 录播 / 连麦 | SRS + LiveKit | 现成可搭 |
 | AI 助教知识库 / 文档问答 | RAGFlow | 现成可搭 |
 | 后台权限 / 多租户 / 代码生成 | ruoyi-vue-pro | 可选脚手架 |
-| 班级与学期 | 自研薄层 | 待开发 |
-| 任务点完成规则 | 自研薄层（读 PlayEdu 学习记录） | 待开发 |
-| 签到（扫码/数字/手势/定位）、选人、抢答、投屏 | 自研薄层 | 待开发 |
-| 统一学情事件表 / 预警 / 成绩合成 | 自研薄层 | 待开发 |
-| 统一账号 / 单点登录 | 自研薄层 | 待开发 |
+| 班级与学期 | 自研薄层 integration | 已实现（v0.0.3：建班 / 班级码 / 成员 / 课程绑定） |
+| 任务点完成规则 | 自研薄层（读 PlayEdu 学习记录） | 已实现（v0.0.3：视频课时看完 / 整门课完成） |
+| 签到（扫码/数字/手势/定位）、选人、抢答、投屏 | 自研薄层 | 部分实现（v0.0.3：数字签到 + 随机选人；扫码/手势/定位、抢答、投屏待开发） |
+| 统一学情事件表 / 预警 / 成绩合成 | 自研薄层 | 部分实现（v0.0.3：learn_event 与双端动态流；预警 / 成绩合成待开发） |
+| 统一账号 / 单点登录 | 自研薄层 | 部分实现（v0.0.3：统一登录入口、复用 PlayEdu 账号与角色分流；SurveyKing 免密单点登录待做） |
 | 通知公告 / 课程群聊 | 自研或接入微信服务号 | 待开发 |
 
 ## 3. 端口规划
@@ -64,17 +64,17 @@
 - 统一 `deploy/docker-compose.yml`（core / live / gateway 三个 profile）
 - 统一网关 + 服务导航页 + 许可证台账 + 运行手册
 
-### Phase 1 · 统一账号
+### Phase 1 · 统一账号（v0.0.3 已落地登录入口与角色分流）
 - 主账号用 PlayEdu 的 `user` 表；自研 `integration` 服务维护映射表 `integration_user_link`。
 - 登录态：PlayEdu 用 sa-token JWT；SurveyKing 用 `sk.security.jwt`。集成服务用两套密钥双边签发，或做 OAuth2 授权码代理登录。
 - 入口统一走网关子域名，登录后写共享 Cookie（同父域 `.study.localhost`）。
 
-### Phase 2 · 课程 ↔ 考试绑定
+### Phase 2 · 课程 ↔ 考试绑定（待开发）
 - 表 `integration_course_exam(course_id, exam_project_id, publish_at, due_at)`。
 - 教师在 PlayEdu 课程页点「创建考试」→ 集成服务调用 SurveyKing 项目接口建卷并回填 ID。
 - 学生从课程进入考试；交卷后 SurveyKing 回调集成服务，把成绩写入 `integration_grade`。
 
-### Phase 3 · 任务点与统一学情
+### Phase 3 · 任务点与统一学情（v0.0.3 已落地任务点判定与 learn_event）
 - 任务点规则表 `course_task_point(course_id, source, source_id, rule)`：
   - `source = playedu_hour`：视频看到 90% / 学习时长达标
   - `source = surveyking_exam`：交卷且 ≥ 及格分
@@ -82,7 +82,7 @@
   - `source = classroom`：签到 / 随堂测参与
 - 所有行为写入统一事件表 `learn_event`，学情大盘、预警、成绩合成只读这张表。
 
-### Phase 4 · 课堂互动薄层
+### Phase 4 · 课堂互动薄层（v0.0.3 已落地数字签到与随机选人）
 - 独立模块（建议 Spring Boot + WebSocket 或 Node/Go 轻服务），不侵入 PlayEdu。
 - 能力：4 种签到（二维码/数字/手势/定位）、随机选人、抢答、投票（复用 SurveyKing 问卷）、随堂测（复用 SurveyKing 题库）、分组、投屏端。
 - 每次活动一个 session 状态机；投屏端只是同一 session 的只读视图。
@@ -131,6 +131,13 @@ CREATE TABLE learn_event (
   KEY idx_event_type_time (event_type, occurred_at)
 );
 ```
+
+### 已落地实现（v0.0.3）
+
+- 服务代码：`integration/server/src/index.js`（Node 22 + Express + MySQL，端口 9705）；前端 `integration/web/`
+- 网关入口：`portal.study.localhost:8088`（compose 服务名 `integration`）
+- 自动建表：`integration_class`、`integration_class_member`、`integration_class_course`、`integration_task_point`、`integration_signin`、`integration_signin_record`、`learn_event`（均在 `playedu` 库，与 PlayEdu 同库不同表）
+- 接口与验收细节见 `integration/README.md`、`docs/integration-acceptance.md`
 
 ## 6. 已知缺口与风险
 

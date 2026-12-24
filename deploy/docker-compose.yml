@@ -2,13 +2,13 @@
 #
 # 快速使用：
 #   cd deploy && cp .env.example .env
-#   docker compose --profile core up -d --build              # 核心：mysql + s3(rustfs) + playedu + surveyking + kkfileview
+#   docker compose --profile core up -d --build              # 核心：mysql + s3(rustfs) + playedu + integration + surveyking + kkfileview
 #   docker compose --profile core --profile live up -d       # 追加直播：srs + livekit
 #   docker compose --profile core --profile live --profile gateway up -d   # 追加统一网关 :8088
 #
 # 说明：
 # - RAGFlow、ruoyi-vue-pro 体量大、依赖多，不放进本文件，按 docs/runbook.md 用各自官方 compose 单独启动。
-# - 所有服务都在同一个默认网络内，服务间用服务名互访（mysql / s3 / playedu / surveyking / kkfileview / srs / livekit）。
+# - 所有服务都在同一个默认网络内，服务间用服务名互访（mysql / s3 / playedu / integration / surveyking / kkfileview / srs / livekit）。
 # - PlayEdu 的视频/图片上传依赖 S3 协议对象存储，由 core 里的 s3(RustFS) 提供；首次进入管理后台需在「系统设置 → S3存储」填入 .env 中的 S3_* 配置。
 
 name: xuexitong-platform
@@ -109,6 +109,37 @@ services:
       - "${PLAYEDU_PC_PORT:-9800}:9800"
       - "${PLAYEDU_H5_PORT:-9801}:9801"
       - "${PLAYEDU_ADMIN_PORT:-9900}:9900"
+    depends_on:
+      mysql:
+        condition: service_healthy
+    logging: *default-logging
+
+  # 自研薄层：统一登录 / 班级 / 任务点 / 课堂签到 / 学情事件（Node.js + MySQL，与 PlayEdu 同库不同表）
+  integration:
+    profiles: ["core"]
+    build:
+      context: ../integration
+      dockerfile: server/Dockerfile
+    image: ${INTEGRATION_IMAGE:-integration-hub:local}
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      PORT: 9705
+      DB_HOST: mysql
+      DB_PORT: 3306
+      DB_NAME: playedu
+      DB_USER: root
+      DB_PASS: ${MYSQL_ROOT_PASSWORD}
+      PLAYEDU_API: http://playedu:9898
+      S3_PUBLIC_ENDPOINT: http://s3:9000
+      S3_BUCKET: ${S3_BUCKET:-playedu}
+      SESSION_SECRET: ${INTEGRATION_SESSION_SECRET:-change-me-hub-session-secret}
+      PLAYEDU_PC_URL: ${PUBLIC_PC_URL:-http://study.localhost:8088}
+      PLAYEDU_ADMIN_URL: ${PUBLIC_ADMIN_URL:-http://admin.study.localhost:8088}
+      PLAYEDU_H5_URL: ${PUBLIC_H5_URL:-http://h5.study.localhost:8088}
+      EXAM_URL: ${PUBLIC_EXAM_URL:-http://exam.localhost:8088}
+    ports:
+      - "${INTEGRATION_PORT:-9705}:9705"
     depends_on:
       mysql:
         condition: service_healthy

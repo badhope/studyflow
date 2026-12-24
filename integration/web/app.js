@@ -1,0 +1,820 @@
+/* 知行课堂 · 教学工作台 前端（无构建，纯 ES2020） */
+(() => {
+  'use strict';
+
+  const appEl = document.getElementById('app');
+  const toastEl = document.getElementById('toast');
+  const state = { me: null, links: null, timer: null, pickResult: null, modal: null };
+
+  // ------------------------------------------------------------------ 工具
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+  const pad = (n) => String(n).padStart(2, '0');
+  const parseDate = (s) => (s ? new Date(String(s).replace(' ', 'T')) : null);
+  const fmtClock = (s) => { const d = parseDate(s); return d ? `${pad(d.getHours())}:${pad(d.getMinutes())}` : ''; };
+  const fmtDateTime = (s) => { const d = parseDate(s); return d ? `${d.getMonth() + 1}月${d.getDate()}日 ${pad(d.getHours())}:${pad(d.getMinutes())}` : ''; };
+  const fmtDur = (sec) => {
+    sec = Number(sec || 0);
+    if (sec < 60) return `${sec} 秒`;
+    if (sec < 3600) return `${Math.floor(sec / 60)} 分 ${sec % 60} 秒`;
+    return `${(sec / 3600).toFixed(1)} 小时`;
+  };
+  const fmtDurShort = (sec) => {
+    sec = Number(sec || 0);
+    if (sec < 60) return `${sec} 秒`;
+    if (sec < 3600) return `${Math.round(sec / 60)} 分钟`;
+    return `${(sec / 3600).toFixed(1)} 小时`;
+  };
+  const greeting = () => { const h = new Date().getHours(); return h < 6 ? '夜深了' : h < 9 ? '早上好' : h < 12 ? '上午好' : h < 14 ? '中午好' : h < 18 ? '下午好' : '晚上好'; };
+  const todayText = () => { const d = new Date(); const w = ['日', '一', '二', '三', '四', '五', '六'][d.getDay()]; return `${d.getMonth() + 1} 月 ${d.getDate()} 日 · 星期${w}`; };
+  const initial = (name) => (name || '?').trim().slice(0, 1).toUpperCase();
+
+  let toastTimer = null;
+  function toast(msg, kind = '') {
+    toastEl.textContent = msg;
+    toastEl.className = `toast ${kind}`;
+    toastEl.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { toastEl.hidden = true; }, 2400);
+  }
+
+  async function api(path, { method = 'GET', body } = {}) {
+    const res = await fetch(path, {
+      method,
+      credentials: 'same-origin',
+      headers: body ? { 'Content-Type': 'application/json' } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    let data = null;
+    try { data = await res.json(); } catch { /* ignore */ }
+    if (res.status === 401 && path !== '/api/auth/login') {
+      state.me = null;
+      renderLogin();
+      throw new Error('请先登录');
+    }
+    if (!res.ok) throw new Error((data && data.error) || `请求失败（${res.status}）`);
+    return data;
+  }
+
+  function clearTimer() {
+    if (state.timer) { clearInterval(state.timer); state.timer = null; }
+  }
+  function closeModal() {
+    if (state.modal) { state.modal.remove(); state.modal = null; }
+  }
+
+  // ------------------------------------------------------------------ 顶栏
+  function topbar() {
+    const m = state.me;
+    const isTeacher = m.role === 'teacher';
+    return `
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand" id="brand-home">
+          <div class="brand-mark">知</div>
+          <div>
+            <div class="brand-name">知行课堂</div>
+            <div class="brand-sub">Teaching Hub</div>
+          </div>
+        </div>
+        <div class="topbar-spacer"></div>
+        <a class="link-btn" href="${esc(state.links.pc)}" target="_blank" rel="noopener">学习端 ↗</a>
+        ${isTeacher ? `<a class="link-btn" href="${esc(state.links.admin)}" target="_blank" rel="noopener">管理后台 ↗</a>` : `<a class="link-btn" href="${esc(state.links.exam)}" target="_blank" rel="noopener">考试系统 ↗</a>`}
+        <div class="user-chip">
+          <div class="user-avatar">${esc(initial(m.name))}</div>
+          <div class="user-meta"><b>${esc(m.name)}</b><span class="role-badge ${isTeacher ? 'teacher' : ''}">${isTeacher ? '教师' : '学员'}</span></div>
+        </div>
+        <button class="link-btn" id="logout-btn">退出</button>
+      </div>
+    </header>`;
+  }
+
+  function bindTopbar() {
+    const brand = $('#brand-home');
+    if (brand) brand.addEventListener('click', () => { location.hash = state.me.role === 'teacher' ? '#/teacher' : '#/student'; });
+    const out = $('#logout-btn');
+    if (out) out.addEventListener('click', async () => {
+      try { await api('/api/auth/logout', { method: 'POST' }); } catch { /* ignore */ }
+      state.me = null;
+      renderLogin();
+    });
+  }
+
+  function eventText(e) {
+    const who = e.userName || (e.actorRole === 'teacher' ? '教师' : '学员');
+    const p = e.payload || {};
+    switch (e.eventType) {
+      case 'login': return `${who} 登录了工作台`;
+      case 'sign_in': return `${who} 完成签到${p.title ? `「${esc(p.title)}」` : ''}`;
+      case 'signin_start': return `${who} 发起了签到${p.title ? `「${esc(p.title)}」` : ''}`;
+      case 'signin_close': return `${who} 结束了签到，出勤 ${p.count ?? '-'} 人`;
+      case 'class_create': return `${who} 创建了班级「${esc(p.name || '')}」`;
+      case 'member_add': return `${who} 添加了 ${Array.isArray(p.userIds) ? p.userIds.length : 0} 名学员`;
+      case 'course_bind': return `${who} 将课程${p.title ? `「${esc(p.title)}」` : ''}加入班级`;
+      case 'task_point_create': return `${who} 新建任务点「${esc(p.title || '')}」`;
+      case 'random_pick': return `${who} 随机选中了 ${(p.picked || []).map(esc).join('、')}`;
+      case 'course_click': return `${who} 打开了课程${e.courseTitle ? `《${esc(e.courseTitle)}》` : ''}`;
+      default: return `${who} · ${esc(e.eventType)}`;
+    }
+  }
+
+  function feedHtml(events) {
+    if (!events || !events.length) return `<div class="empty"><div class="big">·</div>暂时还没有学情动态</div>`;
+    return `<ul class="feed">${events.map((e) => `
+      <li>
+        <span class="dot ${e.actorRole === 'teacher' ? 'amber' : ''}"></span>
+        <div class="body">${eventText(e)}${e.className ? ` <span class="muted small">· ${esc(e.className)}</span>` : ''}</div>
+        <span class="time">${fmtClock(e.occurredAt)}</span>
+      </li>`).join('')}</ul>`;
+  }
+
+  // ------------------------------------------------------------------ 登录页
+  function renderLogin() {
+    clearTimer();
+    closeModal();
+    const demo = [
+      { label: '学员 · 张三', email: 'zhangsan@example.com', pwd: 'student123', kind: 'student' },
+      { label: '学员 · 李四', email: 'lisi@example.com', pwd: 'student123', kind: 'student' },
+      { label: '教师 · 管理员', email: 'admin@playedu.xyz', pwd: 'playedu', kind: 'teacher' },
+    ];
+    appEl.innerHTML = `
+    <div class="login-wrap">
+      <div class="login-card">
+        <section class="login-hero">
+          <div class="login-brand">
+            <div class="brand-mark">知</div>
+            <div>
+              <div class="brand-name" style="color:#fff">知行课堂</div>
+              <div class="brand-sub" style="color:rgba(255,255,255,.55)">Teaching Hub</div>
+            </div>
+          </div>
+          <h1>把课程、课堂与考试，<br/>收进同一个工作台</h1>
+          <p class="lead">基于 PlayEdu 与 SurveyKing 的可商用开源组合，加上自研的教学薄层：班级、任务点、课堂签到与学情事件，一处登录，处处可用。</p>
+          <div class="login-points">
+            <div class="login-point"><span class="dot">课</span><div><b>统一账号</b><span>沿用 PlayEdu 的学员与管理员账号，一个入口进入全部教学环节</span></div></div>
+            <div class="login-point"><span class="dot">务</span><div><b>任务点驱动</b><span>把视频课时与整课完成情况转成清晰的任务清单</span></div></div>
+            <div class="login-point"><span class="dot">堂</span><div><b>课堂现场</b><span>数字签到、随机选人、出勤与学情动态实时可见</span></div></div>
+          </div>
+        </section>
+        <section class="login-form">
+          <h2>登录教学工作台</h2>
+          <p class="sub">使用平台账号登录，教师与学员自动进入对应工作台</p>
+          <form id="login-form" autocomplete="off">
+            <div class="field"><label for="login-email">邮箱</label><input class="input" id="login-email" type="email" placeholder="name@example.com" required /></div>
+            <div class="field"><label for="login-password">密码</label><input class="input" id="login-password" type="password" placeholder="请输入密码" required /></div>
+            <div class="login-error" id="login-error"></div>
+            <button class="btn primary" type="submit" style="width:100%;padding:11px 14px;font-size:14px">进入工作台 →</button>
+          </form>
+          <div class="demo-accounts">
+            <div class="label">演示账号（点击自动填入）</div>
+            <div class="demo-btns">
+              ${demo.map((d, i) => `<button type="button" class="btn small" data-demo="${i}">${d.label}</button>`).join('')}
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>`;
+    $$('[data-demo]').forEach((b) => b.addEventListener('click', () => {
+      const d = demo[Number(b.dataset.demo)];
+      $('#login-email').value = d.email;
+      $('#login-password').value = d.pwd;
+      $('#login-password').focus();
+    }));
+    $('#login-form').addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const errEl = $('#login-error');
+      errEl.textContent = '';
+      const btn = ev.target.querySelector('button[type=submit]');
+      btn.disabled = true;
+      try {
+        const d = await api('/api/auth/login', { method: 'POST', body: { email: $('#login-email').value.trim(), password: $('#login-password').value } });
+        state.me = d.user;
+        state.links = d.links;
+        const target = d.user.role === 'teacher' ? '#/teacher' : '#/student';
+        if (location.hash === target) route(); else location.hash = target;
+      } catch (e) {
+        errEl.textContent = e.message || '登录失败';
+        btn.disabled = false;
+      }
+    });
+  }
+
+  // ------------------------------------------------------------------ 学员端
+  async function renderStudentHome() {
+    clearTimer();
+    try {
+      const [ov, clsData] = await Promise.all([api('/api/student/overview'), api('/api/student/classes')]);
+      const s = ov.stats;
+      const classes = clsData.classes;
+      const durationVal = s.durationSeconds < 60 ? s.durationSeconds : s.durationSeconds < 3600 ? Math.round(s.durationSeconds / 60) : (s.durationSeconds / 3600).toFixed(1);
+      const durationUnit = s.durationSeconds < 60 ? '秒' : s.durationSeconds < 3600 ? '分钟' : '小时';
+      const activeBanner = (ov.activeSignins || []).map((a) => `
+        <div class="signin-banner" data-signin-banner="${a.id}">
+          <span class="pulse"></span>
+          <div class="txt"><b>课堂签到进行中 · ${esc(a.className)}</b><span>${esc(a.title)} · 截止 ${fmtClock(a.expiresAt)}${a.signed ? ' · 你已签到 ✓' : ' · 输入老师投屏的签到码'}</span></div>
+          ${a.signed ? '<span class="tag green">已签到</span>' : `
+          <input class="input code-input" maxlength="6" placeholder="签到码" aria-label="签到码" />
+          <button class="btn warm" data-action="student-signin">立即签到</button>`}
+        </div>`).join('');
+
+      appEl.innerHTML = `
+      ${topbar()}
+      <main class="page">
+        <div class="hero">
+          <div>
+            <div class="eyebrow">学员工作台</div>
+            <h1>${greeting()}，${esc(state.me.name)}</h1>
+            <p class="sub">${todayText()} · 课程进度、任务点与课堂签到，都在这一页</p>
+          </div>
+          <div class="hero-actions">
+            <a class="btn primary" href="${esc(state.links.pc)}" target="_blank" rel="noopener">进入学习端 ↗</a>
+            <a class="btn" href="${esc(state.links.h5)}" target="_blank" rel="noopener">手机 H5 ↗</a>
+            <a class="btn" href="${esc(state.links.exam)}" target="_blank" rel="noopener">考试系统 ↗</a>
+          </div>
+        </div>
+        ${activeBanner}
+        <div class="stat-grid">
+          <div class="stat"><div class="k">在学班级</div><div class="v">${s.classCount}</div><div class="note">已加入的教学班</div></div>
+          <div class="stat"><div class="k">在学课程</div><div class="v">${s.courseCount}</div><div class="note">平均进度 ${s.avgProgress}%</div></div>
+          <div class="stat"><div class="k">任务点完成</div><div class="v">${s.taskDone}<small>/ ${s.taskTotal}</small></div><div class="note">${s.taskTotal ? Math.round((s.taskDone / s.taskTotal) * 100) : 0}% 已完成</div></div>
+          <div class="stat accent"><div class="k">累计学习时长</div><div class="v">${durationVal}<small>${durationUnit}</small></div><div class="note">课堂签到 ${s.signinCount} 次</div></div>
+        </div>
+        <div class="grid-2">
+          <section>
+            <div class="section-title">我的班级 <span class="count">${classes.length}</span></div>
+            ${classes.length ? `<div class="class-grid">${classes.map((c) => {
+              const pct = c.taskTotal ? Math.round((c.taskDone / c.taskTotal) * 100) : 0;
+              return `<div class="class-card">
+                <div class="flex items-center justify-between"><h3>${esc(c.name)}</h3><span class="tag teal">${esc(c.term || '本学期')}</span></div>
+                <div class="meta"><span>任课教师：${esc(c.teacher_name || '—')}</span><span>·</span><span>${c.member_count} 名学员</span></div>
+                <div class="nums"><span><b>${c.course_count}</b>门课程</span><span><b>${c.taskDone}</b>/ ${c.taskTotal} 个任务点</span></div>
+                <div class="bar-row"><div class="bar"><i style="width:${pct}%"></i></div><span class="pct">${pct}%</span></div>
+                <div class="foot"><span class="muted small">点击进入班级查看课程</span><button class="btn small primary" data-class-id="${c.id}">进入班级 →</button></div>
+              </div>`;
+            }).join('')}</div>` : `<div class="card"><div class="empty"><div class="big">◌</div>还没有加入班级<br/><span class="small">请联系任课教师将你加入教学班</span></div></div>`}
+          </section>
+          <aside class="stack">
+            <div class="card">
+              <div class="card-head"><h2>快捷入口</h2><span class="hint">新窗口打开</span></div>
+              <div class="stack">
+                <a class="btn" style="width:100%;justify-content:space-between" href="${esc(state.links.pc)}" target="_blank" rel="noopener"><span>PC 学习端 · 看课 / 看视频</span><span>↗</span></a>
+                <a class="btn" style="width:100%;justify-content:space-between" href="${esc(state.links.h5)}" target="_blank" rel="noopener"><span>手机 H5 · 随身学习</span><span>↗</span></a>
+                <a class="btn" style="width:100%;justify-content:space-between" href="${esc(state.links.exam)}" target="_blank" rel="noopener"><span>SurveyKing · 考试与题库</span><span>↗</span></a>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-head"><h2>我的动态</h2><span class="hint">最近 8 条</span></div>
+              ${feedHtml(ov.events)}
+            </div>
+          </aside>
+        </div>
+      </main>`;
+      bindTopbar();
+      $$('[data-class-id]').forEach((b) => b.addEventListener('click', () => { location.hash = `#/student/class/${b.dataset.classId}`; }));
+      $$('[data-action="student-signin"]').forEach((b) => b.addEventListener('click', async () => {
+        const input = b.parentElement.querySelector('input');
+        const code = (input.value || '').trim();
+        if (!code) { toast('请输入签到码', 'error'); return; }
+        b.disabled = true;
+        try {
+          const d = await api('/api/student/signin', { method: 'POST', body: { code } });
+          toast(d.already ? '你已签到过，无需重复签到' : `签到成功：${d.title}`, 'ok');
+          renderStudentHome();
+        } catch (e) { toast(e.message, 'error'); b.disabled = false; }
+      }));
+    } catch (e) {
+      if (state.me) appEl.innerHTML = `${topbar()}<main class="page"><div class="card"><div class="empty">${esc(e.message)}</div></div></main>`;
+    }
+  }
+
+  async function renderStudentClass(id) {
+    clearTimer();
+    try {
+      const d = await api(`/api/student/classes/${id}`);
+      const cls = d.cls;
+      const activeSignins = d.signins.filter((s) => s.active);
+      const banners = activeSignins.map((s) => `
+        <div class="signin-banner">
+          <span class="pulse"></span>
+          <div class="txt"><b>课堂签到进行中 · ${esc(s.title)}</b><span>截止 ${fmtClock(s.expiresAt || s.expires_at)}${s.signed ? ' · 你已签到 ✓' : ' · 输入老师投屏的签到码'}</span></div>
+          ${s.signed ? '<span class="tag green">已签到</span>' : `<input class="input code-input" maxlength="6" placeholder="签到码" aria-label="签到码" /><button class="btn warm" data-action="student-signin">立即签到</button>`}
+        </div>`).join('');
+
+      appEl.innerHTML = `
+      ${topbar()}
+      <main class="page">
+        <button class="back-link" id="back-home">← 返回工作台</button>
+        <div class="hero">
+          <div>
+            <div class="eyebrow">班级空间</div>
+            <h1>${esc(cls.name)}</h1>
+            <p class="sub">${esc(cls.term || '本学期')} · 任课教师 ${esc(cls.teacher_name || '—')} · ${cls.member_count} 名学员</p>
+          </div>
+          <div class="hero-actions"><a class="btn primary" href="${esc(state.links.pc)}" target="_blank" rel="noopener">进入学习端 ↗</a></div>
+        </div>
+        ${banners}
+        <div class="grid-2">
+          <section>
+            <div class="section-title">班级课程 <span class="count">${d.courses.length}</span></div>
+            ${d.courses.length ? d.courses.map((c) => `
+              <article class="course-card">
+                <div class="course-cover">
+                  ${c.coverUrl ? `<img src="${esc(c.coverUrl)}" alt="" onerror="this.remove()" />` : ''}
+                  <span class="tag">${c.is_required ? '必修' : '选修'}</span>
+                  ${c.coverUrl ? '' : `<span class="t">${esc(c.title)}</span>`}
+                </div>
+                <div class="course-body">
+                  <p class="desc">${esc(c.short_desc || '')}</p>
+                  <div class="bar-row"><div class="bar"><i style="width:${c.progress.percent}%"></i></div><span class="pct">${c.progress.percent}%</span></div>
+                  <div class="flex items-center gap8 mt8 small muted"><span>已完成 ${c.progress.finishedCount} / ${c.progress.hourCount} 课时</span>${c.progress.isFinished ? '<span class="tag green">已学完</span>' : ''}</div>
+                  ${c.taskPoints.length ? `<div class="tp-list">${c.taskPoints.map((t) => `<span class="tp-chip ${t.done ? 'done' : 'pending'}">${t.done ? '✓' : '○'} ${esc(t.title)}</span>`).join('')}</div>` : ''}
+                  <ul class="hour-list">
+                    ${c.hours.map((h, idx) => `<li>
+                      <span class="ic ${h.finished ? 'done' : ''}">${h.finished ? '✓' : idx + 1}</span>
+                      <span class="name">${esc(h.title)}</span>
+                      <span class="dur">${fmtDur(h.duration)}</span>
+                    </li>`).join('')}
+                  </ul>
+                  <div class="course-foot">
+                    <span class="small muted">${c.taskPoints.length ? `任务点 ${c.taskPoints.filter((t) => t.done).length}/${c.taskPoints.length} 已完成` : '本课程暂未设置任务点'}</span>
+                    <button class="btn primary" data-open-course="${c.id}" data-href="${esc(c.href)}">去学习 →</button>
+                  </div>
+                </div>
+              </article>`).join('') : `<div class="card"><div class="empty"><div class="big">◌</div>老师还没有为班级添加课程</div></div>`}
+          </section>
+          <aside class="stack">
+            <div class="card">
+              <div class="card-head"><h2>签到记录</h2><span class="hint">最近 10 次</span></div>
+              ${d.signins.length ? `<table class="table">
+                <thead><tr><th>签到</th><th>时间</th><th>状态</th></tr></thead>
+                <tbody>${d.signins.map((s) => `<tr>
+                  <td><b>${esc(s.title)}</b></td>
+                  <td class="muted">${fmtDateTime(s.created_at)}</td>
+                  <td>${s.signed ? '<span class="tag green">已签到</span>' : s.active ? '<span class="tag amber">进行中</span>' : '<span class="tag grey">未签到</span>'}</td>
+                </tr>`).join('')}</tbody>
+              </table>` : `<div class="empty"><div class="big">◌</div>暂无签到记录</div>`}
+            </div>
+            <div class="card">
+              <div class="card-head"><h2>学习提示</h2></div>
+              <p class="small muted" style="line-height:1.9">· 视频课时需要看完（进度 100%）才会被计入任务点；<br/>· 点「去学习」会在学习端打开对应课程；<br/>· 老师发起签到时，输入投屏上的签到码即可完成签到。</p>
+            </div>
+          </aside>
+        </div>
+      </main>`;
+      bindTopbar();
+      $('#back-home').addEventListener('click', () => { location.hash = '#/student'; });
+      $$('[data-open-course]').forEach((b) => b.addEventListener('click', () => {
+        const cid = Number(b.dataset.openCourse);
+        api('/api/student/events', { method: 'POST', body: { eventType: 'course_click', courseId: cid, classId: Number(id) } }).catch(() => {});
+        window.open(b.dataset.href, '_blank', 'noopener');
+      }));
+      $$('[data-action="student-signin"]').forEach((b) => b.addEventListener('click', async () => {
+        const input = b.parentElement.querySelector('input');
+        const code = (input.value || '').trim();
+        if (!code) { toast('请输入签到码', 'error'); return; }
+        b.disabled = true;
+        try {
+          const r = await api('/api/student/signin', { method: 'POST', body: { code } });
+          toast(r.already ? '你已签到过，无需重复签到' : `签到成功：${r.title}`, 'ok');
+          renderStudentClass(id);
+        } catch (e) { toast(e.message, 'error'); b.disabled = false; }
+      }));
+    } catch (e) {
+      if (state.me) appEl.innerHTML = `${topbar()}<main class="page"><button class="back-link" id="back-home">← 返回工作台</button><div class="card"><div class="empty">${esc(e.message)}</div></div></main>`;
+      const b = $('#back-home'); if (b) b.addEventListener('click', () => { location.hash = '#/student'; });
+    }
+  }
+
+  // ------------------------------------------------------------------ 教师端
+  async function renderTeacherHome() {
+    clearTimer();
+    try {
+      const d = await api('/api/teacher/overview');
+      const s = d.stats;
+      appEl.innerHTML = `
+      ${topbar()}
+      <main class="page">
+        <div class="hero">
+          <div>
+            <div class="eyebrow">教师工作台</div>
+            <h1>${greeting()}，${esc(state.me.name)}</h1>
+            <p class="sub">${todayText()} · 管理班级、发布签到、跟踪任务点完成情况</p>
+          </div>
+          <div class="hero-actions">
+            <button class="btn primary" id="toggle-new-class">＋ 新建班级</button>
+            <a class="btn" href="${esc(state.links.admin)}" target="_blank" rel="noopener">管理后台 ↗</a>
+          </div>
+        </div>
+        <div class="card hidden" id="new-class-card" style="margin-bottom:18px">
+          <div class="card-head"><h2>新建教学班</h2><span class="hint">创建后可在班级里添加学员、课程与任务点</span></div>
+          <form id="new-class-form" class="inline-form">
+            <input class="input" id="class-name" placeholder="班级名称，例如：2026 秋季 Python 1 班" style="min-width:260px;flex:1" required />
+            <select class="input" id="class-term" style="width:170px">
+              <option value="2026 秋季学期">2026 秋季学期</option>
+              <option value="2026 春季学期">2026 春季学期</option>
+              <option value="2027 春季学期">2027 春季学期</option>
+            </select>
+            <button class="btn primary" type="submit">创建班级</button>
+          </form>
+        </div>
+        <div class="stat-grid cols-5">
+          <div class="stat"><div class="k">教学班级</div><div class="v">${s.classCount}</div><div class="note">我创建的班级</div></div>
+          <div class="stat"><div class="k">学员人次</div><div class="v">${s.studentCount}</div><div class="note">各班级成员合计</div></div>
+          <div class="stat"><div class="k">绑定课程</div><div class="v">${s.courseCount}</div><div class="note">来自 PlayEdu 课程库</div></div>
+          <div class="stat"><div class="k">课堂签到</div><div class="v">${s.signinCount}</div><div class="note">今日已签到 ${s.signinToday} 人次</div></div>
+          <div class="stat accent"><div class="k">任务点完成率</div><div class="v">${s.taskCompletionRate}<small>%</small></div><div class="note">全部班级平均</div></div>
+        </div>
+        <div class="grid-2">
+          <section>
+            <div class="section-title">我的班级 <span class="count">${d.classes.length}</span></div>
+            ${d.classes.length ? `<div class="class-grid">${d.classes.map((c) => `
+              <div class="class-card">
+                <div class="flex items-center justify-between"><h3>${esc(c.name)}</h3><span class="tag teal">${esc(c.term || '本学期')}</span></div>
+                <div class="meta"><span>班级码</span><span class="code-chip">${esc(c.inviteCode)}</span></div>
+                <div class="nums"><span><b>${c.member_count}</b>名学员</span><span><b>${c.course_count}</b>门课程</span><span><b>${c.signin_count}</b>次签到</span></div>
+                <div class="foot"><span class="muted small">创建于 ${fmtDateTime(c.created_at)}</span><button class="btn small primary" data-class-id="${c.id}">进入管理 →</button></div>
+              </div>`).join('')}</div>` : `<div class="card"><div class="empty"><div class="big">◌</div>还没有教学班<br/><span class="small">点击右上角「新建班级」开始</span></div></div>`}
+          </section>
+          <aside class="stack">
+            <div class="card">
+              <div class="card-head"><h2>全站学情动态</h2><span class="hint">最近 12 条</span></div>
+              ${feedHtml(d.events)}
+            </div>
+          </aside>
+        </div>
+      </main>`;
+      bindTopbar();
+      $('#toggle-new-class').addEventListener('click', () => {
+        const card = $('#new-class-card');
+        card.classList.toggle('hidden');
+        if (!card.classList.contains('hidden')) $('#class-name').focus();
+      });
+      $('#new-class-form').addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        try {
+          const name = $('#class-name').value.trim();
+          if (!name) return;
+          const r = await api('/api/teacher/classes', { method: 'POST', body: { name, term: $('#class-term').value } });
+          toast(`班级「${r.class.name}」已创建`, 'ok');
+          renderTeacherHome();
+        } catch (e) { toast(e.message, 'error'); }
+      });
+      $$('[data-class-id]').forEach((b) => b.addEventListener('click', () => { location.hash = `#/teacher/class/${b.dataset.classId}`; }));
+    } catch (e) {
+      if (state.me) appEl.innerHTML = `${topbar()}<main class="page"><div class="card"><div class="empty">${esc(e.message)}</div></div></main>`;
+    }
+  }
+
+  async function openStudentPicker(classId, existingIds, onDone) {
+    try {
+      const d = await api('/api/teacher/users');
+      const users = d.users;
+      const mask = document.createElement('div');
+      mask.className = 'modal-mask';
+      mask.innerHTML = `
+        <div class="modal" role="dialog" aria-modal="true">
+          <div class="modal-head"><h3>添加学员到班级</h3><button class="link-btn" data-close>关闭</button></div>
+          <div class="modal-body">
+            <input class="input small mb12" id="picker-search" placeholder="搜索姓名或邮箱" />
+            <div id="picker-list">
+              ${users.length ? users.map((u) => {
+                const exists = existingIds.includes(u.id);
+                return `<label class="check-row ${exists ? 'disabled' : ''}">
+                  <input type="checkbox" value="${u.id}" ${exists ? 'disabled checked' : ''} data-name="${esc(u.name)}" data-email="${esc(u.email)}" />
+                  <span class="av person"><span class="av">${esc(initial(u.name))}</span></span>
+                  <span class="grow"><b>${esc(u.name)}</b><span class="muted small" style="display:block">${esc(u.email)}</span></span>
+                  ${exists ? '<span class="tag grey">已在班级</span>' : ''}
+                </label>`;
+              }).join('') : '<div class="empty">暂无可添加的学员</div>'}
+            </div>
+          </div>
+          <div class="modal-foot"><button class="btn" data-close>取消</button><button class="btn primary" id="picker-confirm">添加到班级</button></div>
+        </div>`;
+      document.body.appendChild(mask);
+      state.modal = mask;
+      const close = () => closeModal();
+      $$('[data-close]', mask).forEach((b) => b.addEventListener('click', close));
+      mask.addEventListener('click', (ev) => { if (ev.target === mask) close(); });
+      $('#picker-search', mask).addEventListener('input', (ev) => {
+        const kw = ev.target.value.trim().toLowerCase();
+        $$('#picker-list .check-row', mask).forEach((row) => {
+          const cb = row.querySelector('input');
+          const hit = !kw || cb.dataset.name.toLowerCase().includes(kw) || cb.dataset.email.toLowerCase().includes(kw);
+          row.style.display = hit ? '' : 'none';
+        });
+      });
+      $('#picker-confirm', mask).addEventListener('click', async () => {
+        const ids = $$('#picker-list input[type=checkbox]:not(:disabled):checked', mask).map((cb) => Number(cb.value));
+        if (!ids.length) { toast('请至少勾选一名学员', 'error'); return; }
+        try {
+          const r = await api(`/api/teacher/classes/${classId}/members`, { method: 'POST', body: { userIds: ids } });
+          close();
+          toast(`已添加 ${r.added} 名学员`, 'ok');
+          onDone();
+        } catch (e) { toast(e.message, 'error'); }
+      });
+      // 弹窗内搜索框需要允许输入：阻止点击冒泡关闭
+      mask.querySelector('.modal').addEventListener('click', (ev) => ev.stopPropagation());
+    } catch (e) { toast(e.message, 'error'); }
+  }
+
+  async function renderTeacherClass(id) {
+    clearTimer();
+    let d;
+    try {
+      [d] = await Promise.all([api(`/api/teacher/classes/${id}`), api('/api/teacher/courses').then((r) => { state.allCourses = r.courses; })]);
+    } catch (e) {
+      if (state.me) appEl.innerHTML = `${topbar()}<main class="page"><button class="back-link" id="back-home">← 返回工作台</button><div class="card"><div class="empty">${esc(e.message)}</div></div></main>`;
+      const b = $('#back-home'); if (b) b.addEventListener('click', () => { location.hash = '#/teacher'; });
+      return;
+    }
+    const cls = d.cls;
+    const allCourses = state.allCourses || [];
+    const boundIds = d.courses.map((c) => c.id);
+    const available = allCourses.filter((c) => !boundIds.includes(c.id));
+    const active = d.signins.find((s) => s.active);
+    const latest = d.signins[0];
+    const pickNames = state.pickResult && state.pickResult.classId === Number(id) ? state.pickResult.names : null;
+    const memberTotal = d.members.length;
+
+    appEl.innerHTML = `
+    ${topbar()}
+    <main class="page">
+      <button class="back-link" id="back-home">← 返回工作台</button>
+      <div class="hero">
+        <div>
+          <div class="eyebrow">班级管理</div>
+          <h1>${esc(cls.name)}</h1>
+          <p class="sub">${esc(cls.term || '本学期')} · 班级码 <span class="code-chip">${esc(cls.inviteCode)}</span> · ${memberTotal} 名学员 · ${d.courses.length} 门课程 · ${d.taskPoints.length} 个任务点</p>
+        </div>
+        <div class="hero-actions"><button class="btn" id="back-top">返回班级列表</button></div>
+      </div>
+      <div class="grid-2">
+        <section class="stack">
+          <div class="card">
+            <div class="card-head">
+              <h2>班级学员 <span class="muted small" style="font-family:var(--sans)">${memberTotal}</span></h2>
+              <button class="btn small primary" id="add-member-btn">＋ 添加学员</button>
+            </div>
+            ${d.members.length ? `<table class="table">
+              <thead><tr><th>学员</th><th>任务点</th><th>签到</th><th style="width:64px"></th></tr></thead>
+              <tbody>${d.members.map((m) => {
+                const pct = m.taskTotal ? Math.round((m.doneCount / m.taskTotal) * 100) : 0;
+                return `<tr>
+                  <td><div class="person"><span class="av">${esc(initial(m.name))}</span><div><b>${esc(m.name)}</b><span>${esc(m.email)}</span></div></div></td>
+                  <td style="min-width:130px"><div class="bar-row"><div class="bar"><i style="width:${pct}%"></i></div><span class="pct">${m.doneCount}/${m.taskTotal}</span></div></td>
+                  <td>${m.signinCount} 次</td>
+                  <td><button class="link-btn small" data-action="remove-member" data-uid="${m.id}" data-name="${esc(m.name)}" style="color:var(--red)">移除</button></td>
+                </tr>`;
+              }).join('')}</tbody>
+            </table>` : `<div class="empty"><div class="big">◌</div>还没有学员，点击右上角「添加学员」</div>`}
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>课程与任务点</h2>
+              <span class="hint">任务点 = 学员必须完成的学习目标</span>
+            </div>
+            ${d.courses.length ? d.courses.map((c) => `
+              <div class="course-card" style="margin-bottom:14px">
+                <div class="course-cover" style="height:96px">
+                  ${c.coverUrl ? `<img src="${esc(c.coverUrl)}" alt="" onerror="this.remove()" />` : `<span class="t" style="font-size:18px">${esc(c.title)}</span>`}
+                </div>
+                <div class="course-body">
+                  <div class="flex items-center justify-between gap8 wrap">
+                    <span class="small muted">${c.hours.length} 个课时 · 共 ${fmtDurShort(c.hours.reduce((a, h) => a + Number(h.duration || 0), 0))}</span>
+                    <div class="flex gap8">
+                      <button class="btn small" data-action="add-tp" data-course="${c.id}" data-source="playedu_course" data-source-id="${c.id}">＋ 整门课完成</button>
+                      <button class="btn small" data-action="remove-course" data-cid="${c.id}" data-title="${esc(c.title)}" style="color:var(--red)">移除课程</button>
+                    </div>
+                  </div>
+                  ${c.taskPoints.length ? `<div class="tp-list">${c.taskPoints.map((t) => `<span class="tp-chip">${esc(t.title)} <button data-action="remove-tp" data-id="${t.id}" title="删除任务点">×</button></span>`).join('')}</div>` : '<div class="small muted mt8">暂未设置任务点：点击某课时右侧「设为任务点」</div>'}
+                  <ul class="hour-list">
+                    ${c.hours.map((h, idx) => `<li>
+                      <span class="ic">${idx + 1}</span>
+                      <span class="name">${esc(h.title)}</span>
+                      <span class="dur">${fmtDur(h.duration)}</span>
+                      <button class="btn small" data-action="add-tp" data-course="${c.id}" data-source="playedu_hour" data-source-id="${h.id}">设为任务点</button>
+                    </li>`).join('')}
+                  </ul>
+                </div>
+              </div>`).join('') : `<div class="empty"><div class="big">◌</div>还没有绑定课程</div>`}
+            <div class="inline-form mt12" style="padding-top:12px;border-top:1px dashed var(--line)">
+              <select class="input small" id="course-select" style="flex:1;min-width:200px">
+                ${available.length ? available.map((c) => `<option value="${c.id}">${esc(c.title)}（${c.hours.length} 课时）</option>`).join('') : '<option value="">课程库中的课程已全部绑定</option>'}
+              </select>
+              <button class="btn primary small" id="add-course-btn" ${available.length ? '' : 'disabled'}>＋ 添加课程</button>
+            </div>
+          </div>
+        </section>
+
+        <aside class="stack">
+          <div class="card">
+            <div class="card-head"><h2>课堂签到</h2><span class="hint">数字签到码 · 限时有效</span></div>
+            ${active ? `
+              <div class="signin-live" id="signin-live" data-signin-id="${active.id}">
+                <div class="top"><span>${esc(active.title)}</span><span>剩余 <b id="signin-countdown">--:--</b></span></div>
+                <div class="code-big" id="signin-code">${esc(active.code)}</div>
+                <div class="code-note">请学员在工作台输入以上签到码</div>
+                <div class="attend">
+                  <div class="flex justify-between"><span>已签到 <b id="attend-count">${active.signedCount}</b> / ${memberTotal} 人</span><span class="muted small" style="color:rgba(243,239,227,.6)">每 3 秒自动刷新</span></div>
+                  <div class="names mt8" id="attend-names">${active.records.length ? active.records.map((r) => esc(r.name)).join('、') : '还没有人签到'}</div>
+                </div>
+                <div class="actions">
+                  <button class="btn warm" id="pick-btn" style="flex:1">随机选人</button>
+                  <button class="btn" id="close-signin" style="flex:1">结束签到</button>
+                </div>
+              </div>` : `
+              <form id="signin-form" class="stack">
+                <div class="inline-form">
+                  <input class="input small" id="signin-title" placeholder="签到标题，例如：第 3 周课堂签到" style="flex:1;min-width:150px" value="课堂签到" />
+                  <select class="input small" id="signin-duration" style="width:110px">
+                    <option value="5">5 分钟</option><option value="10">10 分钟</option><option value="15">15 分钟</option><option value="30">30 分钟</option>
+                  </select>
+                </div>
+                <button class="btn primary" type="submit" style="width:100%">发起课堂签到</button>
+                ${latest ? `<div class="small muted">上次签到：${esc(latest.title)} · ${fmtDateTime(latest.created_at)} · 出勤 ${latest.signedCount}/${memberTotal}</div>` : ''}
+              </form>`}
+            ${pickNames ? `<div class="pick-result"><div class="small muted">随机选人结果</div><div class="name">${pickNames.map(esc).join('、')}</div><div class="note">已记录到学情事件</div></div>` : ''}
+            ${d.signins.length ? `<div style="margin-top:14px;padding-top:12px;border-top:1px dashed var(--line)">
+              <div class="small muted mb8">签到记录</div>
+              <table class="table">
+                <thead><tr><th>签到</th><th>时间</th><th>出勤</th></tr></thead>
+                <tbody>${d.signins.map((s) => `<tr><td>${esc(s.title)} <span class="code-chip">${esc(s.code)}</span></td><td class="muted">${fmtDateTime(s.created_at)}</td><td>${s.signedCount}/${memberTotal}${s.active ? ' <span class="tag amber">进行中</span>' : ''}</td></tr>`).join('')}</tbody>
+              </table>
+            </div>` : ''}
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h2>学情动态</h2><span class="hint">最近 20 条</span></div>
+            ${feedHtml(d.events)}
+          </div>
+        </aside>
+      </div>
+    </main>`;
+
+    bindTopbar();
+    $('#back-home').addEventListener('click', () => { location.hash = '#/teacher'; });
+    $('#back-top').addEventListener('click', () => { location.hash = '#/teacher'; });
+
+    // 添加学员
+    $('#add-member-btn').addEventListener('click', () => {
+      openStudentPicker(Number(id), d.members.map((m) => m.id), () => renderTeacherClass(id));
+    });
+
+    // 移除学员
+    $$('[data-action="remove-member"]').forEach((b) => b.addEventListener('click', async () => {
+      if (!confirm(`确定把 ${b.dataset.name} 移出班级吗？`)) return;
+      try {
+        await api(`/api/teacher/classes/${id}/members/${b.dataset.uid}`, { method: 'DELETE' });
+        toast('已移除学员', 'ok');
+        renderTeacherClass(id);
+      } catch (e) { toast(e.message, 'error'); }
+    }));
+
+    // 添加课程
+    $('#add-course-btn').addEventListener('click', async () => {
+      const sel = $('#course-select');
+      if (!sel.value) return;
+      try {
+        await api(`/api/teacher/classes/${id}/courses`, { method: 'POST', body: { courseId: Number(sel.value) } });
+        toast('课程已加入班级', 'ok');
+        renderTeacherClass(id);
+      } catch (e) { toast(e.message, 'error'); }
+    });
+
+    // 移除课程
+    $$('[data-action="remove-course"]').forEach((b) => b.addEventListener('click', async () => {
+      if (!confirm(`确定将《${b.dataset.title}》移出班级吗？其任务点也会一并删除。`)) return;
+      try {
+        await api(`/api/teacher/classes/${id}/courses/${b.dataset.cid}`, { method: 'DELETE' });
+        toast('已移除课程', 'ok');
+        renderTeacherClass(id);
+      } catch (e) { toast(e.message, 'error'); }
+    }));
+
+    // 添加/删除任务点
+    $$('[data-action="add-tp"]').forEach((b) => b.addEventListener('click', async () => {
+      try {
+        await api(`/api/teacher/classes/${id}/task-points`, {
+          method: 'POST',
+          body: { courseId: Number(b.dataset.course), source: b.dataset.source, sourceId: Number(b.dataset.sourceId) },
+        });
+        toast('任务点已添加', 'ok');
+        renderTeacherClass(id);
+      } catch (e) { toast(e.message, 'error'); }
+    }));
+    $$('[data-action="remove-tp"]').forEach((b) => b.addEventListener('click', async () => {
+      try {
+        await api(`/api/teacher/task-points/${b.dataset.id}`, { method: 'DELETE' });
+        toast('任务点已删除', 'ok');
+        renderTeacherClass(id);
+      } catch (e) { toast(e.message, 'error'); }
+    }));
+
+    // 发起签到
+    const sf = $('#signin-form');
+    if (sf) sf.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      try {
+        const r = await api(`/api/teacher/classes/${id}/signins`, {
+          method: 'POST',
+          body: { title: $('#signin-title').value.trim() || '课堂签到', durationMin: Number($('#signin-duration').value) },
+        });
+        toast(`签到已发起，签到码 ${r.signin.code}`, 'ok');
+        renderTeacherClass(id);
+      } catch (e) { toast(e.message, 'error'); }
+    });
+
+    // 随机选人
+    const pickBtn = $('#pick-btn');
+    if (pickBtn) pickBtn.addEventListener('click', async () => {
+      pickBtn.disabled = true;
+      try {
+        const r = await api(`/api/teacher/classes/${id}/pick`, { method: 'POST', body: { count: 1 } });
+        state.pickResult = { classId: Number(id), names: r.picked.map((p) => p.name) };
+        renderTeacherClass(id);
+      } catch (e) { toast(e.message, 'error'); pickBtn.disabled = false; }
+    });
+
+    // 结束签到
+    const closeBtn = $('#close-signin');
+    if (closeBtn) closeBtn.addEventListener('click', async () => {
+      const live = $('#signin-live');
+      try {
+        await api(`/api/teacher/signins/${live.dataset.signinId}/close`, { method: 'POST' });
+        toast('签到已结束', 'ok');
+        renderTeacherClass(id);
+      } catch (e) { toast(e.message, 'error'); }
+    });
+
+    // 活跃签到：倒计时 + 轮询出勤
+    if (active) {
+      const live = $('#signin-live');
+      const signinId = Number(live.dataset.signinId);
+      const expiresAt = parseDate(active.expires_at).getTime();
+      const updateCountdown = () => {
+        const left = Math.max(0, Math.floor((expiresAt - Date.now()) / 1000));
+        const el = $('#signin-countdown');
+        if (el) el.textContent = `${pad(Math.floor(left / 60))}:${pad(left % 60)}`;
+        if (left <= 0) { clearTimer(); renderTeacherClass(id); }
+      };
+      updateCountdown();
+      let tick = 0;
+      state.timer = setInterval(async () => {
+        tick += 1;
+        updateCountdown();
+        if (tick % 3 !== 0) return;
+        try {
+          const r = await api(`/api/teacher/signins/${signinId}`);
+          const s = r.signin;
+          const cnt = $('#attend-count');
+          const names = $('#attend-names');
+          if (cnt) cnt.textContent = s.signedCount;
+          if (names) names.textContent = s.records.length ? s.records.map((x) => x.name).join('、') : '还没有人签到';
+          if (!s.active) { clearTimer(); renderTeacherClass(id); }
+        } catch { /* ignore polling errors */ }
+      }, 1000);
+    }
+  }
+
+  // ------------------------------------------------------------------ 路由
+  function renderChromeError(msg) {
+    appEl.innerHTML = `${topbar()}<main class="page"><div class="card"><div class="empty"><div class="big">!</div>${esc(msg)}</div></div></main>`;
+    bindTopbar();
+  }
+
+  function route() {
+    clearTimer();
+    closeModal();
+    if (!state.me) { renderLogin(); return; }
+    const hash = location.hash || '';
+    const isTeacher = state.me.role === 'teacher';
+    if (isTeacher) {
+      // 防止把学员本地缓存的 hash 带到教师端
+      const m = /^#\/teacher\/class\/(\d+)$/.exec(hash);
+      if (m) return renderTeacherClass(Number(m[1]));
+      if (hash !== '#/teacher') { history.replaceState(null, '', '#/teacher'); }
+      return renderTeacherHome();
+    }
+    const m = /^#\/student\/class\/(\d+)$/.exec(hash);
+    if (m) return renderStudentClass(Number(m[1]));
+    if (hash !== '#/student') { history.replaceState(null, '', '#/student'); }
+    return renderStudentHome();
+  }
+
+  window.addEventListener('hashchange', route);
+  window.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeModal(); });
+
+  (async function boot() {
+    try {
+      const d = await api('/api/me');
+      state.me = d.user;
+      state.links = d.links;
+      route();
+    } catch {
+      renderLogin();
+    }
+  })();
+})();
