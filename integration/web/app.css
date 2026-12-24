@@ -182,6 +182,7 @@ p { margin: 0; }
 
 /* ---------- 两栏 ---------- */
 .grid-2 { display: grid; grid-template-columns: 1.35fr .9fr; gap: 18px; align-items: start; }
+.grid-2 > * { min-width: 0; }
 .grid-2.even { grid-template-columns: 1fr 1fr; }
 .grid-2.reverse { grid-template-columns: .9fr 1.35fr; }
 .stack > * + * { margin-top: 16px; }
@@ -292,7 +293,7 @@ p { margin: 0; }
 .modal { width: min(520px, 100%); max-height: 86vh; background: var(--surface); border-radius: 18px; border: 1px solid var(--line); box-shadow: 0 30px 60px rgba(0,0,0,.22); display: flex; flex-direction: column; overflow: hidden; }
 .modal-head { padding: 18px 22px 12px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); }
 .modal-head h3 { font-size: 18px; }
-.modal-body { padding: 14px 22px; overflow: auto; }
+.modal-body { padding: 14px 22px; overflow: auto; flex: 1 1 auto; min-height: 0; }
 .modal-foot { padding: 12px 22px 18px; display: flex; justify-content: flex-end; gap: 8px; }
 .check-row { display: flex; align-items: center; gap: 10px; padding: 8px 6px; border-radius: 8px; cursor: pointer; }
 .check-row:hover { background: var(--surface-2); }
@@ -529,4 +530,32 @@ label.q-opt:hover { border-color: var(--primary); background: var(--primary-soft
   .q-head .q-stem { flex: 1 1 60%; }
   .q-head .q-score { margin-left: 0; }
   #exam-start, #exam-end { width: 100% !important; flex: 1 1 100%; }
+}
+/* v0.0.7 简答题人工阅卷 / 切屏监测 / 成绩导出 */
+.exam-clock-wrap { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.quiz-result.pending { background: linear-gradient(135deg, #fff8e8, #fff); border-color: #eedcb8; }
+.quiz-result .big-score.pending-score { font-size: 34px; color: #9a6a1f; display: flex; flex-direction: column; gap: 2px; }
+.quiz-result .big-score.pending-score small { margin-left: 0; }
+.q-card.pending { border-left: 4px solid #d79a2b; }
+.sub-answer { margin-top: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); padding: 9px 12px; }
+.sub-answer .hw-text { margin-top: 4px; font-size: 13px; line-height: 1.8; color: var(--ink-2); white-space: normal; word-break: break-word; }
+.exam-sub-text { width: 100%; min-height: 118px !important; }
+.exam-ref-input { width: 100%; min-height: 62px !important; }
+.sub-grade-box { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); display: flex; flex-direction: column; gap: 10px; }
+.sub-grade-item { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+.sub-grade-item .sub-answer { margin-top: 6px; background: var(--surface-2); }
+@media (max-width: 560px) {
+  .sub-grade-item .inline-form .input[data-sub-score] { flex: 0 0 96px !important; width: 96px !important; }
+  .sub-grade-item .inline-form .btn { width: auto; }
+}
+
+/* v0.0.7 移动端班级页表格与窄屏适配 */
+.table-scroll { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.table-members { min-width: 520px; }
+@media (max-width: 560px) {
+  .card-head { flex-wrap: wrap; gap: 8px; }
+  .card-head .hint { white-space: normal; flex: 1 1 100%; }
+  .exam-row > .btn { flex: none; white-space: nowrap; }
+  .quiz-result .big-score.pending-score { font-size: 28px; }
+  .sub-grade-item .inline-form { flex-wrap: wrap; }
 }

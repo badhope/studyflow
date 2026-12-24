@@ -1,6 +1,6 @@
-# integration · 自研教学薄层（v0.0.6 已落地）
+# integration · 自研教学薄层（v0.0.7 已落地）
 
-把 `apps/` 里的开源系统粘成一个「学习通」的唯一自研代码。**不侵入任何上游代码**：与 PlayEdu 同库不同表（`integration_*` / `learn_event`），读取 PlayEdu 的课程与学习记录，账号校验复用 PlayEdu 登录接口；正式考试由本服务调用 SurveyKing 管理 / 公开接口建卷、发布、判分并回写成绩，师生工作台内使用全程**无需 SurveyKing 账号**。
+把 `apps/` 里的开源系统粘成一个「学习通」的唯一自研代码。**不侵入任何上游代码**：与 PlayEdu 同库不同表（`integration_*` / `learn_event`），读取 PlayEdu 的课程与学习记录，账号校验复用 PlayEdu 登录接口；正式考试由本服务调用 SurveyKing 管理 / 公开接口建卷、发布、判分并回写成绩（全简答考试完全本地托管，混合卷只把客观题交引擎判分），师生工作台内使用全程**无需 SurveyKing 账号**。
 
 技术栈：Node.js 22 + Express + MySQL（`mysql2`）+ `qrcode`（服务端生成签到二维码），前端为无构建的原生 HTML/CSS/JS 单页应用（`web/`）。一个进程同时提供 API 与页面，默认端口 **9705**。
 
@@ -19,8 +19,9 @@
 | 课堂投票（v0.0.5） | 教师发起单选投票（2–6 个选项），学员一人一票，投完即时看到各选项票数与占比 | `integration_poll` / `integration_poll_vote`；实名记录 `myVote`；可结束 / 重新开放；已有票不可删除 |
 | 主题讨论（v0.0.5） | 师生都可在班级内发起话题与回复，教师可删除整帖（级联删回复） | `integration_discussion` / `integration_discussion_reply`；区分教师 / 学员身份标签，列表显示回复数与摘要 |
 | 正式考试（v0.0.6） | 教师建卷（单选 / 多选 / 判断，解析与分值）、发布 / 结束 / 重发、成绩统计、标准答案查看、重置重考；学员工作台内限时作答、自动交卷、即时出分与逐题复盘 | `integration_exam` / `integration_exam_attempt` / `integration_exam_submission`；建卷 / 发布 / 删除同步 SurveyKing 项目，学员交卷调 `POST /api/public/saveAnswer` 真实判分；可自动或补绑「考试及格」任务点；学员接口隐藏 `projectId`（教师成绩弹窗可见），未交卷不下发答案与解析 |
-| 学情预警与综合成绩 | 教师班级页显示班级平均分、四项指标与预警名单；学员行显示综合分与预警级别 | 综合成绩 = 任务点 40% + 签到 30% + 课程进度 30%（按班级已有维度归一加权）；重点关注 / 需要关注两级规则见 `docs/classroom-interaction-acceptance.md` |
-| 统一学情事件 | `learn_event` 表 | 记录登录、签到、建班、加人、绑课、任务点、随机选人、测验、作业、投票、讨论、考试（建卷 / 发布 / 结束 / 开始 / 交卷 / 重置 / 删除）等事件，两个工作台都有动态流 |
+| 考试增强（v0.0.7） | 建卷新增简答题（人工阅卷，待批改 / 已评分）；作答页切屏监测（页面隐藏 / 失焦计数与提示）；教师阅卷逐题打分 / 改分并联动任务点；教师端成绩 CSV 导出（含未交卷 / 待批改 / 切屏次数 / 逐题得分） | 全简答考试完全本地托管（`project_id` 为空）；混合卷只把客观题提交 SurveyKing，简答题原文本地保存，`pending_grade=1` 时总分 = 客观题得分且不完成任务点，阅卷后回写总分 / 及格状态 / 任务点；待批改复盘隐藏参考答案与解析；切屏仅记录不强制交卷；详见 `docs/exam-subjective-integrity-acceptance.md` |
+| 学情预警与综合成绩 | 教师班级页显示班级平均分、指标卡（任务点 / 签到 / 进度 / 考试平均分）与预警名单；学员行显示综合分、考试平均分与预警级别 | 班级有正式考试时：任务点 30% + 签到 20% + 课程进度 20% + 考试 30%；无考试时保留 40/30/30。考试平均分只统计已批改考试并折算百分制，纳入预警（<40 重点关注、<60 需要关注）；待批改不计入并在学员行标记「+待批改」 |
+| 统一学情事件 | `learn_event` 表 | 记录登录、签到、建班、加人、绑课、任务点、随机选人、测验、作业、投票、讨论、考试（建卷 / 发布 / 结束 / 开始 / 交卷 / 阅卷 / 重置 / 删除）等事件，两个工作台都有动态流 |
 | 媒体代理 | `/api/media/:rid` | 由服务端从 S3 读取封面/图片再返回浏览器，避免跨域与暴露 S3 地址 |
 
 ## 目录
@@ -48,9 +49,9 @@ integration/
 - `integration_quiz_submission`（测验答卷：quiz_id、user_id、answers JSON、score、correct_count、total_count）
 - `integration_homework`（作业：class_id、course_id、teacher_id、title、content、deadline NULL、pass_score、status）
 - `integration_homework_submission`（作业提交：homework_id、user_id、content、submitted_at、score NULL、comment NULL、graded_at NULL，主键 homework_id+user_id）
-- `integration_exam`（正式考试：class_id、course_id、teacher_id、title、description、project_id UNIQUE、questions JSON、question_count、total_score、pass_score、duration_min、start_at、end_at、status=draft/published/closed）
-- `integration_exam_attempt`（考试计时：exam_id、user_id、started_at、expires_at NULL，主键 exam_id+user_id）
-- `integration_exam_submission`（考试成绩：exam_id、user_id、class_id、answer_id、score、total_score、passed、answers_json、detail_json、duration_sec、submitted_at，主键 exam_id+user_id）
+- `integration_exam`（正式考试：class_id、course_id、teacher_id、title、description、project_id NULL UNIQUE（全简答为 NULL）、questions JSON（含 referenceAnswer 简答题）、question_count、total_score、pass_score、duration_min、start_at、end_at、status=draft/published/closed）
+- `integration_exam_attempt`（考试计时：exam_id、user_id、started_at、expires_at NULL、switch_count 切屏次数，主键 exam_id+user_id）
+- `integration_exam_submission`（考试成绩：exam_id、user_id、class_id、answer_id、score、objective_score、subjective_score、pending_grade、total_score、passed、answers_json、detail_json、duration_sec、switch_count、submitted_at、graded_at NULL、graded_by NULL，主键 exam_id+user_id）
 - `integration_poll`（课堂投票：class_id、teacher_id、question、options JSON、status）
 - `integration_poll_vote`（投票记录：poll_id、user_id、option_index、voted_at，主键 poll_id+user_id）
 - `integration_discussion`（主题讨论：class_id、user_id、author_role=teacher/student、title、content）
@@ -79,9 +80,10 @@ integration/
 | POST | `/api/student/quizzes/:id/submit` | 学员 | 提交测验（自动判分，每人一次） |
 | GET | `/api/student/homeworks/:id` | 学员 | 作业详情（要求、我的提交、是否可提交 `canSubmit`） |
 | POST | `/api/student/homeworks/:id/submit` | 学员 | 提交 / 重新提交作业（截止前且未批改时允许，重交清空旧批改） |
-| GET | `/api/student/exams/:id` | 学员 | 正式考试详情：考前须知、未交卷时脱敏题目（无答案 / 解析 / projectId）、我的成绩与逐题复盘、尝试剩余时间与 `canTake` / `reason` |
+| GET | `/api/student/exams/:id` | 学员 | 正式考试详情：考前须知、未交卷时脱敏题目（无答案 / 解析 / 参考答案 / projectId）、我的成绩与逐题复盘（待批改隐藏参考答案与解析）、尝试剩余时间 / `switchCount` 与 `canTake` / `reason` |
 | POST | `/api/student/exams/:id/start` | 学员 | 开始 / 续作答（写入或复用 `integration_exam_attempt`，返回 `remainingSec`；过期未交卷则重置计时） |
-| POST | `/api/student/exams/:id/submit` | 学员 | 交卷：校验状态 / 时间窗 / 超时 / 答案合法性 → 调 SurveyKing 真实判分 → 写成绩与 `exam_submit` 事件（重复交卷 409） |
+| POST | `/api/student/exams/:id/integrity` | 学员 | 上报切屏（`kind=visibility|blur`）：未开始 400、非进行中 / 已交卷 409、非法类型 400；返回最新 `switchCount`（上限 99） |
+| POST | `/api/student/exams/:id/submit` | 学员 | 交卷：校验状态 / 时间窗 / 超时 / 答案合法性（简答 ≤2000 字可为空）→ 仅把客观题交 SurveyKing 判分（全简答生成 `local_` 答卷 ID）→ 写成绩、切屏次数与 `exam_submit` 事件；含简答题时 `pendingGrade=true`、`score=objectiveScore`、`passed=false`（重复交卷 409） |
 | POST | `/api/student/polls/:id/vote` | 学员 | 投票（单选，每人一次；重复投返回 409） |
 | GET | `/api/student/discussions/:id` | 学员 | 主题讨论详情与全部回复 |
 | POST | `/api/student/classes/:id/discussions` | 学员 | 发起主题讨论 |
@@ -105,8 +107,10 @@ integration/
 | POST | `/api/teacher/homeworks/:id/status` | 教师 | 结束 / 重新开放作业 |
 | POST | `/api/teacher/homeworks/:id/grade` | 教师 | 批改作业（0–100 整数分 + 评语，可重复改分） |
 | DELETE | `/api/teacher/homeworks/:id` | 教师 | 删除作业（已有提交时禁止） |
-| POST | `/api/teacher/classes/:id/exams` | 教师 | 创建考试：调 SurveyKing 建卷（单选 / 多选 / 判断），写 `integration_exam`，`bindTaskPoint` 默认 true；`publish` 控制是否立即发布 |
-| GET | `/api/teacher/exams/:id` | 教师 | 考试详情：题目与标准答案、提交列表、统计、`projectId`、任务点绑定 |
+| POST | `/api/teacher/classes/:id/exams` | 教师 | 创建考试：题型支持单选 / 多选 / 判断 / 简答；全简答不建 SurveyKing 项目，混合卷只把客观题交 SurveyKing 建卷，写 `integration_exam`，`bindTaskPoint` 默认 true；`publish` 控制是否立即发布 |
+| GET | `/api/teacher/exams/:id` | 教师 | 考试详情：题目与标准答案（含简答参考答案）、提交列表（待批改优先，含 `pendingGrade / objectiveScore / subjectiveScore / switchCount / gradedAt`）、统计（含 `pendingGradeCount`）、`projectId`、任务点绑定 |
+| POST | `/api/teacher/exams/:id/grade` | 教师 | 简答题人工阅卷：`{ userId, scores: { [questionId]: number } }`，校验每题必填且在 0–题分内，可重复改分；重算主观题分 / 总分 / 及格状态 / 任务点并写 `exam_grade` 事件 |
+| GET | `/api/teacher/exams/:id/export.csv` | 教师 | 导出单场考试成绩 CSV（UTF-8 BOM + CRLF）：姓名、邮箱、状态（未交卷 / 待批改 / 已批改）、总分、满分、客观题得分、主观题得分、是否及格、用时、切屏次数、交卷时间、逐题得分 |
 | POST | `/api/teacher/exams/:id/publish` | 教师 | 发布考试（先同步 SurveyKing `status=1` 成功才改本地；已过截止时间返回 400） |
 | POST | `/api/teacher/exams/:id/close` | 教师 | 结束考试（本地置 closed；SurveyKing 同步失败仅 `engineSynced=false`） |
 | POST | `/api/teacher/exams/:id/reset` | 教师 | 重置某学员成绩与计时，允许重考（SurveyKing 历史答卷保留） |
@@ -141,13 +145,13 @@ Docker 下不需要单独启动：`deploy/docker-compose.yml` 的 `core` profile
 
 ## 验收与截图
 
-验收记录见 `docs/integration-acceptance.md`（v0.0.3）、`docs/classroom-interaction-acceptance.md`（v0.0.4）、`docs/assignment-poll-discussion-acceptance.md`（v0.0.5）与 `docs/surveyking-exam-acceptance.md`（v0.0.6），截图在 `docs/screenshots/hub-*.png`、`hub-v4-*.png`、`hub-v5-*.png` 与 `hub-v6-*.png`。
+验收记录见 `docs/integration-acceptance.md`（v0.0.3）、`docs/classroom-interaction-acceptance.md`（v0.0.4）、`docs/assignment-poll-discussion-acceptance.md`（v0.0.5）、`docs/surveyking-exam-acceptance.md`（v0.0.6）与 `docs/exam-subjective-integrity-acceptance.md`（v0.0.7），截图在 `docs/screenshots/hub-*.png`、`hub-v4-*.png`、`hub-v5-*.png`、`hub-v6-*.png` 与 `hub-v7-*.png`。
 
 ## 下一步
 
-1. 考试增强：主观题（填空 / 简答）人工阅卷、题库随机抽题与选项乱序、多次作答 / 最高分取分、防作弊（切屏提示）、补考与成绩导出
+1. 考试增强：题库随机抽题与选项乱序、多次作答 / 最高分取分、填空 / 计算 / 编程等更多题型、离线防作弊与更完整的切屏策略、跨考试汇总成绩导出
 2. 作业增强：附件上传（复用 S3 适配层）、批量评分 / 批量导出、截止前提醒
 3. 课堂互动扩展：投票匿名模式、讨论点赞 / 置顶 / 精华、手势 / 定位签到、抢答、投屏只读端
 4. 统一账号单点登录：工作台签发一次性 ticket，SurveyKing 原生站点免密进入（工作台内考试已全程免 SurveyKing 账号）
-5. 学情分析增强：预警通知推送、成绩单导出（CSV / Excel）、按任务点维度的薄弱项分析、把考试成绩纳入综合成绩权重
+5. 学情分析增强：预警通知推送、按任务点维度的薄弱项分析、考试成绩趋势与班级对比
 6. AI 编排：RAGFlow 课程知识库 + SurveyKing AI 出题（OpenAI 兼容接口）

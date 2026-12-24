@@ -67,6 +67,7 @@
 
   function clearTimer() {
     if (state.timer) { clearInterval(state.timer); state.timer = null; }
+    if (state.examGuard) { try { state.examGuard(); } catch { /* ignore */ } state.examGuard = null; }
   }
   function closeModal() {
     if (state.modal) { state.modal.remove(); state.modal = null; }
@@ -131,7 +132,10 @@
       case 'exam_publish': return `${who} 发布了正式考试「${esc(p.title || '')}」`;
       case 'exam_close': return `${who} 结束了正式考试「${esc(p.title || '')}」`;
       case 'exam_start': return `${who} 开始作答正式考试「${esc(p.title || '')}」`;
-      case 'exam_submit': return `${who} 交卷「${esc(p.title || '')}」，得分 ${p.score ?? '-'} / ${p.totalScore ?? '-'} 分${p.passed ? '（及格）' : ''}`;
+      case 'exam_submit': return p.pendingGrade
+        ? `${who} 交卷「${esc(p.title || '')}」，客观题 ${p.objectiveScore ?? p.score ?? '-'} 分，简答题待教师批改`
+        : `${who} 交卷「${esc(p.title || '')}」，得分 ${p.score ?? '-'} / ${p.totalScore ?? '-'} 分${p.passed ? '（及格）' : ''}`;
+      case 'exam_grade': return `${who} 批改了 ${p.userName ? ` ${esc(p.userName)} ` : '学员'}的考试「${esc(p.title || '')}」，总分 ${p.score ?? '-'} / ${p.totalScore ?? '-'} 分${p.passed ? '（及格）' : ''}`;
       case 'exam_reset': return `${who} 重置了${p.userName ? ` ${esc(p.userName)} ` : '学员'}的考试「${esc(p.title || '')}」，可重新作答`;
       case 'exam_delete': return `${who} 删除了正式考试「${esc(p.title || '')}」`;
       case 'homework_create': return `${who} 发布了作业「${esc(p.title || '')}」`;
@@ -450,15 +454,16 @@
             ${exams.length ? `<div class="card exam-list">${exams.map((e) => {
               const my = e.my || {};
               const open = e.state === 'open';
+              const myPending = !!my.pendingGrade;
               return `<div class="exam-row">
                 <div class="exam-ic">考</div>
                 <div class="grow">
                   <div class="flex items-center gap8 wrap"><b>${esc(e.title)}</b>
-                    ${my.submitted ? (my.passed ? `<span class="tag green">已及格 · ${my.score} 分</span>` : `<span class="tag red">未及格 · ${my.score} 分</span>`) : open ? '<span class="tag amber">待完成</span>' : e.state === 'not_started' ? '<span class="tag grey">未开考</span>' : e.state === 'closed' ? '<span class="tag grey">已结束</span>' : '<span class="tag grey">已截止</span>'}
+                    ${my.submitted ? (myPending ? `<span class="tag amber">待批改 · 客观题 ${my.objectiveScore} 分</span>` : (my.passed ? `<span class="tag green">已及格 · ${my.score} 分</span>` : `<span class="tag red">未及格 · ${my.score} 分</span>`)) : open ? '<span class="tag amber">待完成</span>' : e.state === 'not_started' ? '<span class="tag grey">未开考</span>' : e.state === 'closed' ? '<span class="tag grey">已结束</span>' : '<span class="tag grey">已截止</span>'}
                   </div>
-                  <div class="small muted">${esc(e.courseTitle || '未关联课程')} · ${e.questionCount} 题 · 总分 ${e.totalScore} 分 · 及格线 ${e.passScore} 分 · ${e.durationMin ? `限时 ${e.durationMin} 分钟` : '不限时'}${e.startAt ? ` · 开考 ${fmtDateTime(e.startAt)}` : ''}${e.endAt ? ` · 截止 ${fmtDateTime(e.endAt)}` : ''}${my.submitted ? ` · 我的成绩 <b>${my.score}</b> / ${my.totalScore} 分` : ''}</div>
+                  <div class="small muted">${esc(e.courseTitle || '未关联课程')} · ${e.questionCount} 题${e.subjectiveCount ? `（含 ${e.subjectiveCount} 道简答）` : ''} · 总分 ${e.totalScore} 分 · 及格线 ${e.passScore} 分 · ${e.durationMin ? `限时 ${e.durationMin} 分钟` : '不限时'}${e.startAt ? ` · 开考 ${fmtDateTime(e.startAt)}` : ''}${e.endAt ? ` · 截止 ${fmtDateTime(e.endAt)}` : ''}${my.submitted ? (myPending ? ` · 客观题 <b>${my.objectiveScore}</b> 分，主观题待教师批改` : ` · 我的成绩 <b>${my.score}</b> / ${my.totalScore} 分`) : ''}</div>
                 </div>
-                ${my.submitted ? `<button class="btn small" data-exam-id="${e.id}">查看成绩</button>` : open ? `<button class="btn small primary" data-exam-id="${e.id}">进入考试 →</button>` : e.state === 'not_started' ? '<span class="small muted">未到开考时间</span>' : `<button class="btn small" data-exam-id="${e.id}">查看</button>`}
+                ${my.submitted ? `<button class="btn small" data-exam-id="${e.id}">${myPending ? '查看进度' : '查看成绩'}</button>` : open ? `<button class="btn small primary" data-exam-id="${e.id}">进入考试 →</button>` : e.state === 'not_started' ? '<span class="small muted">未到开考时间</span>' : `<button class="btn small" data-exam-id="${e.id}">查看</button>`}
               </div>`;
             }).join('')}</div>` : `<div class="card"><div class="empty"><div class="big">◌</div>老师还没有发布正式考试</div></div>`}
 
@@ -747,7 +752,7 @@
   async function renderStudentExam(id) {
     clearTimer();
     const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
-    const TYPE_LABEL = { single: '单选题', multiple: '多选题', judge: '判断题' };
+    const TYPE_LABEL = { single: '单选题', multiple: '多选题', judge: '判断题', subjective: '简答题' };
     let d;
     try {
       d = await api(`/api/student/exams/${id}`);
@@ -777,8 +782,25 @@
 
     // ---- 已交卷：成绩单 + 逐题对照 ----
     if (my) {
-      const reviewHtml = (my.review || []).map((r, i) => `
-        <div class="q-card ${r.correct ? 'right' : 'wrong'}">
+      const objectiveTotal = questions.filter((q) => q.type !== 'subjective').reduce((a, q) => a + Number(q.score || 0), 0);
+      const reviewHtml = (my.review || []).map((r, i) => {
+        if (r.type === 'subjective') {
+          const pending = !!r.pending;
+          const tag = pending ? '<span class="tag amber">待教师批改</span>' : (r.correct ? '<span class="tag green">满分</span>' : '<span class="tag amber">已评分</span>');
+          return `<div class="q-card ${pending ? 'pending' : (r.correct ? 'right' : 'wrong')}">
+            <div class="q-head">
+              <span class="q-no">${i + 1}</span>
+              <span class="q-stem">${esc(r.title)}</span>
+              <span class="q-score">${pending ? `— / ${r.score} 分` : `${r.gotScore} / ${r.score} 分`}</span>
+              ${tag}
+            </div>
+            <div class="sub-answer"><span class="small muted">你的作答</span><div class="hw-text">${r.myText ? esc(r.myText).replace(/\n/g, '<br/>') : '<span class="muted">未作答</span>'}</div></div>
+            ${!pending && r.referenceAnswer ? `<div class="exam-analysis"><b>参考答案：</b>${esc(r.referenceAnswer).replace(/\n/g, '<br/>')}</div>` : ''}
+            ${pending ? '<div class="small muted" style="margin-top:8px">教师批改后自动更新总分与任务点，并公布参考答案。</div>' : ''}
+            ${r.analysis ? `<div class="exam-analysis"><b>解析：</b>${esc(r.analysis)}</div>` : ''}
+          </div>`;
+        }
+        return `<div class="q-card ${r.correct ? 'right' : 'wrong'}">
           <div class="q-head">
             <span class="q-no">${i + 1}</span>
             <span class="q-stem">${esc(r.title)}</span>
@@ -796,22 +818,26 @@
           </div>
           ${(r.myOptionIds || []).length === 0 ? '<div class="small muted" style="margin-top:8px">本题未作答</div>' : ''}
           ${r.analysis ? `<div class="exam-analysis"><b>解析：</b>${esc(r.analysis)}</div>` : ''}
-        </div>`).join('');
+        </div>`;
+      }).join('');
+      const pending = !!my.pendingGrade;
       appEl.innerHTML = `
       ${topbar()}
       <main class="page quiz-page exam-page">
         <button class="back-link" id="back-class">← 返回班级空间</button>
-        ${heroHead('正式考试 · 成绩单', `<div class="hero-actions"><span class="tag ${my.passed ? 'green' : 'red'}" style="padding:8px 16px;font-size:14px">${my.passed ? '已及格' : '未及格'} · ${my.score} 分</span></div>`)}
-        <div class="quiz-result ${my.passed ? 'pass' : 'fail'}">
-          <div class="big-score">${my.score}<small>/ ${my.totalScore} 分</small></div>
+        ${heroHead('正式考试 · 成绩单', `<div class="hero-actions"><span class="tag ${pending ? 'amber' : my.passed ? 'green' : 'red'}" style="padding:8px 16px;font-size:14px">${pending ? `待批改 · 客观题 ${my.objectiveScore} 分` : `${my.passed ? '已及格' : '未及格'} · ${my.score} 分`}</span></div>`)}
+        <div class="quiz-result ${pending ? 'pending' : my.passed ? 'pass' : 'fail'}">
+          ${pending ? `<div class="big-score pending-score">待批改<small>客观题 ${my.objectiveScore} / ${objectiveTotal} 分</small></div>` : `<div class="big-score">${my.score}<small>/ ${my.totalScore} 分</small></div>`}
           <div>
-            <div class="verdict">${my.passed ? '考试及格通过' : '未达及格线'}</div>
-            <div class="small muted">及格线 ${exam.passScore} 分 · 提交于 ${fmtDateTime(my.submittedAt)}${my.durationSec != null ? ` · 用时 ${fmtDurShort(my.durationSec)}` : ''} · ${my.passed ? '已自动完成「考试及格」任务点' : '未完成对应任务点，可联系老师重置后重考'}${my.answerId ? ` · 卷王答卷 ${esc(String(my.answerId).slice(0, 8))}…` : ''}</div>
+            <div class="verdict">${pending ? '简答题等待教师批改' : my.passed ? '考试及格通过' : '未达及格线'}</div>
+            <div class="small muted">${pending
+              ? `交卷于 ${fmtDateTime(my.submittedAt)}${my.durationSec != null ? ` · 用时 ${fmtDurShort(my.durationSec)}` : ''} · 简答题共 ${my.totalScore - objectiveTotal} 分待人工阅卷，批改后自动更新总分、及格状态与任务点`
+              : `及格线 ${exam.passScore} 分 · 提交于 ${fmtDateTime(my.submittedAt)}${my.durationSec != null ? ` · 用时 ${fmtDurShort(my.durationSec)}` : ''}${exam.subjectiveCount ? ` · 客观题 ${my.objectiveScore} 分 + 简答题 ${my.subjectiveScore} 分` : ''} · ${my.passed ? '已自动完成「考试及格」任务点' : '未完成对应任务点，可联系老师重置后重考'}${my.answerId && !String(my.answerId).startsWith('local_') ? ` · 卷王答卷 ${esc(String(my.answerId).slice(0, 8))}…` : ''}`}${my.switchCount ? ` · 切屏 ${my.switchCount} 次` : ''}</div>
           </div>
         </div>
         <div class="q-list">${reviewHtml}</div>
         <div class="flex justify-between items-center mt16">
-          <span class="small muted">成绩与逐题得分由 SurveyKing 考试引擎判分后回传</span>
+          <span class="small muted">${exam.subjectiveCount ? '客观题由 SurveyKing 自动判分，简答题由教师人工阅卷后回写' : '成绩与逐题得分由 SurveyKing 考试引擎判分后回传'}</span>
           <button class="btn primary" id="back-class-2">返回班级空间 →</button>
         </div>
       </main>`;
@@ -861,9 +887,10 @@
             <div><span>截止时间</span><b class="sm">${exam.endAt ? fmtDateTime(exam.endAt) : '不限'}</b></div>
           </div>
           <ul class="exam-rules">
-            <li>题型为单选题、多选题、判断题，系统自动判分；交卷后立即出分，并可查看逐题得分与正确答案。</li>
+            <li>题型包含单选题、多选题、判断题${exam.subjectiveCount ? `与简答题（${exam.subjectiveCount} 道）` : ''}：客观题由系统自动判分${exam.subjectiveCount ? '，简答题由教师人工阅卷，批改后出总分' : ''}；交卷后可查看逐题复盘。</li>
             <li>点击「开始答题」即开始计时${exam.durationMin ? `，限时 ${exam.durationMin} 分钟` : ''}；中途离开页面计时不会暂停。</li>
-            <li>倒计时结束将自动交卷（只提交已选答案）；请务必在时限内手动交卷。</li>
+            <li>倒计时结束将自动交卷（只提交已填写的答案）；请务必在时限内手动交卷。</li>
+            <li>考试期间会监测页面切换（切屏 / 离开页面）并记录次数，教师端可见，请勿离开考试页面或切换应用。</li>
             <li>达到及格线 ${exam.passScore} 分即自动完成对应「考试及格」任务点；每人仅有一次作答机会，如需重考请联系老师重置。</li>
             ${attempt && attempt.expired ? '<li style="color:var(--red)">你上次的作答计时已耗尽且未交卷，重新开始将重新计时。</li>' : ''}
           </ul>
@@ -889,6 +916,18 @@
     // ---- 作答中：试卷 + 倒计时 ----
     const questionHtml = questions.map((qq, i) => {
       const isMulti = qq.type === 'multiple';
+      if (qq.type === 'subjective') {
+        return `<div class="q-card exam-q" data-q="${i}">
+          <div class="q-head">
+            <span class="q-no">${i + 1}</span>
+            <span class="q-stem">${esc(qq.title)}</span>
+            <span class="tag teal">简答题</span>
+            <span class="q-score">${qq.score} 分</span>
+          </div>
+          <textarea class="input hw-input exam-sub-text" data-sub-q="${i}" rows="5" maxlength="2000" placeholder="请在这里作答（最多 2000 字，教师人工阅卷）"></textarea>
+          <div class="small muted" style="margin-top:6px">简答题由教师人工阅卷，批改后公布得分与参考答案</div>
+        </div>`;
+      }
       return `<div class="q-card exam-q" data-q="${i}">
         <div class="q-head">
           <span class="q-no">${i + 1}</span>
@@ -897,7 +936,7 @@
           <span class="q-score">${qq.score} 分</span>
         </div>
         <div class="q-opts">
-          ${qq.options.map((opt, oi) => `<label class="q-opt">
+          ${(qq.options || []).map((opt, oi) => `<label class="q-opt">
             <input type="${isMulti ? 'checkbox' : 'radio'}" name="q_${i}" value="${esc(opt.id)}" />
             <span class="letter">${letters[oi] || oi + 1}</span><span class="grow">${esc(opt.title)}</span>
           </label>`).join('')}
@@ -909,11 +948,11 @@
     appEl.innerHTML = `
     ${topbar()}
     <main class="page quiz-page exam-page">
-      ${heroHead('正式考试 · 作答中', `<div class="hero-actions"><div class="exam-clock" id="exam-clock"><span>剩余时间</span><b id="exam-countdown">--:--</b></div></div>`)}
+      ${heroHead('正式考试 · 作答中', `<div class="hero-actions"><div class="exam-clock-wrap"><span class="tag amber" id="exam-switch-badge" ${attempt.switchCount ? '' : 'hidden'}>已切屏 ${attempt.switchCount || 0} 次</span><div class="exam-clock" id="exam-clock"><span>剩余时间</span><b id="exam-countdown">--:--</b></div></div></div>`)}
       <form id="exam-form" autocomplete="off">
         <div class="q-list">${questionHtml}</div>
         <div class="quiz-submit-bar">
-          <span class="small muted">共 ${questions.length} 题 · 满分 ${exam.totalScore} 分 · 及格线 ${exam.passScore} 分 · 交卷后由 SurveyKing 立即判分，不可修改</span>
+          <span class="small muted">共 ${questions.length} 题 · 满分 ${exam.totalScore} 分 · 及格线 ${exam.passScore} 分 · ${exam.subjectiveCount ? '客观题自动判分，简答题教师批改' : '交卷后由 SurveyKing 立即判分'}，不可修改</span>
           <button class="btn primary" type="submit" id="exam-submit-btn" style="padding:10px 26px">交卷</button>
         </div>
       </form>
@@ -923,7 +962,11 @@
     const collect = (form) => {
       const answers = {};
       questions.forEach((qq, i) => {
-        if (qq.type === 'multiple') {
+        if (qq.type === 'subjective') {
+          const ta = form.querySelector(`[data-sub-q="${i}"]`);
+          const text = ta ? ta.value.trim() : '';
+          if (text) answers[qq.id] = text;
+        } else if (qq.type === 'multiple') {
           const vals = $$(`input[name="q_${i}"]:checked`, form).map((el) => el.value);
           if (vals.length) answers[qq.id] = vals;
         } else {
@@ -942,7 +985,8 @@
       try {
         const r = await api(`/api/student/exams/${id}/submit`, { method: 'POST', body: { answers } });
         clearTimer();
-        toast(`交卷成功，得分 ${r.score} / ${r.totalScore} 分${r.passed ? ' · 已及格' : ' · 未达及格线'}`, r.passed ? 'ok' : '');
+        if (r.pendingGrade) toast(`交卷成功，客观题 ${r.objectiveScore} 分；简答题待教师批改`, 'ok');
+        else toast(`交卷成功，得分 ${r.score} / ${r.totalScore} 分${r.passed ? ' · 已及格' : ' · 未达及格线'}`, r.passed ? 'ok' : '');
         renderStudentExam(id);
       } catch (e) {
         toast(e.message, 'error');
@@ -956,6 +1000,17 @@
       ev.preventDefault();
       for (let i = 0; i < questions.length; i++) {
         const qq = questions[i];
+        if (qq.type === 'subjective') {
+          const ta = form.querySelector(`[data-sub-q="${i}"]`);
+          if (!ta || !ta.value.trim()) {
+            toast(`请先完成第 ${i + 1} 题`, 'error');
+            const card = form.querySelector(`[data-q="${i}"]`);
+            if (card) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            if (ta) ta.focus();
+            return;
+          }
+          continue;
+        }
         const checked = $$(`input[name="q_${i}"]:checked`, form);
         if (checked.length === 0) {
           toast(`请先完成第 ${i + 1} 题`, 'error');
@@ -969,6 +1024,32 @@
 
     // 倒计时：服务端剩余秒数为准，本页内递减；剩 60 秒变红提醒；归零自动交卷
     clearTimer();
+    // 切屏监测：页面隐藏 / 窗口失焦时上报一次（1.2 秒内去重），次数随交卷写入成绩单供教师查看
+    let switchCount = Number(attempt.switchCount || 0);
+    let lastSwitchAt = 0;
+    const reportSwitch = (kind) => {
+      if (submitting) return;
+      const now = Date.now();
+      if (now - lastSwitchAt < 1200) return;
+      lastSwitchAt = now;
+      api(`/api/student/exams/${id}/integrity`, { method: 'POST', body: { kind } }).then((r) => {
+        if (r && r.switchCount != null) {
+          switchCount = r.switchCount;
+          const badge = $('#exam-switch-badge');
+          if (badge) { badge.textContent = `已切屏 ${switchCount} 次`; badge.hidden = false; }
+          toast(`检测到离开考试页面，已记录（第 ${switchCount} 次）`, 'error');
+        }
+      }).catch(() => {});
+    };
+    const onExamVis = () => { if (document.hidden) reportSwitch('visibility'); };
+    const onExamBlur = () => { setTimeout(() => { if (!document.hasFocus()) reportSwitch('blur'); }, 60); };
+    document.addEventListener('visibilitychange', onExamVis);
+    window.addEventListener('blur', onExamBlur);
+    state.examGuard = () => {
+      document.removeEventListener('visibilitychange', onExamVis);
+      window.removeEventListener('blur', onExamBlur);
+    };
+
     const startLeft = attempt.remainingSec == null ? null : Math.max(0, Math.floor(attempt.remainingSec));
     const clockEl = $('#exam-clock');
     if (startLeft == null) {
@@ -1260,7 +1341,7 @@
             <label class="check-inline"><input type="checkbox" id="exam-bind-tp" checked /> <span>作为课程任务点：达到及格线即完成「考试及格」</span></label>
             <span class="small muted" id="exam-total-hint" style="margin-left:auto"></span>
           </div>
-          <div class="card-head" style="margin:14px 0 2px;padding:0"><h2 style="font-size:15px">试卷题目</h2><span class="hint">仅支持单选 / 多选 / 判断，交卷后由 SurveyKing 自动判分</span></div>
+          <div class="card-head" style="margin:14px 0 2px;padding:0"><h2 style="font-size:15px">试卷题目</h2><span class="hint">单选 / 多选 / 判断由 SurveyKing 自动判分；简答题由教师人工阅卷</span></div>
           <div id="exam-questions"></div>
           <button class="btn small" type="button" id="add-exam-q-btn" style="margin-top:10px">＋ 再添一题</button>
         </div>
@@ -1285,6 +1366,11 @@
     const renderBody = (block, type) => {
       const no = block.dataset.q;
       const body = block.querySelector('[data-q-body]');
+      if (type === 'subjective') {
+        body.innerHTML = `<textarea class="input small exam-ref-input" data-ref-answer rows="2" maxlength="1000" placeholder="参考答案（选填）：教师阅卷时可见，批改完成后向学员展示"></textarea>
+          <div class="small muted" style="margin-top:6px">简答题不经过 SurveyKing 自动判分，交卷后由教师在工作台逐题打分；全简答题考试由本地托管。</div>`;
+        return;
+      }
       if (type === 'judge') {
         body.innerHTML = `<div class="q-opts-edit">
           ${['正确', '错误'].map((txt, i) => `<div class="q-opt-edit">
@@ -1321,6 +1407,7 @@
               <option value="single">单选题</option>
               <option value="multiple">多选题</option>
               <option value="judge">判断题</option>
+              <option value="subjective">简答题</option>
             </select>
             <label class="small muted">分值</label>
             <input class="input small" data-score type="number" min="1" max="100" step="1" value="10" style="width:68px;padding:5px 8px" />
@@ -1352,6 +1439,9 @@
       const type = block.querySelector('[data-q-type]').value;
       const title = block.querySelector('[data-stem]').value.trim();
       const score = Number(block.querySelector('[data-score]').value);
+      if (type === 'subjective') {
+        return { type, title, score, referenceAnswer: (block.querySelector('[data-ref-answer]')?.value || '').trim() };
+      }
       if (type === 'judge') {
         const checked = block.querySelector(`input[name="exans-${block.dataset.q}"]:checked`);
         return { type, title, score, answer: checked ? Number(checked.value) : -1 };
@@ -1401,7 +1491,7 @@
 
   function openExamGrader(classId, examId, onDone) {
     const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
-    const TYPE_LABEL = { single: '单选题', multiple: '多选题', judge: '判断题' };
+    const TYPE_LABEL = { single: '单选题', multiple: '多选题', judge: '判断题', subjective: '简答题' };
     const mask = document.createElement('div');
     mask.className = 'modal-mask';
     document.body.appendChild(mask);
@@ -1419,32 +1509,67 @@
       try {
         const d = await api(`/api/teacher/exams/${examId}`);
         const { exam, questions, submissions, stats } = d;
+        const subQs = questions.filter((qq) => qq.type === 'subjective');
+        const hasSub = subQs.length > 0;
         const stLabel = exam.status === 'draft' ? '草稿（未发布）' : exam.status === 'closed' ? '已结束' : exam.status === 'published' ? '已发布' : exam.status;
+        const projectTxt = exam.projectId ? `SurveyKing 项目 <span class="code-chip">${esc(exam.projectId)}</span>` : '本地托管（全简答题）';
         const headHtml = `
           <div class="flex items-center gap8 wrap" style="margin-bottom:6px">
             <b style="font-size:16px;font-family:var(--serif)">${esc(exam.title)}</b>
             <span class="tag ${exam.status === 'published' ? 'green' : exam.status === 'closed' ? 'grey' : 'amber'}">${stLabel}</span>
             ${exam.taskPointId ? '<span class="tag teal">已绑定任务点</span>' : ''}
+            ${hasSub ? `<span class="tag grey">含简答 ${subQs.length}</span>` : ''}
           </div>
-          <div class="small muted" style="margin-bottom:10px">${esc(exam.courseTitle || '未关联课程')} · 及格线 ${exam.passScore} / 总分 ${exam.totalScore} 分 · ${exam.durationMin ? `限时 ${exam.durationMin} 分钟` : '不限时'}${exam.startAt ? ` · 开考 ${fmtDateTime(exam.startAt)}` : ''}${exam.endAt ? ` · 截止 ${fmtDateTime(exam.endAt)}` : ''} · SurveyKing 项目 <span class="code-chip">${esc(exam.projectId)}</span></div>
-          <div class="exam-facts" style="margin-bottom:14px">
+          <div class="small muted" style="margin-bottom:10px">${esc(exam.courseTitle || '未关联课程')} · 及格线 ${exam.passScore} / 总分 ${exam.totalScore} 分 · ${exam.durationMin ? `限时 ${exam.durationMin} 分钟` : '不限时'}${exam.startAt ? ` · 开考 ${fmtDateTime(exam.startAt)}` : ''}${exam.endAt ? ` · 截止 ${fmtDateTime(exam.endAt)}` : ''} · ${projectTxt}</div>
+          <div class="exam-facts" style="margin-bottom:10px">
             <div><span>题量</span><b>${exam.questionCount}<small>题</small></b></div>
             <div><span>已交卷</span><b>${stats.submittedCount}<small>/ ${stats.memberCount} 人</small></b></div>
+            <div><span>待批改</span><b>${stats.pendingGradeCount}<small>人</small></b></div>
             <div><span>及格</span><b>${stats.passedCount}<small>人</small></b></div>
             <div><span>平均分</span><b>${stats.avgScore == null ? '—' : stats.avgScore}</b></div>
+          </div>
+          <div class="flex justify-between items-center gap8 wrap" style="margin-bottom:10px">
+            <span class="small muted">客观题由 SurveyKing 自动判分${hasSub ? '；简答题人工阅卷后自动回写总分、及格状态与任务点' : ''}</span>
+            <a class="btn small" href="/api/teacher/exams/${examId}/export.csv" download="${esc(exam.title)}-成绩.csv">导出成绩 CSV</a>
           </div>`;
         const subsHtml = submissions.length ? `
           <div class="section-title" style="margin:4px 0 8px;font-size:15px">学员成绩 <span class="count">${submissions.length}</span></div>
-          <div class="exam-sub-list">${submissions.map((s) => `
-            <div class="grade-row">
+          <div class="exam-sub-list">${submissions.map((s) => {
+            const scoreTag = s.pendingGrade
+              ? `<span class="tag amber">待批改 · 客观题 ${s.objectiveScore} 分</span>`
+              : `<span class="tag ${s.passed ? 'green' : 'red'}">${s.passed ? '及格' : '未及格'} · ${s.score} / ${s.totalScore} 分</span>`;
+            const subPanel = hasSub ? `<div class="sub-grade-box">${subQs.map((qq) => {
+              const no = questions.findIndex((x) => x.id === qq.id) + 1;
+              const ans = s.answers && typeof s.answers[qq.id] === 'string' ? s.answers[qq.id] : '';
+              const cur = s.questionScore && s.questionScore[qq.id] != null ? s.questionScore[qq.id] : '';
+              return `<div class="sub-grade-item">
+                <div class="flex justify-between gap8 wrap"><b>第 ${no} 题 · 简答题（${qq.score} 分）</b><span class="small muted">${esc(qq.title)}</span></div>
+                <div class="sub-answer"><span class="small muted">学员作答</span><div class="hw-text">${ans ? esc(ans).replace(/\n/g, '<br/>') : '<span class="muted">未作答（记 0 分）</span>'}</div></div>
+                ${qq.referenceAnswer ? `<div class="small muted" style="margin-top:4px">参考答案：${esc(qq.referenceAnswer)}</div>` : ''}
+                <div class="inline-form" style="margin-top:8px">
+                  <label class="small muted">得分</label>
+                  <input class="input small" type="number" min="0" max="${qq.score}" step="0.5" value="${cur === '' ? '' : esc(cur)}" data-sub-score="${qq.id}" data-max="${qq.score}" style="width:90px" placeholder="0–${qq.score}" />
+                  <span class="small muted">/ ${qq.score} 分</span>
+                  <button class="btn small primary" data-save-grade="${s.userId}" data-name="${esc(s.name)}">${s.pendingGrade ? '保存批改' : '更新批改'}</button>
+                </div>
+              </div>`;
+            }).join('')}</div>` : '';
+            const breakdown = hasSub
+              ? (s.pendingGrade ? `<div class="small muted" style="margin-top:6px">客观题 ${s.objectiveScore} 分已自动判分；简答题 ${subQs.length} 道待批改</div>`
+                : `<div class="small muted" style="margin-top:6px">客观题 ${s.objectiveScore} 分 + 简答题 ${s.subjectiveScore} 分${s.gradedAt ? ` · 批改于 ${fmtDateTime(s.gradedAt)}` : ''}</div>`)
+              : '';
+            return `<div class="grade-row" data-sub-row="${s.userId}">
               <div class="flex items-center justify-between gap8 wrap">
                 <div class="person"><span class="av">${esc(initial(s.name))}</span><div><b>${esc(s.name)}</b><span>${esc(s.email || '')} · ${fmtDateTime(s.submittedAt)} 交卷${s.durationSec != null ? ` · 用时 ${fmtDurShort(s.durationSec)}` : ''}</span></div></div>
                 <div class="flex items-center gap8 wrap">
-                  <span class="tag ${s.passed ? 'green' : 'red'}">${s.passed ? '及格' : '未及格'} · ${s.score} / ${s.totalScore} 分</span>
+                  ${s.switchCount > 0 ? `<span class="tag amber" title="考试期间离开页面 / 切屏次数">切屏 ${s.switchCount} 次</span>` : ''}
+                  ${scoreTag}
                   <button class="link-btn small" data-reset-user="${s.userId}" data-name="${esc(s.name)}" style="color:var(--red)">重置重考</button>
                 </div>
               </div>
-            </div>`).join('')}</div>` : `<div class="empty" style="padding:16px 0"><div class="big">◌</div>还没有学员交卷${exam.status === 'draft' ? '（考试尚未发布）' : ''}</div>`;
+              ${breakdown}${subPanel}
+            </div>`;
+          }).join('')}</div>` : `<div class="empty" style="padding:16px 0"><div class="big">◌</div>还没有学员交卷${exam.status === 'draft' ? '（考试尚未发布）' : ''}</div>`;
         const paperHtml = `
           <div class="section-title" style="margin:16px 0 8px;font-size:15px">试卷与标准答案 <span class="count">${questions.length}</span></div>
           <div class="q-list exam-paper">${questions.map((qq, i) => `
@@ -1455,12 +1580,12 @@
                 <span class="tag teal">${TYPE_LABEL[qq.type] || '题目'}</span>
                 <span class="q-score">${qq.score} 分</span>
               </div>
-              <div class="q-opts">
-                ${qq.options.map((o, oi) => `<div class="q-opt readonly ${o.correct ? 'correct' : ''}">
-                  <span class="letter">${letters[oi] || oi + 1}</span><span class="grow">${esc(o.title)}</span>
-                  ${o.correct ? '<span class="mark">正确答案</span>' : ''}
-                </div>`).join('')}
-              </div>
+              ${qq.type === 'subjective'
+                ? `<div class="sub-answer"><span class="small muted">参考答案</span><div class="hw-text">${qq.referenceAnswer ? esc(qq.referenceAnswer).replace(/\n/g, '<br/>') : '<span class="muted">未填写参考答案</span>'}</div></div>`
+                : `<div class="q-opts">${(qq.options || []).map((o, oi) => `<div class="q-opt readonly ${o.correct ? 'correct' : ''}">
+                    <span class="letter">${letters[oi] || oi + 1}</span><span class="grow">${esc(o.title)}</span>
+                    ${o.correct ? '<span class="mark">正确答案</span>' : ''}
+                  </div>`).join('')}</div>`}
               ${qq.analysis ? `<div class="exam-analysis"><b>解析：</b>${esc(qq.analysis)}</div>` : ''}
             </div>`).join('')}</div>`;
         const body = mask.querySelector('.modal-body');
@@ -1475,6 +1600,27 @@
             onDone();
             load();
           } catch (e) { toast(e.message, 'error'); b.disabled = false; }
+        }));
+        $$('[data-save-grade]', mask).forEach((btn) => btn.addEventListener('click', async () => {
+          const row = btn.closest('[data-sub-row]');
+          const scores = {};
+          let err = '';
+          $$('[data-sub-score]', row).forEach((inp) => {
+            const raw = inp.value.trim();
+            const max = Number(inp.dataset.max);
+            if (raw === '') { err = '请填写全部简答题得分'; return; }
+            const v = Number(raw);
+            if (!Number.isFinite(v) || v < 0 || v > max) { err = `得分需在 0–${max} 分之间`; return; }
+            scores[inp.dataset.subScore] = v;
+          });
+          if (err) { toast(err, 'error'); return; }
+          btn.disabled = true;
+          try {
+            const r = await api(`/api/teacher/exams/${examId}/grade`, { method: 'POST', body: { userId: Number(btn.dataset.saveGrade), scores } });
+            toast(`已批改 ${btn.dataset.name}：总分 ${r.score} / ${r.totalScore} 分${r.passed ? ' · 及格' : ''}`, 'ok');
+            onDone();
+            load();
+          } catch (e) { toast(e.message, 'error'); btn.disabled = false; }
         }));
       } catch (e) {
         const body = mask.querySelector('.modal-body');
@@ -1763,6 +1909,10 @@
     const polls = d.polls || [];
     const discs = d.discussions || [];
     const exams = d.exams || [];
+    const anWeights = d.analytics.weights || { task: 40, signin: 30, progress: 30 };
+    const weightHint = anWeights.exam
+      ? `综合成绩 = 任务点 ${anWeights.task}% + 签到 ${anWeights.signin}% + 课程进度 ${anWeights.progress}% + 考试 ${anWeights.exam}%`
+      : `综合成绩 = 任务点 ${anWeights.task}% + 签到 ${anWeights.signin}% + 课程进度 ${anWeights.progress}%`;
 
     appEl.innerHTML = `
     ${topbar()}
@@ -1779,12 +1929,13 @@
       <div class="grid-2">
         <section class="stack">
           <div class="card analytics-card">
-            <div class="card-head"><h2>学情预警</h2><span class="hint">综合成绩 = 任务点 40% + 签到 30% + 课程进度 30%</span></div>
+            <div class="card-head"><h2>学情预警</h2><span class="hint">${weightHint}</span></div>
             <div class="an-grid">
               <div><span>班级平均分</span><b>${an.avgScore}<small>分</small></b></div>
               <div><span>任务点完成率</span><b>${an.avgTaskRate == null ? '—' : `${an.avgTaskRate}<small>%</small>`}</b></div>
               <div><span>签到出勤率</span><b>${an.avgSigninRate == null ? '—' : `${an.avgSigninRate}<small>%</small>`}</b></div>
               <div><span>课程平均进度</span><b>${an.avgProgress == null ? '—' : `${an.avgProgress}<small>%</small>`}</b></div>
+              <div><span>考试平均分</span><b>${an.avgExam == null ? '—' : `${an.avgExam}<small>分</small>`}</b></div>
             </div>
             ${atRisk.length ? `<div class="risk-list">${atRisk.map((m) => `
               <div class="risk-item ${m.risk}">
@@ -1793,7 +1944,7 @@
                 <span class="muted small grow">${(m.riskReasons || []).map(esc).join(' · ')}</span>
                 <span class="small muted">综合分 ${m.score}</span>
               </div>`).join('')}</div>` : `<div class="risk-ok">✓ 当前没有需要预警的学员</div>`}
-            <div class="small muted mt8">预警规则：任务点 &lt; 50%、签到 &lt; 50%（至少 2 次签到）、课程进度 &lt; 30% 或零学习时长为「重点关注」；任务点 &lt; 80%、签到 &lt; 70%、进度 &lt; 60% 为「需要关注」。</div>
+            <div class="small muted mt8">预警规则：任务点 &lt; 50%、签到 &lt; 50%（至少 2 次签到）、课程进度 &lt; 30% 或零学习时长、已批改考试平均 &lt; 40 分为「重点关注」；任务点 &lt; 80%、签到 &lt; 70%、进度 &lt; 60%、考试平均 &lt; 60 分为「需要关注」。考试平均分按百分制折算，待批改考试暂不计入。</div>
           </div>
 
           <div class="card">
@@ -1801,8 +1952,8 @@
               <h2>班级学员 <span class="muted small" style="font-family:var(--sans)">${memberTotal}</span></h2>
               <button class="btn small primary" id="add-member-btn">＋ 添加学员</button>
             </div>
-            ${d.members.length ? `<table class="table">
-              <thead><tr><th>学员</th><th>任务点</th><th>签到</th><th>综合分</th><th>学情</th><th style="width:56px"></th></tr></thead>
+            ${d.members.length ? `<div class="table-scroll"><table class="table table-members">
+              <thead><tr><th>学员</th><th>任务点</th><th>签到</th><th>考试</th><th>综合分</th><th>学情</th><th style="width:56px"></th></tr></thead>
               <tbody>${d.members.map((m) => {
                 const pct = m.taskTotal ? Math.round((m.doneCount / m.taskTotal) * 100) : 0;
                 const risk = m.risk || 'ok';
@@ -1810,12 +1961,13 @@
                   <td><div class="person"><span class="av">${esc(initial(m.name))}</span><div><b>${esc(m.name)}</b><span>${esc(m.email)}</span></div></div></td>
                   <td style="min-width:120px"><div class="bar-row"><div class="bar"><i style="width:${pct}%"></i></div><span class="pct">${m.doneCount}/${m.taskTotal}</span></div></td>
                   <td>${m.signinCount}${m.signinTotal ? `/${m.signinTotal}` : ''} 次</td>
+                  <td>${m.examAvg == null ? (m.examPendingCount ? '<span class="tag amber">待批改</span>' : '<span class="muted">—</span>') : `<b>${m.examAvg}</b> 分${m.examPendingCount ? ' <span class="tag amber">+待批改</span>' : ''}`}</td>
                   <td><b style="font-family:var(--serif);font-size:17px">${m.score ?? 0}</b></td>
                   <td><span class="tag ${risk === 'high' ? 'red' : risk === 'medium' ? 'amber' : 'green'}" title="${esc((m.riskReasons || []).join('；'))}">${risk === 'high' ? '重点关注' : risk === 'medium' ? '需要关注' : '正常'}</span></td>
                   <td><button class="link-btn small" data-action="remove-member" data-uid="${m.id}" data-name="${esc(m.name)}" style="color:var(--red)">移除</button></td>
                 </tr>`;
               }).join('')}</tbody>
-            </table>` : `<div class="empty"><div class="big">◌</div>还没有学员，点击右上角「添加学员」</div>`}
+            </table></div>` : `<div class="empty"><div class="big">◌</div>还没有学员，点击右上角「添加学员」</div>`}
           </div>
 
           <div class="card">
@@ -1889,8 +2041,8 @@
               return `<div class="exam-row">
                 <div class="exam-ic">考</div>
                 <div class="grow">
-                  <div class="flex items-center gap8 wrap"><b>${esc(z.title)}</b>${tag}${z.taskPointId ? '<span class="tag teal">任务点</span>' : ''}</div>
-                  <div class="small muted">${esc(z.courseTitle || '未关联课程')} · ${z.questionCount} 题 · 总分 ${z.totalScore} / 及格 ${z.passScore} 分 · ${z.durationMin ? `限时 ${z.durationMin} 分钟` : '不限时'}${z.startAt ? ` · 开考 ${fmtDateTime(z.startAt)}` : ''}${z.endAt ? ` · 截止 ${fmtDateTime(z.endAt)}` : ''} · 已交 ${z.submittedCount}/${memberTotal}${z.avgScore != null ? ` · 平均 ${z.avgScore} 分` : ''}${z.passedCount ? ` · 及格 ${z.passedCount} 人` : ''}</div>
+                  <div class="flex items-center gap8 wrap"><b>${esc(z.title)}</b>${tag}${z.taskPointId ? '<span class="tag teal">任务点</span>' : ''}${z.pendingGradeCount ? `<span class="tag amber">待批改 ${z.pendingGradeCount}</span>` : ''}${z.subjectiveCount ? `<span class="tag grey">含简答 ${z.subjectiveCount}</span>` : ''}</div>
+                  <div class="small muted">${esc(z.courseTitle || '未关联课程')} · ${z.questionCount} 题 · 总分 ${z.totalScore} / 及格 ${z.passScore} 分 · ${z.durationMin ? `限时 ${z.durationMin} 分钟` : '不限时'}${z.startAt ? ` · 开考 ${fmtDateTime(z.startAt)}` : ''}${z.endAt ? ` · 截止 ${fmtDateTime(z.endAt)}` : ''} · 已交 ${z.submittedCount}/${memberTotal}${z.avgScore != null ? ` · 平均 ${z.avgScore} 分` : ''}${z.passedCount ? ` · 及格 ${z.passedCount} 人` : ''}${z.pendingGradeCount ? ` · 待批改 ${z.pendingGradeCount} 人` : ''}</div>
                 </div>
                 <div class="flex gap8 wrap">
                   ${z.status === 'draft' ? `<button class="btn small primary" data-action="publish-exam" data-id="${z.id}">发布考试</button>` : ''}

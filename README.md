@@ -30,8 +30,9 @@ xuexitong-platform/
 │   ├── classroom-interaction-acceptance.md # v0.0.4 扫码签到 / 随堂测验 / 学情预警验收记录
 │   ├── assignment-poll-discussion-acceptance.md # v0.0.5 作业 / 课堂投票 / 主题讨论验收记录
 │   ├── surveyking-exam-acceptance.md # v0.0.6 SurveyKing 考试引擎打通验收记录
+│   ├── exam-subjective-integrity-acceptance.md # v0.0.7 简答题人工阅卷 / 切屏监测 / CSV 导出 / 四维学情验收记录
 │   └── screenshots/          # 验收截图（网关 / 管理后台 / PC / H5 / SurveyKing / 工作台）
-├── integration/              # 自研教学薄层（v0.0.6）：统一登录 / 班级 / 任务点 / 签到 / 随机选人 / 随堂测验 / 作业 / 投票 / 讨论 / 正式考试（SurveyKing）/ 学情预警
+├── integration/              # 自研教学薄层（v0.0.7）：统一登录 / 班级 / 任务点 / 签到 / 随机选人 / 随堂测验 / 作业 / 投票 / 讨论 / 正式考试（SurveyKing + 简答人工阅卷）/ 切屏监测 / 成绩导出 / 学情预警
 │   ├── server/               # Node 22 + Express + MySQL 服务（端口 9705，含 Dockerfile）
 │   └── web/                  # 无构建单页前端「知行课堂 · 教学工作台」
 ├── scripts/
@@ -100,7 +101,14 @@ docker compose --profile core --profile live --profile gateway up -d   # 追加�
   - [x] 学员整页考试：工作台「正式考试待完成」横幅 → 考前须知 → 倒计时作答（服务端计时每 12 秒校准、≤60 秒脉冲、归零自动交卷）→ 调 SurveyKing `saveAnswer` 真实判分 → 即时成绩单与逐题复盘（正确答案 / 你的选择 / 解析）
   - [x] 防泄题与任务点联动：学员接口隐藏 `projectId`、未交卷不下发答案与解析；成绩 ≥ 及格线自动完成 `integration_exam` 任务点；`/api/student/overview` 增加待考考试统计
   - [x] 回归验证：116 项 API 断言 + Playwright 桌面 / 移动端 E2E 全通过，移动端 390 宽无溢出、交卷栏遮挡修复；界面修复内联 favicon 404；截图入库 `docs/screenshots/hub-v6-*.png`
-- [ ] 自研薄层下一步：主观题人工阅卷 / 题库抽题 / 防作弊、SurveyKing 原生站点逐用户单点登录、作业附件上传、讨论点赞 / 置顶、手势 / 定位签到与抢答、预警通知与成绩导出、Docker 实测
+- [x] **v0.0.7 考试增强：简答题人工阅卷、切屏监测、成绩导出与四维学情**（2026-12-24，见 `docs/exam-subjective-integrity-acceptance.md`）：
+  - [x] 建卷新增简答题（题干 / 分值 / 参考答案 / 解析）；全简答考试完全本地托管不建 SurveyKing 项目，混合卷仅客观题交 SurveyKing 判分，简答题待教师人工阅卷
+  - [x] 教师阅卷：逐题打分 / 改分、重算总分与及格状态、联动「考试及格」任务点与 `exam_grade` 事件；学员待批改成绩单不泄露参考答案与解析，批改后展示得分、参考答案与解析
+  - [x] 切屏监测：作答页监听页面隐藏 / 窗口失焦并上报计数，显示「已切屏 N 次」徽标与提示；教师端成绩 / 阅卷 / CSV 均展示切屏次数（仅记录不强制交卷）
+  - [x] 成绩导出：教师端单场考试 CSV（UTF-8 BOM，含未交卷 / 待批改 / 已批改、客观 + 主观细分、切屏次数、逐题得分）
+  - [x] 学情升级：有正式考试的班级综合成绩改为任务点 30% + 签到 20% + 进度 20% + 考试 30%，考试平均分按已批改考试折算百分制统计并纳入预警规则（无考试班级保留 40/30/30）
+  - [x] 顺手修复管理员登录误触 PlayEdu 前台失败限速、长弹窗无法滚动、移动端教师班级页横向溢出；回归验证 93 项 API 断言 + Playwright 桌面 / 移动端全链路通过，截图入库 `docs/screenshots/hub-v7-*.png`
+- [ ] 自研薄层下一步：题库随机抽题与选项乱序 / 多次作答取最高分、作业附件上传、讨论点赞 / 置顶、手势 / 定位签到与抢答、预警通知推送、跨考试汇总成绩导出、Docker 实测
 - [ ] 生产化：MySQL 替代 SurveyKing H2、HTTPS、域名、备份脚本
 - [ ] 在 Docker 环境实测 compose（含 RustFS）与 kkFileView / SRS / LiveKit / RAGFlow / ruoyi-vue-pro
 
