@@ -38,6 +38,61 @@
   const todayText = () => { const d = new Date(); const w = ['日', '一', '二', '三', '四', '五', '六'][d.getDay()]; return `${d.getMonth() + 1} 月 ${d.getDate()} 日 · 星期${w}`; };
   const initial = (name) => (name || '?').trim().slice(0, 1).toUpperCase();
 
+  // ------------------------------------------------------------------ v0.0.12 工作区：分栏切换与卡片归位
+  // 把模板里带 data-panel-card 的卡片按 order 归入对应面板，随后移除原网格容器；
+  // 班级页每次重渲染都会记住上次停留的分栏（sessionStorage），操作后不会被弹回第一栏。
+  function mountPanelCards() {
+    const panels = {};
+    $$('.class-panel, .student-panel').forEach((el) => { panels[el.dataset.panel] = el; });
+    const cards = $$('[data-panel-card]').sort((a, b) => Number(a.dataset.panelOrder || 99) - Number(b.dataset.panelOrder || 99));
+    cards.forEach((el) => {
+      const panel = panels[el.dataset.panelCard];
+      if (panel) panel.appendChild(el);
+    });
+    const source = $('#workspace-source');
+    if (source) source.remove();
+  }
+
+  function setupWorkspaceTabs(storageKey, defaultTab) {
+    const tabs = $$('.workspace-tab');
+    const panels = $$('.class-panel, .student-panel');
+    if (!tabs.length || !panels.length) return;
+    const valid = new Set(panels.map((el) => el.dataset.panel));
+    let saved = defaultTab;
+    try { saved = sessionStorage.getItem(storageKey) || defaultTab; } catch { /* ignore */ }
+    if (!valid.has(saved)) saved = defaultTab;
+    const activate = (name, scroll) => {
+      if (!valid.has(name)) name = defaultTab;
+      tabs.forEach((tab) => {
+        const on = tab.dataset.workspaceTab === name;
+        tab.classList.toggle('active', on);
+        tab.setAttribute('aria-selected', on ? 'true' : 'false');
+        tab.tabIndex = on ? 0 : -1;
+      });
+      panels.forEach((panel) => panel.classList.toggle('hidden', panel.dataset.panel !== name));
+      try { sessionStorage.setItem(storageKey, name); } catch { /* ignore */ }
+      if (scroll) {
+        const bar = $('.workspace-tabs');
+        if (bar) {
+          const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+          window.scrollTo({ top: Math.max(0, bar.getBoundingClientRect().top + window.scrollY - 86), behavior: reduce ? 'auto' : 'smooth' });
+        }
+      }
+    };
+    tabs.forEach((tab) => {
+      tab.addEventListener('click', () => activate(tab.dataset.workspaceTab, true));
+      tab.addEventListener('keydown', (ev) => {
+        if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
+        ev.preventDefault();
+        const i = tabs.indexOf(tab);
+        const next = tabs[(i + (ev.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+        next.focus();
+        activate(next.dataset.workspaceTab, false);
+      });
+    });
+    activate(saved, false);
+  }
+
   // ------------------------------------------------------------------ v0.0.11 作业附件工具
   const HW_ACCEPT = '.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.md,.csv,.zip,.rar,.7z,.png,.jpg,.jpeg,.webp,.gif';
   const HW_MAX_FILES = 3;
@@ -412,11 +467,11 @@
             </div>
           </div>
           <h1>把课程、课堂与考试，<br/>收进同一个工作台</h1>
-          <p class="lead">基于 PlayEdu 与 SurveyKing 的可商用开源组合，加上自研的教学薄层：班级、任务点、扫码签到、随堂测验与学情预警，一处登录，处处可用。</p>
+          <p class="lead">基于 PlayEdu 与 SurveyKing 的可商用开源组合，加上自研的教学薄层：班级、任务点、课堂互动、作业附件与正式考试，一处登录，处处可用。</p>
           <div class="login-points">
-            <div class="login-point"><span class="dot">课</span><div><b>统一账号</b><span>沿用 PlayEdu 的学员与管理员账号，一个入口进入全部教学环节</span></div></div>
-            <div class="login-point"><span class="dot">务</span><div><b>任务点驱动</b><span>视频课时、整门课程与随堂测验，完成情况自动转成任务清单</span></div></div>
-            <div class="login-point"><span class="dot">堂</span><div><b>课堂现场</b><span>数字 / 扫码签到、随机选人、随堂测验自动判分、学情预警实时可见</span></div></div>
+            <div class="login-point"><span class="dot">课</span><div><b>统一账号</b><span>沿用 PlayEdu 学员与管理员账号，一处登录进入全部教学环节</span></div></div>
+            <div class="login-point"><span class="dot">务</span><div><b>任务与作业</b><span>视频课时、课程、作业与考试自动汇总为任务清单，完成进度一眼看清</span></div></div>
+            <div class="login-point"><span class="dot">堂</span><div><b>课堂现场</b><span>数字 / 手势 / 定位签到、抢答投票、讨论与课堂投屏，现场组织更从容</span></div></div>
           </div>
         </section>
         <section class="login-form">
@@ -426,7 +481,7 @@
             <div class="field"><label for="login-email">邮箱</label><input class="input" id="login-email" type="email" placeholder="name@example.com" required /></div>
             <div class="field"><label for="login-password">密码</label><input class="input" id="login-password" type="password" placeholder="请输入密码" required /></div>
             <div class="login-error" id="login-error"></div>
-            <button class="btn primary" type="submit" style="width:100%;padding:11px 14px;font-size:14px">进入工作台 →</button>
+            <button class="btn primary" type="submit" style="width:100%;padding:15px 22px;font-size:16px;min-height:52px">进入工作台 →</button>
           </form>
           <div class="demo-accounts">
             <div class="label">演示账号（点击自动填入）</div>
@@ -675,20 +730,29 @@
           <div>
             <div class="eyebrow">班级空间</div>
             <h1>${esc(cls.name)}</h1>
-            <p class="sub">${esc(cls.term || '本学期')} · 任课教师 ${esc(cls.teacher_name || '—')} · ${cls.member_count} 名学员</p>
+            <p class="sub">${esc(cls.term || '本学期')} · 任课教师 ${esc(cls.teacher_name || '—')}<span class="nowrap"> · ${cls.member_count} 名学员</span></p>
           </div>
           <div class="hero-actions"><a class="btn primary" href="${esc(state.links.pc)}" target="_blank" rel="noopener">进入学习端 ↗</a></div>
         </div>
         ${banners}
-        <div class="grid-2">
+        <div class="workspace-tabs" role="tablist" aria-label="班级空间">
+          <button class="workspace-tab" data-workspace-tab="study" role="tab" aria-selected="true"><b><span class="tab-no">1</span>学习与作业</b><span>课程、测验、考试与作业</span></button>
+          <button class="workspace-tab" data-workspace-tab="interact" role="tab" aria-selected="false"><b><span class="tab-no">2</span>课堂互动</b><span>抢答、投票、分组与讨论</span></button>
+          <button class="workspace-tab" data-workspace-tab="checkin" role="tab" aria-selected="false"><b><span class="tab-no">3</span>签到与提示</b><span>出勤记录与使用说明</span></button>
+        </div>
+        <div class="student-panel" data-panel="study" role="tabpanel"></div>
+        <div class="student-panel hidden" data-panel="interact" role="tabpanel"></div>
+        <div class="student-panel hidden" data-panel="checkin" role="tabpanel"></div>
+        <div class="grid-2" id="workspace-source">
           <section>
+            <div class="student-block" data-panel-card="study" data-panel-order="1">
             <div class="section-title">班级课程 <span class="count">${d.courses.length}</span></div>
             ${d.courses.length ? d.courses.map((c) => `
               <article class="course-card">
                 <div class="course-cover">
-                  ${c.coverUrl ? `<img src="${esc(c.coverUrl)}" alt="" onerror="this.remove()" />` : ''}
+                  ${c.coverUrl ? `<img src="${esc(c.coverUrl)}" alt="" onerror="this.closest('.course-cover').classList.add('no-cover'); this.remove()" />` : ''}
                   <span class="tag">${c.is_required ? '必修' : '选修'}</span>
-                  ${c.coverUrl ? '' : `<span class="t">${esc(c.title)}</span>`}
+                  <span class="t ${c.coverUrl ? 'as-fallback' : ''}">${esc(c.title)}</span>
                 </div>
                 <div class="course-body">
                   <p class="desc">${esc(c.short_desc || '')}</p>
@@ -708,11 +772,15 @@
                   </div>
                 </div>
               </article>`).join('') : `<div class="card"><div class="empty"><div class="big">◌</div>老师还没有为班级添加课程</div></div>`}
+            </div>
 
-            <div class="section-title" style="margin-top:24px">课堂抢答 <span class="count">${rushes.length}</span></div>
-            <div class="card rush-card">${rushHtml}</div>
+            <div class="student-block" data-panel-card="interact" data-panel-order="1">
+              <div class="section-title">课堂抢答 <span class="count">${rushes.length}</span></div>
+              <div class="card rush-card">${rushHtml}</div>
+            </div>
 
-            <div class="section-title" style="margin-top:24px">随堂测验 <span class="count">${(d.quizzes || []).length}</span></div>
+            <div class="student-block" data-panel-card="study" data-panel-order="2">
+            <div class="section-title">随堂测验 <span class="count">${(d.quizzes || []).length}</span></div>
             ${(d.quizzes || []).length ? `<div class="card quiz-list">${d.quizzes.map((z) => {
               const my = z.my || {};
               return `<div class="quiz-row">
@@ -728,8 +796,10 @@
                 ${my.submitted && z.status === 'open' && my.canRetake ? `<button class="btn small primary" data-quiz-id="${z.id}">再答一次（第 ${my.attemptsUsed + 1} 次）</button>` : my.submitted ? `<button class="btn small" data-quiz-id="${z.id}">查看答卷</button>` : z.status === 'open' ? `<button class="btn small primary" data-quiz-id="${z.id}">开始作答 →</button>` : '<span class="small muted">未参加</span>'}
               </div>`;
             }).join('')}</div>` : `<div class="card"><div class="empty"><div class="big">◌</div>老师还没有发布随堂测验</div></div>`}
+            </div>
 
-            <div class="section-title" style="margin-top:24px">正式考试 <span class="count">${exams.length}</span><span class="muted small" style="font-family:var(--sans);font-weight:400;margin-left:6px">SurveyKing 引擎 · 自动判分</span></div>
+            <div class="student-block" data-panel-card="study" data-panel-order="3">
+            <div class="section-title">正式考试 <span class="count">${exams.length}</span><span class="muted small" style="font-family:var(--sans);font-weight:400;margin-left:6px">SurveyKing 引擎 · 自动判分</span></div>
             ${exams.length ? `<div class="card exam-list">${exams.map((e) => {
               const my = e.my || {};
               const open = e.state === 'open';
@@ -745,8 +815,10 @@
                 ${my.submitted ? `<button class="btn small" data-exam-id="${e.id}">${myPending ? '查看进度' : '查看成绩'}</button>` : open ? `<button class="btn small primary" data-exam-id="${e.id}">进入考试 →</button>` : e.state === 'not_started' ? '<span class="small muted">未到开考时间</span>' : `<button class="btn small" data-exam-id="${e.id}">查看</button>`}
               </div>`;
             }).join('')}</div>` : `<div class="card"><div class="empty"><div class="big">◌</div>老师还没有发布正式考试</div></div>`}
+            </div>
 
-            <div class="section-title" style="margin-top:24px">作业 <span class="count">${(d.homeworks || []).length}</span></div>
+            <div class="student-block" data-panel-card="study" data-panel-order="4">
+            <div class="section-title">作业 <span class="count">${(d.homeworks || []).length}</span></div>
             ${(d.homeworks || []).length ? `<div class="card hw-list">${d.homeworks.map((z) => {
               const my = z.my || {};
               const closed = z.status !== 'open' || z.overdue;
@@ -761,15 +833,18 @@
                 <button class="btn small ${!my.submitted && !closed ? 'primary' : ''}" data-hw-id="${z.id}">${my.submitted ? (my.graded ? '查看作业' : '查看 / 修改') : closed ? '查看' : '去做作业 →'}</button>
               </div>`;
             }).join('')}</div>` : `<div class="card"><div class="empty"><div class="big">◌</div>老师还没有发布作业</div></div>`}
-
-            <div class="flex items-center justify-between" style="margin:24px 0 10px">
-              <div class="section-title" style="margin:0">主题讨论 <span class="count">${(d.discussions || []).length}</span></div>
-              <button class="btn small" id="student-new-discussion">＋ 发起讨论</button>
             </div>
-            <div class="card">${discussionListHtml(d.discussions, '还没有主题讨论，来发起第一个话题吧', 'student')}</div>
+
+            <div class="student-block" data-panel-card="interact" data-panel-order="4">
+              <div class="flex items-center justify-between" style="margin:0 0 14px">
+                <div class="section-title" style="margin:0">主题讨论 <span class="count">${(d.discussions || []).length}</span></div>
+                <button class="btn small" id="student-new-discussion">＋ 发起讨论</button>
+              </div>
+              <div class="card">${discussionListHtml(d.discussions, '还没有主题讨论，来发起第一个话题吧', 'student')}</div>
+            </div>
           </section>
           <aside class="stack">
-            <div class="card">
+            <div class="card" data-panel-card="interact" data-panel-order="2">
               <div class="card-head"><h2>课堂投票</h2><span class="hint">${(d.polls || []).length} 个</span></div>
               ${(d.polls || []).length ? (d.polls || []).map((p) => `
                 <div class="poll-item">
@@ -785,7 +860,7 @@
                       </form>`}
                 </div>`).join('') : `<div class="empty"><div class="big">◌</div>老师还没有发起投票</div>`}
             </div>
-            <div class="card">
+            <div class="card" data-panel-card="interact" data-panel-order="3">
               <div class="card-head"><h2>我的分组</h2><span class="hint">${groups ? `${esc(groups.title)} · ${fmtDateTime(groups.createdAt)}` : '随机分组'}</span></div>
               ${groups ? `
                 ${groups.myGroupIndex ? `<div class="my-group-banner">你在 <b>第 ${groups.myGroupIndex} 组</b> · 共 ${groups.groupCount} 组 · ${groups.groups.reduce((a, g) => a + (g.members || []).length, 0)} 人</div>` : `<div class="small muted mb8">最新一次随机分组（你不在名单中，可能分组后加入班级）</div>`}
@@ -796,7 +871,7 @@
                   </div>`).join('')}</div>`
                 : `<div class="empty" style="padding:18px 10px"><div class="big">◌</div>老师还没有分组</div>`}
             </div>
-            <div class="card">
+            <div class="card" data-panel-card="checkin" data-panel-order="1">
               <div class="card-head"><h2>签到记录</h2><span class="hint">最近 10 次</span></div>
               ${d.signins.length ? `<table class="table">
                 <thead><tr><th>签到</th><th>时间</th><th>状态</th></tr></thead>
@@ -807,13 +882,15 @@
                 </tr>`).join('')}</tbody>
               </table>` : `<div class="empty"><div class="big">◌</div>暂无签到记录</div>`}
             </div>
-            <div class="card">
+            <div class="card" data-panel-card="checkin" data-panel-order="2">
               <div class="card-head"><h2>学习提示</h2></div>
               <p class="small muted" style="line-height:1.9">· 视频课时需要看完（进度 100%）才会被计入任务点；<br/>· 点「去学习」会在学习端打开对应课程；<br/>· 老师发起签到时，可按投屏提示输入签到码 / 扫码，或按投屏手势在班级页绘制手势、在范围内打开定位签到；<br/>· 老师随机分组后，可在「我的分组」查看自己所在小组与成员；<br/>· 随堂测验提交后立即出分，达到及格线即自动完成对应任务点，不可重复作答；<br/>· 作业提交后、老师批改前可反复修改；老师批改达到及格线后自动完成「作业及格」任务点；<br/>· 正式考试由 SurveyKing 引擎计时判分：点「进入考试」即开始计时，交卷立即出分并展示逐题得分与正确答案，达到及格线自动完成「考试及格」任务点；<br/>· 课堂投票每人一票，投完即时看到各选项得票，匿名投票不展示谁投了什么；课堂抢答由老师发起，点击「抢答！」按提交顺序获得名次；主题讨论支持点赞、置顶与精华。</p>
             </div>
           </aside>
         </div>
       </main>`;
+      mountPanelCards();
+      setupWorkspaceTabs('xt-tab-student-' + id, 'study');
       bindTopbar();
       $('#back-home').addEventListener('click', () => { location.hash = '#/student'; });
       $$('[data-open-course]').forEach((b) => b.addEventListener('click', () => {
@@ -946,10 +1023,10 @@
             ${submitted && myFiles.length ? `<div class="hw-files-block"><div class="small muted hw-files-label">上次提交的附件</div>${fileChipsHtml(myFiles)}<div class="small muted" style="margin-top:6px">选择新附件后将替换上面的附件；不选择则保留原附件。</div></div>` : ''}
             <div class="hw-file-picker">
               <div class="flex justify-between items-center gap8 wrap">
-                <label class="small" for="hw-files" style="font-weight:600">作答附件（选填）</label>
+                <div class="small" style="font-weight:600">作答附件（选填）</div>
                 <span class="small muted">最多 3 个，单个 ≤10MB，合计 ≤20MB；支持 PDF / Office / 文本 / 压缩包 / 图片</span>
               </div>
-              <input class="input small hw-file-input" id="hw-files" type="file" multiple accept="${HW_ACCEPT}" />
+              <label class="file-pick-btn"><span>＋ 选择文件</span><input class="hw-file-native" id="hw-files" type="file" multiple accept="${HW_ACCEPT}" /></label>
               <div class="file-pick-list" id="hw-file-list"></div>
             </div>
             <div class="small muted" style="margin-top:8px">${submitted ? `上次提交于 ${fmtDateTime(my.submittedAt)}；老师批改前可重新提交，重交会覆盖上次内容${myFiles.length ? '；选择新附件会替换原附件，不选则保留原附件' : ''}。` : '提交后、老师批改前可以随时回来修改；老师批改后成绩将计入任务点。可只写文字，也可文字 + 附件，至少填一项。'}</div>
@@ -1055,7 +1132,7 @@
         <div class="big-score">${my.score}<small>分</small></div>
         <div class="grow">
           <div class="verdict">${my.passed ? '及格通过' : '未达及格线'} · 最高分答对 ${my.correctCount}/${my.totalCount} 题</div>
-          <div class="small muted">及格线 ${quiz.passScore} 分${my.passed ? ' · 已自动完成对应任务点' : ''} · ${usedText}</div>
+          <div class="small muted"><span class="nowrap">及格线 ${quiz.passScore} 分</span>${my.passed ? '<span class="nowrap"> · 已自动完成任务点</span>' : ''}<span class="nowrap"> · ${usedText}</span></div>
           <div class="quiz-attempts">${my.attempts.map((a) => `<span class="attempt-chip ${a.isBest ? 'best' : ''}">第 ${a.attemptNo} 次 <b>${a.score}</b> 分${a.isBest ? ' · 最高' : ''}</span>`).join('')}</div>
         </div>
       </div>` : '';
@@ -1529,8 +1606,8 @@
           </section>
           <aside class="stack">
             <div class="card">
-              <div class="card-head"><h2>全站学情动态</h2><span class="hint">最近 12 条</span></div>
-              ${feedHtml(d.events)}
+              <div class="card-head"><h2>全站学情动态</h2><span class="hint">最近 8 条</span></div>
+              ${feedHtml(d.events.slice(0, 8))}
             </div>
           </aside>
         </div>
@@ -2268,10 +2345,10 @@
           <textarea class="input hw-input" id="hw-desc" rows="6" maxlength="5000" placeholder="作业要求与说明（选填）：学员在作业页可以看到这段要求"></textarea>
           <div class="hw-file-picker">
             <div class="flex justify-between items-center gap8 wrap">
-              <label class="small" for="hw-files" style="font-weight:600">作业附件（选填）</label>
+              <div class="small" style="font-weight:600">作业附件（选填）</div>
               <span class="small muted">最多 3 个，单个 ≤10MB，合计 ≤20MB；支持 PDF / Office / 文本 / 压缩包 / 图片</span>
             </div>
-            <input class="input small hw-file-input" id="hw-files" type="file" multiple accept="${HW_ACCEPT}" />
+            <label class="file-pick-btn"><span>＋ 选择文件</span><input class="hw-file-native" id="hw-files" type="file" multiple accept="${HW_ACCEPT}" /></label>
             <div class="file-pick-list" id="hw-file-list"></div>
           </div>
           <div class="small muted" style="margin-top:8px">发布后自动生成任务点「作业及格：标题」，学员提交并由老师批改达到及格线后自动完成；截止时间留空表示不限时。附件会随作业要求一起展示给学员下载。</div>
@@ -2582,6 +2659,10 @@
     const weightHint = anWeights.exam
       ? `综合成绩 = 任务点 ${anWeights.task}% + 签到 ${anWeights.signin}% + 课程进度 ${anWeights.progress}% + 考试 ${anWeights.exam}%`
       : `综合成绩 = 任务点 ${anWeights.task}% + 签到 ${anWeights.signin}% + 课程进度 ${anWeights.progress}%`;
+    const pendingHw = hws.reduce((a, z) => a + Math.max(0, Number(z.submittedCount || 0) - Number(z.gradedCount || 0)), 0);
+    const pendingExam = exams.reduce((a, z) => a + Number(z.pendingGradeCount || 0), 0);
+    const pendingTotal = pendingHw + pendingExam;
+    const highRiskCount = d.members.filter((m) => m.risk === 'high').length;
 
     appEl.innerHTML = `
     ${topbar()}
@@ -2591,16 +2672,30 @@
         <div>
           <div class="eyebrow">班级管理</div>
           <h1>${esc(cls.name)}</h1>
-          <p class="sub">${esc(cls.term || '本学期')} · 班级码 <span class="code-chip">${esc(cls.inviteCode)}</span> · ${memberTotal} 名学员 · ${d.courses.length} 门课程 · ${d.taskPoints.length} 个任务点</p>
+          <p class="sub">${esc(cls.term || '本学期')} · 班级码 <span class="code-chip">${esc(cls.inviteCode)}</span><span class="nowrap"> · ${memberTotal} 名学员</span><span class="nowrap"> · ${d.courses.length} 门课程</span><span class="nowrap"> · ${d.taskPoints.length} 个任务点</span></p>
         </div>
         <div class="hero-actions">
           <a class="btn primary" href="/#/screen/${cls.id}?key=${encodeURIComponent(cls.inviteCode)}" target="_blank" rel="noopener">课堂投屏 ↗</a>
           <button class="btn" id="back-top">返回班级列表</button>
         </div>
       </div>
-      <div class="grid-2">
+      <div class="class-overview" aria-label="班级概览">
+        <div class="ov"><span>班级学员</span><b>${memberTotal}<small>人</small></b><em>${d.courses.length} 门课程 · ${d.taskPoints.length} 个任务点</em></div>
+        <div class="ov ${pendingTotal ? 'amber' : ''}"><span>待批改</span><b>${pendingTotal}<small>份</small></b><em>作业 ${pendingHw} · 考试 ${pendingExam}</em></div>
+        <div class="ov ${atRisk.length ? 'warn' : ''}"><span>需要关注</span><b>${atRisk.length}<small>人</small></b><em>重点关注 ${highRiskCount} 人<span class="ov-more"> · 其余 ${Math.max(0, atRisk.length - highRiskCount)} 人</span></em></div>
+        <div class="ov"><span>任务点平均完成率</span><b>${an.avgTaskRate == null ? '—' : `${an.avgTaskRate}<small>%</small>`}</b><em>班级平均综合分 ${an.avgScore} 分</em></div>
+      </div>
+      <div class="workspace-tabs" role="tablist" aria-label="班级工作区">
+        <button class="workspace-tab" data-workspace-tab="teach" role="tab" aria-selected="true"><b><span class="tab-no">1</span>教学与作业</b><span>课程、作业、测验与考试</span></button>
+        <button class="workspace-tab" data-workspace-tab="interact" role="tab" aria-selected="false"><b><span class="tab-no">2</span>课堂互动</b><span>签到、投票、抢答与讨论</span></button>
+        <button class="workspace-tab" data-workspace-tab="learn" role="tab" aria-selected="false"><b><span class="tab-no">3</span>学员与学情</b><span>成员、预警与班级动态</span></button>
+      </div>
+      <div class="class-panel" data-panel="teach" role="tabpanel"></div>
+      <div class="class-panel hidden" data-panel="interact" role="tabpanel"></div>
+      <div class="class-panel hidden" data-panel="learn" role="tabpanel"></div>
+      <div class="grid-2" id="workspace-source">
         <section class="stack">
-          <div class="card analytics-card">
+          <div class="card analytics-card" data-panel-card="learn" data-panel-order="1">
             <div class="card-head"><h2>学情预警</h2><span class="hint">${weightHint}</span></div>
             <div class="an-grid">
               <div><span>班级平均分</span><b>${an.avgScore}<small>分</small></b></div>
@@ -2619,13 +2714,13 @@
             <div class="small muted mt8">预警规则：任务点 &lt; 50%、签到 &lt; 50%（至少 2 次签到）、课程进度 &lt; 30% 或零学习时长、已批改考试平均 &lt; 40 分为「重点关注」；任务点 &lt; 80%、签到 &lt; 70%、进度 &lt; 60%、考试平均 &lt; 60 分为「需要关注」。考试平均分按百分制折算，待批改考试暂不计入。</div>
           </div>
 
-          <div class="card">
+          <div class="card" data-panel-card="learn" data-panel-order="2">
             <div class="card-head">
               <h2>班级学员 <span class="muted small" style="font-family:var(--sans)">${memberTotal}</span></h2>
               <button class="btn small primary" id="add-member-btn">＋ 添加学员</button>
             </div>
             ${d.members.length ? `<div class="table-scroll"><table class="table table-members">
-              <thead><tr><th>学员</th><th>任务点</th><th>签到</th><th>考试</th><th>综合分</th><th>学情</th><th style="width:56px"></th></tr></thead>
+              <thead><tr><th>学员</th><th>任务点</th><th>签到</th><th>考试</th><th>综合分</th><th>学情</th><th style="width:84px"></th></tr></thead>
               <tbody>${d.members.map((m) => {
                 const pct = m.taskTotal ? Math.round((m.doneCount / m.taskTotal) * 100) : 0;
                 const risk = m.risk || 'ok';
@@ -2636,13 +2731,13 @@
                   <td>${m.examAvg == null ? (m.examPendingCount ? '<span class="tag amber">待批改</span>' : '<span class="muted">—</span>') : `<b>${m.examAvg}</b> 分${m.examPendingCount ? ' <span class="tag amber">+待批改</span>' : ''}`}</td>
                   <td><b style="font-family:var(--serif);font-size:17px">${m.score ?? 0}</b></td>
                   <td><span class="tag ${risk === 'high' ? 'red' : risk === 'medium' ? 'amber' : 'green'}" title="${esc((m.riskReasons || []).join('；'))}">${risk === 'high' ? '重点关注' : risk === 'medium' ? '需要关注' : '正常'}</span></td>
-                  <td><button class="link-btn small" data-action="remove-member" data-uid="${m.id}" data-name="${esc(m.name)}" style="color:var(--red)">移除</button></td>
+                  <td><button class="link-btn small" data-action="remove-member" data-uid="${m.id}" data-name="${esc(m.name)}" style="color:var(--red);white-space:nowrap">移除</button></td>
                 </tr>`;
               }).join('')}</tbody>
             </table></div>` : `<div class="empty"><div class="big">◌</div>还没有学员，点击右上角「添加学员」</div>`}
           </div>
 
-          <div class="card">
+          <div class="card" data-panel-card="teach" data-panel-order="1">
             <div class="card-head">
               <h2>课程与任务点</h2>
               <span class="hint">任务点 = 学员必须完成的学习目标</span>
@@ -2650,7 +2745,8 @@
             ${d.courses.length ? d.courses.map((c) => `
               <div class="course-card" style="margin-bottom:14px">
                 <div class="course-cover" style="height:96px">
-                  ${c.coverUrl ? `<img src="${esc(c.coverUrl)}" alt="" onerror="this.remove()" />` : `<span class="t" style="font-size:18px">${esc(c.title)}</span>`}
+                  ${c.coverUrl ? `<img src="${esc(c.coverUrl)}" alt="" onerror="this.closest('.course-cover').classList.add('no-cover'); this.remove()" />` : ''}
+                  <span class="t ${c.coverUrl ? 'as-fallback' : ''}">${esc(c.title)}</span>
                 </div>
                 <div class="course-body">
                   <div class="flex items-center justify-between gap8 wrap">
@@ -2671,15 +2767,15 @@
                   </ul>
                 </div>
               </div>`).join('') : `<div class="empty"><div class="big">◌</div>还没有绑定课程</div>`}
-            <div class="inline-form mt12" style="padding-top:12px;border-top:1px dashed var(--line)">
-              <select class="input small" id="course-select" style="flex:1;min-width:200px">
-                ${available.length ? available.map((c) => `<option value="${c.id}">${esc(c.title)}（${c.hours.length} 课时）</option>`).join('') : '<option value="">课程库中的课程已全部绑定</option>'}
+            ${available.length ? `<div class="inline-form mt16" style="padding-top:16px;border-top:1px dashed var(--line)">
+              <select class="input small" id="course-select" style="flex:1;min-width:200px" aria-label="选择要加入班级的课程">
+                ${available.map((c) => `<option value="${c.id}">${esc(c.title)}（${c.hours.length} 课时）</option>`).join('')}
               </select>
-              <button class="btn primary small" id="add-course-btn" ${available.length ? '' : 'disabled'}>＋ 添加课程</button>
-            </div>
+              <button class="btn primary small" id="add-course-btn">＋ 添加课程</button>
+            </div>` : `<div class="small muted mt16" style="padding-top:16px;border-top:1px dashed var(--line)">课程库中的课程已全部加入本班。</div>`}
           </div>
 
-          <div class="card" id="quiz-card">
+          <div class="card" id="quiz-card" data-panel-card="teach" data-panel-order="3">
             <div class="card-head">
               <h2>随堂测验 <span class="muted small" style="font-family:var(--sans)">${d.quizzes.length}</span></h2>
               <button class="btn small primary" id="new-quiz-btn" ${d.courses.length ? '' : 'disabled title="请先为班级绑定课程"'}>＋ 新建随堂测验</button>
@@ -2698,7 +2794,7 @@
               </div>`).join('')}</div>` : `<div class="empty"><div class="big">◌</div>还没有随堂测验${d.courses.length ? '：点右上角「新建随堂测验」，支持单选 / 多选 / 判断与题库随机抽题' : '，请先为班级绑定课程'}</div>`}
           </div>
 
-          <div class="card" id="question-bank-card">
+          <div class="card" id="question-bank-card" data-panel-card="teach" data-panel-order="4">
             <div class="card-head">
               <h2>班级题库 <span class="muted small" style="font-family:var(--sans)">${questionBank.length} 题 · ${bankCountText}</span></h2>
               <button class="btn small" id="new-question-btn">＋ 添加题目</button>
@@ -2717,7 +2813,7 @@
               </div>`).join('')}</div>` : `<div class="empty"><div class="big">◌</div>题库还是空的：添加单选 / 多选 / 判断题后，新建随堂测验时可直接随机抽题</div>`}
           </div>
 
-          <div class="card">
+          <div class="card" data-panel-card="teach" data-panel-order="5">
             <div class="card-head">
               <h2>正式考试 <span class="muted small" style="font-family:var(--sans)">${exams.length} · SurveyKing 引擎</span></h2>
               <button class="btn small primary" id="new-exam-btn" ${d.courses.length ? '' : 'disabled title="请先为班级绑定课程"'}>＋ 新建考试</button>
@@ -2747,7 +2843,7 @@
             }).join('')}</div>` : `<div class="empty"><div class="big">◌</div>还没有正式考试${d.courses.length ? '：点右上角「新建考试」，试卷直接由 SurveyKing 引擎托管并自动判分' : '，请先为班级绑定课程'}</div>`}
           </div>
 
-          <div class="card">
+          <div class="card" data-panel-card="teach" data-panel-order="2">
             <div class="card-head">
               <h2>作业 <span class="muted small" style="font-family:var(--sans)">${hws.length}</span></h2>
               <button class="btn small primary" id="new-hw-btn" ${d.courses.length ? '' : 'disabled title="请先为班级绑定课程"'}>＋ 发布作业</button>
@@ -2767,7 +2863,7 @@
               </div>`).join('')}</div>` : `<div class="empty"><div class="big">◌</div>还没有发布作业${d.courses.length ? '：点右上角「发布作业」，学员提交后在线批改并计入任务点' : '，请先为班级绑定课程'}</div>`}
           </div>
 
-          <div class="card">
+          <div class="card" data-panel-card="interact" data-panel-order="5">
             <div class="card-head">
               <h2>主题讨论 <span class="muted small" style="font-family:var(--sans)">${discs.length}</span></h2>
               <button class="btn small primary" id="new-disc-btn">＋ 发起讨论</button>
@@ -2777,7 +2873,7 @@
         </section>
 
         <aside class="stack">
-          <div class="card">
+          <div class="card" data-panel-card="interact" data-panel-order="2">
             <div class="card-head"><h2>课堂投票 <span class="muted small" style="font-family:var(--sans)">${polls.length}</span></h2><button class="btn small primary" id="new-poll-btn">＋ 发起投票</button></div>
             ${polls.length ? polls.map((p) => `
               <div class="poll-item">
@@ -2796,7 +2892,7 @@
               </div>`).join('') : `<div class="empty"><div class="big">◌</div>还没有投票：点右上角「发起投票」，学员端实时投票并展示结果</div>`}
           </div>
 
-          <div class="card rush-card" id="teacher-rush-card">
+          <div class="card rush-card" id="teacher-rush-card" data-panel-card="interact" data-panel-order="3">
             <div class="card-head"><h2>课堂抢答</h2><span class="hint">${activeRush ? '实时榜单 · 每 2 秒刷新' : '手快有奖 · 按提交顺序排名'}</span></div>
             ${activeRush ? `
               <div class="rush-live" id="rush-live" data-rush-id="${activeRush.id}">
@@ -2816,7 +2912,7 @@
               <div class="rush-past-row"><span class="grow">${esc(r.question)}</span><span class="small muted">${r.respondedCount} 人</span>${r.respondedCount === 0 ? `<button class="link-btn small" data-action="delete-rush" data-id="${r.id}" style="color:var(--red)">删除</button>` : ''}</div>`).join('')}</div>` : ''}
           </div>
 
-          <div class="card" id="signin-card">
+          <div class="card" id="signin-card" data-panel-card="interact" data-panel-order="1">
             <div class="card-head"><h2>课堂签到</h2><span class="hint">签到码 / 手势 / 定位 · 限时有效</span></div>
             ${active ? `
               <div class="signin-live" id="signin-live" data-signin-id="${active.id}" data-signin-mode="${active.mode || 'code'}">
@@ -2894,7 +2990,7 @@
             </div>` : ''}
           </div>
 
-          <div class="card" id="group-card">
+          <div class="card" id="group-card" data-panel-card="interact" data-panel-order="4">
             <div class="card-head"><h2>随机分组</h2><span class="hint">平衡分配 · 可重抽</span></div>
             <form id="group-form" class="stack">
               <div class="inline-form">
@@ -2922,14 +3018,16 @@
             </div>` : ''}
           </div>
 
-          <div class="card">
-            <div class="card-head"><h2>学情动态</h2><span class="hint">最近 20 条</span></div>
-            ${feedHtml(d.events)}
+          <div class="card" data-panel-card="learn" data-panel-order="3">
+            <div class="card-head"><h2>学情动态</h2><span class="hint">最近 12 条</span></div>
+            ${feedHtml(d.events.slice(0, 12))}
           </div>
         </aside>
       </div>
     </main>`;
 
+    mountPanelCards();
+    setupWorkspaceTabs('xt-tab-teacher-' + id, 'teach');
     bindTopbar();
     $('#back-home').addEventListener('click', () => { location.hash = '#/teacher'; });
     $('#back-top').addEventListener('click', () => { location.hash = '#/teacher'; });
@@ -2950,9 +3048,10 @@
     }));
 
     // 添加课程
-    $('#add-course-btn').addEventListener('click', async () => {
+    const addCourseBtn = $('#add-course-btn');
+    if (addCourseBtn) addCourseBtn.addEventListener('click', async () => {
       const sel = $('#course-select');
-      if (!sel.value) return;
+      if (!sel || !sel.value) return;
       try {
         await api(`/api/teacher/classes/${id}/courses`, { method: 'POST', body: { courseId: Number(sel.value) } });
         toast('课程已加入班级', 'ok');
@@ -3508,6 +3607,7 @@
     closeModal();
     const screenMatch = /^#\/screen\/(\d+)\?key=([A-Za-z0-9]+)/.exec(location.hash || '');
     if (screenMatch) return renderScreen(Number(screenMatch[1]), screenMatch[2]);
+    window.scrollTo(0, 0);
     if (!state.me) { renderLogin(); return; }
     const hash = location.hash || '';
     const isTeacher = state.me.role === 'teacher';

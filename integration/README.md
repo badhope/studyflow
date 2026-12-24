@@ -1,6 +1,6 @@
-# integration · 自研教学薄层（v0.0.11 已落地）
+# integration · 自研教学薄层（v0.0.12 已落地）
 
-把 `apps/` 里的开源系统粘成一个「学习通」的唯一自研代码。**不侵入任何上游代码**：与 PlayEdu 同库不同表（`integration_*` / `learn_event`），读取 PlayEdu 的课程与学习记录，账号校验复用 PlayEdu 登录接口；正式考试由本服务调用 SurveyKing 管理 / 公开接口建卷、发布、判分并回写成绩（全简答考试完全本地托管，混合卷只把客观题交引擎判分），师生工作台内使用全程**无需 SurveyKing 账号**。v0.0.8 起课堂互动补齐抢答、匿名投票、讨论点赞 / 置顶 / 精华，并提供免登录只读的课堂投屏端（`/#/screen/<班级 id>?key=<班级码>`）；v0.0.9 补齐课堂组织能力：手势签到、定位签到、随机分组（含学员端「我的分组」与投屏端手势 / 定位卡片）；v0.0.10 将随堂测验升级为 2.0：班级题库（单选 / 多选 / 判断）、随机抽题、选项乱序、多次作答取最高分与作答历史 / 解析回顾；v0.0.11 补齐作业附件：教师发布参考附件、学员文字 + 附件提交、重交保留 / 替换、教师批改下载与跨班下载鉴权。
+把 `apps/` 里的开源系统粘成一个「学习通」的唯一自研代码。**不侵入任何上游代码**：与 PlayEdu 同库不同表（`integration_*` / `learn_event`），读取 PlayEdu 的课程与学习记录，账号校验复用 PlayEdu 登录接口；正式考试由本服务调用 SurveyKing 管理 / 公开接口建卷、发布、判分并回写成绩（全简答考试完全本地托管，混合卷只把客观题交引擎判分），师生工作台内使用全程**无需 SurveyKing 账号**。v0.0.8 起课堂互动补齐抢答、匿名投票、讨论点赞 / 置顶 / 精华，并提供免登录只读的课堂投屏端（`/#/screen/<班级 id>?key=<班级码>`）；v0.0.9 补齐课堂组织能力：手势签到、定位签到、随机分组（含学员端「我的分组」与投屏端手势 / 定位卡片）；v0.0.10 将随堂测验升级为 2.0：班级题库（单选 / 多选 / 判断）、随机抽题、选项乱序、多次作答取最高分与作答历史 / 解析回顾；v0.0.11 补齐作业附件：教师发布参考附件、学员文字 + 附件提交、重交保留 / 替换、教师批改下载与跨班下载鉴权；v0.0.12 做舒展阅读与交互减负：正文 16px / 行高 1.75、点击目标放大到 38–52px，教师与学员班级页改为「概览 + 三栏页签」工作区，测验提交栏取消吸底遮挡，附件选择改为中文按钮。
 
 技术栈：Node.js 22 + Express + MySQL（`mysql2`）+ `qrcode`（服务端生成签到二维码）+ `multer`（v0.0.11 作业附件 multipart 解析），前端为无构建的原生 HTML/CSS/JS 单页应用（`web/`）。一个进程同时提供 API 与页面，默认端口 **9705**。
 
@@ -26,6 +26,7 @@
 | 考试增强（v0.0.7） | 建卷新增简答题（人工阅卷，待批改 / 已评分）；作答页切屏监测（页面隐藏 / 失焦计数与提示）；教师阅卷逐题打分 / 改分并联动任务点；教师端成绩 CSV 导出（含未交卷 / 待批改 / 切屏次数 / 逐题得分） | 全简答考试完全本地托管（`project_id` 为空）；混合卷只把客观题提交 SurveyKing，简答题原文本地保存，`pending_grade=1` 时总分 = 客观题得分且不完成任务点，阅卷后回写总分 / 及格状态 / 任务点；待批改复盘隐藏参考答案与解析；切屏仅记录不强制交卷；详见 `docs/exam-subjective-integrity-acceptance.md` |
 | 学情预警与综合成绩 | 教师班级页显示班级平均分、指标卡（任务点 / 签到 / 进度 / 考试平均分）与预警名单；学员行显示综合分、考试平均分与预警级别 | 班级有正式考试时：任务点 30% + 签到 20% + 课程进度 20% + 考试 30%；无考试时保留 40/30/30。考试平均分只统计已批改考试并折算百分制，纳入预警（<40 重点关注、<60 需要关注）；待批改不计入并在学员行标记「+待批改」 |
 | 统一学情事件 | `learn_event` 表 | 记录登录、签到、建班、加人、绑课、任务点、随机选人、测验（含 v0.0.10 题库 `question_create / question_update / question_delete` 与 `quiz_submit` 的 `attemptNo / isBest / bestScore`）、作业（v0.0.11 `homework_create` / `homework_submit` 的 `attachmentCount`）、投票、讨论、考试（建卷 / 发布 / 结束 / 开始 / 交卷 / 阅卷 / 重置 / 删除）等事件，两个工作台都有动态流 |
+| 工作台界面（v0.0.12） | 默认舒适阅读：正文 16px / 行高 1.75、次要文字 14px、卡片标题 22px、页面标题 38px；主按钮最小高 46px（登录 52px）、小按钮 38px、输入框 48px；`:focus-visible` 焦点环与 `prefers-reduced-motion` | 教师班级页 4 项概览 + 三页签「教学与作业 / 课堂互动 / 学员与学情」，学员班级页三页签「学习与作业 / 课堂互动 / 签到与提示」；卡片保留原事件绑定，按 `data-panel-card` / `data-panel-order` 归位并移除源网格；页签用 `sessionStorage` 记忆（`xt-tab-teacher-<id>` / `xt-tab-student-<id>`），支持 `aria-selected` 与左右方向键；进行中签到横幅固定在三页签上方；测验提交栏改文档流；手机 390px 无横向溢出，附件文件名换行显示；投屏端维持高密度，仅基础字号 15px |
 | 媒体代理 | `/api/media/:rid` | 由服务端从 S3 读取封面/图片再返回浏览器，避免跨域与暴露 S3 地址 |
 
 ## 目录
@@ -172,13 +173,14 @@ Docker 下不需要单独启动：`deploy/docker-compose.yml` 的 `core` profile
 
 ## 验收与截图
 
-验收记录见 `docs/integration-acceptance.md`（v0.0.3）、`docs/classroom-interaction-acceptance.md`（v0.0.4）、`docs/assignment-poll-discussion-acceptance.md`（v0.0.5）、`docs/surveyking-exam-acceptance.md`（v0.0.6）、`docs/exam-subjective-integrity-acceptance.md`（v0.0.7）、`docs/classroom-interaction-ii-acceptance.md`（v0.0.8）、`docs/classroom-organization-acceptance.md`（v0.0.9）、`docs/quiz-bank-and-retake-acceptance.md`（v0.0.10）与 `docs/homework-attachments-acceptance.md`（v0.0.11），截图在 `docs/screenshots/hub-*.png`、`hub-v4-*.png`、`hub-v5-*.png`、`hub-v6-*.png`、`hub-v7-*.png`、`hub-v8-*.png`、`hub-v9-*.png`、`hub-v10-*.png` 与 `hub-v11-*.png`。
+验收记录见 `docs/integration-acceptance.md`（v0.0.3）、`docs/classroom-interaction-acceptance.md`（v0.0.4）、`docs/assignment-poll-discussion-acceptance.md`（v0.0.5）、`docs/surveyking-exam-acceptance.md`（v0.0.6）、`docs/exam-subjective-integrity-acceptance.md`（v0.0.7）、`docs/classroom-interaction-ii-acceptance.md`（v0.0.8）、`docs/classroom-organization-acceptance.md`（v0.0.9）、`docs/quiz-bank-and-retake-acceptance.md`（v0.0.10）、`docs/homework-attachments-acceptance.md`（v0.0.11）与 `docs/readability-and-interaction-acceptance.md`（v0.0.12，48 项接口 / 静态资源断言 + 67 项 Playwright 检查），截图在 `docs/screenshots/hub-*.png`、`hub-v4-*.png`、`hub-v5-*.png`、`hub-v6-*.png`、`hub-v7-*.png`、`hub-v8-*.png`、`hub-v9-*.png`、`hub-v10-*.png`、`hub-v11-*.png` 与 `hub-v12-*.png`。
 
 ## 下一步
 
 1. 正式考试增强：复用或扩展题库随机抽题 / 选项乱序 / 多次作答取最高分、填空 / 计算 / 编程等更多题型、离线防作弊与更完整的切屏策略、跨考试汇总成绩导出
 2. 作业增强：批量评分 / 批量导出、截止前提醒、附件预览与对象存储迁移（当前小附件本地落盘）
-3. 课堂互动扩展：抢答倒计时与提示音、投屏端历史场次切换、随堂测验错题本 / 按题统计正确率、分组后组内讨论 / 小组任务
-4. 统一账号单点登录：工作台签发一次性 ticket，SurveyKing 原生站点免密进入（工作台内考试已全程免 SurveyKing 账号）
-5. 学情分析增强：预警通知推送、按任务点维度的薄弱项分析、考试成绩趋势与班级对比
-6. AI 编排：RAGFlow 课程知识库 + SurveyKing AI 出题（OpenAI 兼容接口）
+3. 界面继续减负：把仍依赖 placeholder 的输入框补成显式字段标签；班级人数较多时给成员表与学情预警加分页；投屏端另做远距离可读性排版
+4. 课堂互动扩展：抢答倒计时与提示音、投屏端历史场次切换、随堂测验错题本 / 按题统计正确率、分组后组内讨论 / 小组任务
+5. 统一账号单点登录：工作台签发一次性 ticket，SurveyKing 原生站点免密进入（工作台内考试已全程免 SurveyKing 账号）
+6. 学情分析增强：预警通知推送、按任务点维度的薄弱项分析、考试成绩趋势与班级对比
+7. AI 编排：RAGFlow 课程知识库 + SurveyKing AI 出题（OpenAI 兼容接口）
