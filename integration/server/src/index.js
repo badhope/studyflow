@@ -4,7 +4,7 @@
  *
  * 定位：把 PlayEdu（课程/视频/进度）与 SurveyKing（考试/题库）粘成「学习不通 · AI 学习工作台」。
  * 覆盖：统一登录（复用 PlayEdu 学员/管理员账号）、班级与选课、任务点、课堂互动（签到 / 测验 / 作业 / 投票 / 讨论 / 抢答 / 投屏）、
- *          正式考试（SurveyKing + 简答阅卷）、学情预警、AI 助手（v0.0.13 会话 / 学情上下文；v0.0.15 对接轻量 StudyFlow 引擎 SSE 代理；v0.0.16 教师动作提案，二次确认后执行；v0.0.17 免费模型池状态与实际模型透传）。
+ *          正式考试（SurveyKing + 简答阅卷）、学情预警、AI 助手（v0.0.13 会话 / 学情上下文；v0.0.15 对接轻量 StudyFlow 引擎 SSE 代理；v0.0.16 教师动作提案，二次确认后执行；v0.0.17 免费模型池状态与实际模型透传；v0.0.18 正式考试多次作答取最高分、选项按次乱序、逐次阅卷与统计 / CSV 适配）。
  *
  * 本轮落地（v0.0.5）：作业（提交 / 批改 / 任务点）、课堂投票（实时结果）、主题讨论（发帖 / 回复）。
  * v0.0.4：二维码签到、随堂测验（自动判分 + 测验及格任务点）、学情预警与综合成绩。
@@ -325,6 +325,8 @@ async function ensureSchema() {
       question_count INT NOT NULL DEFAULT 0,
       total_score DECIMAL(7,2) NOT NULL DEFAULT 0,
       pass_score DECIMAL(7,2) NOT NULL DEFAULT 60,
+      max_attempts INT NOT NULL DEFAULT 1 COMMENT '最多作答次数，0 表示不限',
+      shuffle_options TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 表示学员端打乱选项顺序',
       duration_min INT NOT NULL DEFAULT 0 COMMENT '0 表示不限时',
       start_at DATETIME NULL,
       end_at DATETIME NULL,
@@ -337,13 +339,16 @@ async function ensureSchema() {
     `CREATE TABLE IF NOT EXISTS integration_exam_attempt (
       exam_id INT UNSIGNED NOT NULL,
       user_id INT NOT NULL,
+      attempt_no INT NOT NULL DEFAULT 1 COMMENT '当前第几次作答',
       started_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       expires_at DATETIME NULL,
       switch_count INT NOT NULL DEFAULT 0 COMMENT '切屏 / 离开页面次数',
       PRIMARY KEY (exam_id, user_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='自研薄层·考试作答计时'`,
     `CREATE TABLE IF NOT EXISTS integration_exam_submission (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
       exam_id INT UNSIGNED NOT NULL,
+      attempt_no INT NOT NULL DEFAULT 1 COMMENT '第几次作答',
       class_id INT UNSIGNED NOT NULL,
       user_id INT NOT NULL,
       answer_id VARCHAR(64) NULL COMMENT 'SurveyKing 答卷 ID',
@@ -360,10 +365,10 @@ async function ensureSchema() {
       switch_count INT NOT NULL DEFAULT 0 COMMENT '切屏 / 离开页面次数',
       duration_sec INT NULL,
       submitted_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      PRIMARY KEY (exam_id, user_id),
+      UNIQUE KEY uk_exam_user_attempt (exam_id, user_id, attempt_no),
       KEY idx_user (user_id),
       KEY idx_class (class_id)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='自研薄层·考试成绩（成绩来自 SurveyKing 判分）'`,
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='自研薄层·考试作答记录（每次作答一行，取最高分）'`,
     `CREATE TABLE IF NOT EXISTS integration_ai_conversation (
       id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
       user_id INT NOT NULL,
@@ -457,6 +462,22 @@ async function ensureSchema() {
   // v0.0.10 迁移：多次作答取最高分、选项乱序；题库与作答明细表由上方自动建表
   await addCol('integration_quiz', 'max_attempts', "INT NOT NULL DEFAULT 1 COMMENT '最多作答次数，0 表示不限'", 'pass_score');
   await addCol('integration_quiz', 'shuffle_options', "TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 表示学员端打乱选项顺序'", 'max_attempts');
+  // v0.0.18 迁移：正式考试多次作答取最高分、选项乱序；答卷表改为每次作答一行
+  await addCol('integration_exam', 'max_attempts', "INT NOT NULL DEFAULT 1 COMMENT '最多作答次数，0 表示不限'", 'pass_score');
+  await addCol('integration_exam', 'shuffle_options', "TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 表示学员端打乱选项顺序'", 'max_attempts');
+  await addCol('integration_exam_attempt', 'attempt_no', "INT NOT NULL DEFAULT 1 COMMENT '当前第几次作答'", 'user_id');
+  const hasExamSubId = await hasCol('integration_exam_submission', 'id');
+  if (!hasExamSubId) {
+    await pool.query("ALTER TABLE integration_exam_submission ADD COLUMN id INT UNSIGNED NOT NULL AUTO_INCREMENT UNIQUE FIRST");
+    await addCol('integration_exam_submission', 'attempt_no', "INT NOT NULL DEFAULT 1 COMMENT '第几次作答'", 'exam_id');
+    await pool.query('ALTER TABLE integration_exam_submission DROP PRIMARY KEY, ADD PRIMARY KEY (id), ADD UNIQUE KEY uk_exam_user_attempt (exam_id, user_id, attempt_no)');
+    const extraIdIdx = await q1("SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='integration_exam_submission' AND INDEX_NAME='id'");
+    if (extraIdIdx) await pool.query('ALTER TABLE integration_exam_submission DROP INDEX id');
+  } else {
+    await addCol('integration_exam_submission', 'attempt_no', "INT NOT NULL DEFAULT 1 COMMENT '第几次作答'", 'exam_id');
+    const hasUk = await q1("SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='integration_exam_submission' AND INDEX_NAME='uk_exam_user_attempt'");
+    if (!hasUk) await pool.query('ALTER TABLE integration_exam_submission ADD UNIQUE KEY uk_exam_user_attempt (exam_id, user_id, attempt_no)');
+  }
   // 旧单次答卷回填为第 1 次作答记录（靠唯一键幂等，可重复执行）
   await pool.query(
     `INSERT IGNORE INTO integration_quiz_attempt (quiz_id, user_id, attempt_no, answers, score, correct_count, total_count, submitted_at)
@@ -600,8 +621,8 @@ async function isTaskPointDone(userId, tp) {
     return !!(sub && sub.score != null && Number(sub.score) >= Number(hw.pass_score));
   }
   if (tp.source === 'integration_exam') {
-    const sub = await q1('SELECT passed FROM integration_exam_submission WHERE exam_id=? AND user_id=?', [sourceId, userId]);
-    return !!(sub && Number(sub.passed) === 1);
+    const sub = await q1('SELECT 1 AS x FROM integration_exam_submission WHERE exam_id=? AND user_id=? AND passed=1 LIMIT 1', [sourceId, userId]);
+    return !!sub;
   }
   return false;
 }
@@ -698,13 +719,15 @@ async function computeClassAnalytics(classId) {
     let examGradedCount = 0;
     let examPendingCount = 0;
     for (const ex of exams) {
-      const sub = await q1(
+      const subs = await q(
         'SELECT score, total_score, pending_grade FROM integration_exam_submission WHERE exam_id=? AND user_id=?', [ex.id, m.id]);
-      if (!sub) continue;
-      if (Number(sub.pending_grade) === 1) { examPendingCount += 1; continue; }
-      const ts = Number(sub.total_score || 0);
+      if (!subs.length) continue;
+      const finals = subs.filter((x) => Number(x.pending_grade) !== 1);
+      if (!finals.length) { examPendingCount += 1; continue; }
+      const best = finals.slice().sort((a, b) => Number(b.score) - Number(a.score))[0];
+      const ts = Number(best.total_score || 0);
       if (ts > 0) {
-        examSum += Math.max(0, Math.min(100, (Number(sub.score) / ts) * 100));
+        examSum += Math.max(0, Math.min(100, (Number(best.score) / ts) * 100));
         examGradedCount += 1;
       }
     }
@@ -872,6 +895,107 @@ function optionDisplayOrder(quizId, userId, qIndex, count) {
   }
   if (order.every((v, i) => v === i)) [order[0], order[1]] = [order[1], order[0]];
   return order;
+}
+
+// 正式考试选项乱序：同一场考试、同一学员、同一次作答的选项顺序固定，刷新页面不变
+function examOptionDisplayOrder(examId, userId, attemptNo, qIndex, count) {
+  const order = Array.from({ length: count }, (_, i) => i);
+  if (count <= 1) return order;
+  const rand = seededRand(`exam:${examId}:${userId}:${attemptNo}:${qIndex}`);
+  for (let i = count - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    [order[i], order[j]] = [order[j], order[i]];
+  }
+  if (order.every((v, i) => v === i)) [order[0], order[1]] = [order[1], order[0]];
+  return order;
+}
+
+async function loadExamAttempts(examId, userId) {
+  const rows = await q(
+    `SELECT id, exam_id, attempt_no, answer_id, score, objective_score, subjective_score, total_score, passed,
+            pending_grade, answers_json, detail_json, switch_count, duration_sec, graded_at, graded_by, submitted_at
+       FROM integration_exam_submission WHERE exam_id=? AND user_id=? ORDER BY attempt_no ASC, id ASC`,
+    [examId, userId]);
+  return rows.map((s) => ({
+    id: Number(s.id), attemptNo: Number(s.attempt_no || 1), answerId: s.answer_id,
+    score: Number(s.score), objectiveScore: Number(s.objective_score || 0), subjectiveScore: Number(s.subjective_score || 0),
+    totalScore: Number(s.total_score || 0), passed: Number(s.passed) === 1, pendingGrade: Number(s.pending_grade) === 1,
+    switchCount: Number(s.switch_count || 0), durationSec: s.duration_sec == null ? null : Number(s.duration_sec),
+    gradedAt: s.graded_at || null, submittedAt: s.submitted_at,
+    answers: (typeof s.answers_json === 'string' ? safeJson(s.answers_json) : s.answers_json) || {},
+    questionScore: (typeof s.detail_json === 'string' ? safeJson(s.detail_json) : s.detail_json) || {},
+  }));
+}
+
+function pickBestExamAttempt(attempts) {
+  if (!attempts.length) return null;
+  const finalized = attempts.filter((a) => !a.pendingGrade);
+  if (!finalized.length) {
+    // 全部待批改时先展示最近一次作答，等教师批改后再按总分取最高
+    return attempts.slice().sort((a, b) => b.attemptNo - a.attemptNo || Number(b.id || 0) - Number(a.id || 0))[0];
+  }
+  return finalized.slice().sort((a, b) => b.score - a.score || b.attemptNo - a.attemptNo)[0];
+}
+
+function mapExamAttemptSummary(a, bestId) {
+  return {
+    id: a.id, attemptNo: a.attemptNo, score: a.score, objectiveScore: a.objectiveScore,
+    subjectiveScore: a.subjectiveScore, totalScore: a.totalScore, passed: a.passed,
+    pendingGrade: a.pendingGrade, switchCount: a.switchCount, durationSec: a.durationSec,
+    submittedAt: a.submittedAt, isBest: bestId != null && Number(a.id) === Number(bestId),
+  };
+}
+
+function buildExamReview(questions, attempt) {
+  const answers = attempt.answers || {};
+  const detail = attempt.questionScore || {};
+  const pendingGrade = !!attempt.pendingGrade;
+  return questions.map((qq) => {
+    if (qq.type === 'subjective') {
+      const rawText = typeof answers[qq.id] === 'string' ? answers[qq.id] : '';
+      const graded = !pendingGrade && detail[qq.id] != null && Number.isFinite(Number(detail[qq.id]));
+      const got = graded ? Math.round(Number(detail[qq.id]) * 100) / 100 : null;
+      return {
+        id: qq.id, type: 'subjective', title: qq.title, score: qq.score, analysis: graded ? (qq.analysis || '') : '',
+        options: [], myOptionIds: [], myText: rawText, referenceAnswer: graded ? (qq.referenceAnswer || '') : '',
+        gotScore: got, pending: pendingGrade && !graded, graded, correct: graded && got >= qq.score,
+      };
+    }
+    const myIds = Array.isArray(answers[qq.id]) ? answers[qq.id] : [];
+    const gotRaw = detail[qq.id] != null ? Number(detail[qq.id]) : 0;
+    const got = Number.isFinite(gotRaw) ? Math.round(gotRaw * 100) / 100 : 0;
+    return {
+      id: qq.id, type: qq.type, title: qq.title, score: qq.score, analysis: qq.analysis || '',
+      options: (qq.options || []).map((o) => ({ id: o.id, title: o.title, correct: !!o.correct })),
+      myOptionIds: myIds, gotScore: got, correct: got >= qq.score, pending: false, graded: true,
+    };
+  });
+}
+
+function summarizeExamAttempts(rows) {
+  const byUser = new Map();
+  for (const r of rows) {
+    const k = Number(r.user_id ?? r.userId);
+    if (!byUser.has(k)) byUser.set(k, []);
+    byUser.get(k).push({
+      score: Number(r.score || 0), pendingGrade: Number(r.pending_grade ?? r.pendingGrade) === 1,
+      passed: Number(r.passed ?? (r.passed === true ? 1 : 0)) === 1,
+    });
+  }
+  const stats = { submittedCount: byUser.size, passedCount: 0, pendingGradeCount: 0, avgScore: null };
+  let sum = 0;
+  let graded = 0;
+  for (const list of byUser.values()) {
+    if (list.some((x) => x.passed)) stats.passedCount += 1;
+    if (list.some((x) => x.pendingGrade)) stats.pendingGradeCount += 1;
+    const finals = list.filter((x) => !x.pendingGrade);
+    if (finals.length) {
+      sum += Math.max(...finals.map((x) => x.score));
+      graded += 1;
+    }
+  }
+  stats.avgScore = graded ? Math.round((sum / graded) * 10) / 10 : null;
+  return stats;
 }
 
 function mapQuiz(row) {
@@ -1396,6 +1520,8 @@ const mapExam = (row, extra = {}) => ({
   subjectiveCount: parseExamQuestions(row).filter((qq) => qq.type === 'subjective').length,
   totalScore: Number(row.total_score || 0),
   passScore: Number(row.pass_score || 0),
+  maxAttempts: row.max_attempts == null ? 1 : Number(row.max_attempts),
+  shuffleOptions: !!(Number(row.shuffle_options || 0)),
   durationMin: Number(row.duration_min || 0),
   startAt: row.start_at || null,
   endAt: row.end_at || null,
@@ -1428,20 +1554,26 @@ async function listStudentExams(classId, userId) {
   for (const row of rows) {
     const exam = mapExam(row);
     delete exam.projectId;
-    const sub = await q1(
-      'SELECT answer_id, score, objective_score, subjective_score, total_score, passed, pending_grade, switch_count, submitted_at, duration_sec FROM integration_exam_submission WHERE exam_id=? AND user_id=?',
-      [exam.id, userId]);
-    exam.my = sub
+    const attempts = await loadExamAttempts(exam.id, userId);
+    const used = attempts.length;
+    const best = pickBestExamAttempt(attempts);
+    const state = exam.status === 'closed' ? 'closed' : examWindowState(exam);
+    const attemptsLeft = exam.maxAttempts === 0 ? null : Math.max(0, exam.maxAttempts - used);
+    const canRetake = exam.status === 'published' && state === 'open' && (exam.maxAttempts === 0 || used < exam.maxAttempts);
+    exam.state = state;
+    exam.attemptsUsed = used;
+    exam.attemptsLeft = attemptsLeft;
+    exam.my = best
       ? {
-          submitted: true, score: Number(sub.score), objectiveScore: Number(sub.objective_score || 0),
-          subjectiveScore: Number(sub.subjective_score || 0), totalScore: Number(sub.total_score || exam.totalScore),
-          passed: Number(sub.passed) === 1, pendingGrade: Number(sub.pending_grade) === 1,
-          switchCount: Number(sub.switch_count || 0), submittedAt: sub.submitted_at, answerId: sub.answer_id,
-          durationSec: sub.duration_sec == null ? null : Number(sub.duration_sec),
+          submitted: true, id: best.id, attemptNo: best.attemptNo, score: best.score,
+          objectiveScore: best.objectiveScore, subjectiveScore: best.subjectiveScore,
+          totalScore: best.totalScore || exam.totalScore, passed: best.passed, pendingGrade: best.pendingGrade,
+          switchCount: best.switchCount, submittedAt: best.submittedAt, answerId: best.answerId,
+          durationSec: best.durationSec, attemptsUsed: used, maxAttempts: exam.maxAttempts,
+          attemptsLeft, canRetake, pendingCount: attempts.filter((a) => a.pendingGrade).length,
+          attempts: attempts.map((a) => mapExamAttemptSummary(a, best.pendingGrade ? null : best.id)),
         }
       : null;
-    if (exam.status === 'closed') exam.state = 'closed';
-    else exam.state = examWindowState(exam);
     out.push(exam);
   }
   return out;
@@ -1450,21 +1582,27 @@ async function listStudentExams(classId, userId) {
 async function listTeacherExams(classId) {
   const rows = await q(
     `SELECT e.*, COALESCE(co.title, '') AS course_title,
-            (SELECT COUNT(*) FROM integration_exam_submission s WHERE s.exam_id=e.id) AS submitted_count,
-            (SELECT COUNT(*) FROM integration_exam_submission s WHERE s.exam_id=e.id AND s.passed=1) AS passed_count,
-            (SELECT COUNT(*) FROM integration_exam_submission s WHERE s.exam_id=e.id AND s.pending_grade=1) AS pending_grade_count,
-            (SELECT AVG(s.score) FROM integration_exam_submission s WHERE s.exam_id=e.id AND s.pending_grade=0) AS avg_score,
             (SELECT tp.id FROM integration_task_point tp WHERE tp.class_id=e.class_id AND tp.source='integration_exam' AND tp.source_id=e.id LIMIT 1) AS task_point_id
        FROM integration_exam e LEFT JOIN courses co ON co.id=e.course_id
       WHERE e.class_id=? ORDER BY e.id DESC`, [classId]);
-  return rows.map((row) => mapExam(row, {
-    submittedCount: Number(row.submitted_count || 0),
-    passedCount: Number(row.passed_count || 0),
-    pendingGradeCount: Number(row.pending_grade_count || 0),
-    avgScore: row.avg_score == null ? null : Math.round(Number(row.avg_score) * 10) / 10,
-    taskPointId: row.task_point_id || null,
-    state: row.status === 'published' ? examWindowState(row) : row.status,
-  }));
+  const subRows = await q(
+    `SELECT s.exam_id, s.user_id, s.score, s.objective_score, s.pending_grade, s.passed
+       FROM integration_exam_submission s JOIN integration_exam e ON e.id=s.exam_id
+      WHERE e.class_id=?`, [classId]);
+  const byExam = new Map();
+  for (const r of subRows) {
+    const k = Number(r.exam_id);
+    if (!byExam.has(k)) byExam.set(k, []);
+    byExam.get(k).push(r);
+  }
+  return rows.map((row) => {
+    const stats = summarizeExamAttempts(byExam.get(Number(row.id)) || []);
+    return mapExam(row, {
+      ...stats,
+      taskPointId: row.task_point_id || null,
+      state: row.status === 'published' ? examWindowState(row) : row.status,
+    });
+  });
 }
 
 async function getExamRow(examId) {
@@ -2056,11 +2194,15 @@ app.post('/api/student/quizzes/:id/submit', auth('student'), asyncH(async (req, 
 }));
 
 // ---- 学员端：正式考试（SurveyKing 引擎，v0.0.6） ----
-function publicExamQuestions(questions) {
-  return questions.map((qq) => ({
-    id: qq.id, type: qq.type, title: qq.title, score: qq.score,
-    options: (qq.options || []).map((o) => ({ id: o.id, title: o.title })),
-  }));
+function publicExamQuestions(questions, shuffleCtx = null) {
+  return questions.map((qq, i) => {
+    let options = (qq.options || []).map((o) => ({ id: o.id, title: o.title }));
+    if (shuffleCtx && shuffleCtx.shuffleOptions && qq.type !== 'judge' && options.length > 1) {
+      options = examOptionDisplayOrder(shuffleCtx.examId, shuffleCtx.userId, shuffleCtx.attemptNo, i, options.length)
+        .map((idx) => options[idx]);
+    }
+    return { id: qq.id, type: qq.type, title: qq.title, score: qq.score, options };
+  });
 }
 
 app.get('/api/student/exams/:id', auth('student'), asyncH(async (req, res) => {
@@ -2073,76 +2215,68 @@ app.get('/api/student/exams/:id', auth('student'), asyncH(async (req, res) => {
   const exam = mapExam(row, { className: cls ? cls.name : '' });
   delete exam.projectId;
   const questions = parseExamQuestions(row);
+  const attempts = await loadExamAttempts(exam.id, uid);
+  const used = attempts.length;
+  const maxAttempts = exam.maxAttempts;
+  const attemptsLeft = maxAttempts === 0 ? null : Math.max(0, maxAttempts - used);
+  const ws = examWindowState(exam);
+  const canTake = exam.status === 'published' && ws === 'open' && (maxAttempts === 0 || used < maxAttempts);
+  const best = pickBestExamAttempt(attempts);
 
-  const sub = await q1('SELECT * FROM integration_exam_submission WHERE exam_id=? AND user_id=?', [exam.id, uid]);
   let my = null;
-  let canTake = false;
-  let reason = '';
-  if (sub) {
-    const answers = (typeof sub.answers_json === 'string' ? safeJson(sub.answers_json) : sub.answers_json) || {};
-    const detail = (typeof sub.detail_json === 'string' ? safeJson(sub.detail_json) : sub.detail_json) || {};
-    const pendingGrade = Number(sub.pending_grade) === 1;
-    const review = questions.map((qq) => {
-      if (qq.type === 'subjective') {
-        const rawText = typeof answers[qq.id] === 'string' ? answers[qq.id] : '';
-        const graded = !pendingGrade && detail[qq.id] != null && Number.isFinite(Number(detail[qq.id]));
-        const got = graded ? Math.round(Number(detail[qq.id]) * 100) / 100 : null;
-        return {
-          id: qq.id, type: 'subjective', title: qq.title, score: qq.score, analysis: graded ? (qq.analysis || '') : '',
-          options: [], myOptionIds: [], myText: rawText, referenceAnswer: graded ? (qq.referenceAnswer || '') : '',
-          gotScore: got, pending: pendingGrade && !graded, graded, correct: graded && got >= qq.score,
-        };
-      }
-      const myIds = Array.isArray(answers[qq.id]) ? answers[qq.id] : [];
-      const gotRaw = detail[qq.id] != null ? Number(detail[qq.id]) : 0;
-      const got = Number.isFinite(gotRaw) ? Math.round(gotRaw * 100) / 100 : 0;
-      return {
-        id: qq.id, type: qq.type, title: qq.title, score: qq.score, analysis: qq.analysis || '',
-        options: (qq.options || []).map((o) => ({ id: o.id, title: o.title, correct: !!o.correct })),
-        myOptionIds: myIds, gotScore: got, correct: got >= qq.score, pending: false, graded: true,
-      };
-    });
+  if (best) {
+    const review = buildExamReview(questions, best);
     my = {
-      submitted: true, score: Number(sub.score), objectiveScore: Number(sub.objective_score ?? sub.score),
-      subjectiveScore: Number(sub.subjective_score || 0), totalScore: Number(sub.total_score || exam.totalScore),
-      passed: Number(sub.passed) === 1, pendingGrade, switchCount: Number(sub.switch_count || 0),
-      gradedAt: sub.graded_at || null, submittedAt: sub.submitted_at, answerId: sub.answer_id,
-      durationSec: sub.duration_sec == null ? null : Number(sub.duration_sec), review,
+      submitted: true, id: best.id, attemptNo: best.attemptNo, score: best.score,
+      objectiveScore: best.objectiveScore, subjectiveScore: best.subjectiveScore,
+      totalScore: best.totalScore || exam.totalScore, passed: best.passed,
+      pendingGrade: best.pendingGrade, switchCount: best.switchCount, gradedAt: best.gradedAt,
+      submittedAt: best.submittedAt, answerId: best.answerId, durationSec: best.durationSec, review,
+      attemptsUsed: used, maxAttempts, attemptsLeft, canRetake: canTake,
+      pendingCount: attempts.filter((a) => a.pendingGrade).length,
+      attempts: attempts.map((a) => mapExamAttemptSummary(a, best.pendingGrade ? null : best.id)),
     };
-    reason = 'submitted';
-  } else if (exam.status === 'closed') {
-    reason = 'closed';
-  } else if (exam.status !== 'published') {
-    reason = 'draft';
-  } else {
-    reason = examWindowState(exam);
-    canTake = reason === 'open';
   }
 
+  let reason = '';
+  if (exam.status === 'closed') reason = 'closed';
+  else if (exam.status !== 'published') reason = 'draft';
+  else if (ws !== 'open') reason = ws;
+  else if (maxAttempts > 0 && used >= maxAttempts) reason = 'no_attempts';
+
+  const att = await q1(
+    'SELECT started_at, expires_at, switch_count, attempt_no FROM integration_exam_attempt WHERE exam_id=? AND user_id=?',
+    [exam.id, uid]);
   let attempt = null;
-  if (!sub) {
-    const att = await q1('SELECT started_at, expires_at, switch_count FROM integration_exam_attempt WHERE exam_id=? AND user_id=?', [exam.id, uid]);
-    if (att) {
-      const expMs = att.expires_at ? new Date(String(att.expires_at).replace(' ', 'T')).getTime() : null;
-      let remainingSec = expMs ? Math.max(0, Math.ceil((expMs - Date.now()) / 1000)) : null;
-      if (exam.endAt && canTake) {
-        const endSec = Math.max(0, Math.ceil((new Date(String(exam.endAt).replace(' ', 'T')).getTime() - Date.now()) / 1000));
-        remainingSec = remainingSec == null ? endSec : Math.min(remainingSec, endSec);
-      }
-      attempt = {
-        startedAt: att.started_at, expiresAt: att.expires_at, switchCount: Number(att.switch_count || 0),
-        remainingSec, expired: expMs != null && expMs <= Date.now(),
-      };
+  if (att) {
+    const expMs = att.expires_at ? new Date(String(att.expires_at).replace(' ', 'T')).getTime() : null;
+    let remainingSec = expMs ? Math.max(0, Math.ceil((expMs - Date.now()) / 1000)) : null;
+    if (exam.endAt && ws === 'open') {
+      const endSec = Math.max(0, Math.ceil((new Date(String(exam.endAt).replace(' ', 'T')).getTime() - Date.now()) / 1000));
+      remainingSec = remainingSec == null ? endSec : Math.min(remainingSec, endSec);
     }
+    const expired = expMs != null && expMs <= Date.now();
+    attempt = {
+      startedAt: att.started_at, expiresAt: att.expires_at, switchCount: Number(att.switch_count || 0),
+      attemptNo: Number(att.attempt_no || used + 1), remainingSec, expired,
+    };
   }
+
+  const active = attempt && !attempt.expired && canTake ? attempt : null;
+  const shuffleCtx = active || (canTake && !my)
+    ? { examId: exam.id, userId: uid, attemptNo: active ? active.attemptNo : used + 1, shuffleOptions: exam.shuffleOptions }
+    : null;
 
   res.json({
     exam,
-    questions: publicExamQuestions(questions),
+    questions: publicExamQuestions(questions, shuffleCtx),
     my,
     attempt,
     canTake,
     reason,
+    attemptsUsed: used,
+    maxAttempts,
+    attemptsLeft,
   });
 }));
 
@@ -2156,8 +2290,11 @@ app.post('/api/student/exams/:id/start', auth('student'), asyncH(async (req, res
   const ws = examWindowState(row);
   if (ws === 'not_started') return res.status(409).json({ error: '考试尚未开始，请到开考时间后再进入' });
   if (ws === 'ended') return res.status(409).json({ error: '考试已截止，无法作答' });
-  const sub = await q1('SELECT 1 AS x FROM integration_exam_submission WHERE exam_id=? AND user_id=?', [row.id, uid]);
-  if (sub) return res.status(409).json({ error: '你已经提交过本场考试' });
+  const used = Number((await q1('SELECT COUNT(*) AS n FROM integration_exam_submission WHERE exam_id=? AND user_id=?', [row.id, uid]))?.n || 0);
+  const maxAttempts = row.max_attempts == null ? 1 : Number(row.max_attempts);
+  if (maxAttempts > 0 && used >= maxAttempts) {
+    return res.status(409).json({ error: `已达到作答次数上限（最多 ${maxAttempts} 次）` });
+  }
 
   let att = await q1('SELECT * FROM integration_exam_attempt WHERE exam_id=? AND user_id=?', [row.id, uid]);
   const expired = att && att.expires_at && new Date(String(att.expires_at).replace(' ', 'T')).getTime() <= Date.now();
@@ -2167,16 +2304,20 @@ app.post('/api/student/exams/:id/start', auth('student'), asyncH(async (req, res
     att = null;
   }
   if (!att) {
+    const attemptNo = used + 1;
     const dur = Number(row.duration_min || 0);
     if (dur > 0) {
       await q(
-        'INSERT INTO integration_exam_attempt (exam_id, user_id, started_at, expires_at) VALUES (?,?,NOW(), DATE_ADD(NOW(), INTERVAL ? MINUTE))',
-        [row.id, uid, dur]);
+        'INSERT INTO integration_exam_attempt (exam_id, user_id, attempt_no, started_at, expires_at) VALUES (?,?,?,NOW(), DATE_ADD(NOW(), INTERVAL ? MINUTE))',
+        [row.id, uid, attemptNo, dur]);
     } else {
-      await q('INSERT INTO integration_exam_attempt (exam_id, user_id, started_at, expires_at) VALUES (?,?,NOW(), NULL)', [row.id, uid]);
+      await q('INSERT INTO integration_exam_attempt (exam_id, user_id, attempt_no, started_at, expires_at) VALUES (?,?,?,NOW(), NULL)', [row.id, uid, attemptNo]);
     }
     att = await q1('SELECT * FROM integration_exam_attempt WHERE exam_id=? AND user_id=?', [row.id, uid]);
-    await addEvent({ userId: uid, role: 'student', classId: row.class_id, courseId: row.course_id || null, eventType: 'exam_start', payload: { examId: row.id, title: row.title } });
+    await addEvent({
+      userId: uid, role: 'student', classId: row.class_id, courseId: row.course_id || null,
+      eventType: 'exam_start', payload: { examId: row.id, title: row.title, attemptNo },
+    });
   }
   const expMs = att.expires_at ? new Date(String(att.expires_at).replace(' ', 'T')).getTime() : null;
   let remainingSec = null;
@@ -2185,7 +2326,10 @@ app.post('/api/student/exams/:id/start', auth('student'), asyncH(async (req, res
     const endSec = Math.max(0, Math.ceil((new Date(String(row.end_at).replace(' ', 'T')).getTime() - Date.now()) / 1000));
     remainingSec = remainingSec == null ? endSec : Math.min(remainingSec, endSec);
   }
-  res.json({ ok: true, startedAt: att.started_at, expiresAt: att.expires_at, remainingSec });
+  res.json({
+    ok: true, attemptNo: Number(att.attempt_no || used + 1), startedAt: att.started_at,
+    expiresAt: att.expires_at, remainingSec,
+  });
 }));
 
 app.post('/api/student/exams/:id/integrity', auth('student'), asyncH(async (req, res) => {
@@ -2195,8 +2339,6 @@ app.post('/api/student/exams/:id/integrity', auth('student'), asyncH(async (req,
   const member = await q1('SELECT 1 AS ok FROM integration_class_member WHERE class_id=? AND user_id=?', [row.class_id, uid]);
   if (!member) return res.status(403).json({ error: '你不在该班级中' });
   if (examWindowState(row) !== 'open') return res.status(409).json({ error: '不在考试时间窗内' });
-  const sub = await q1('SELECT 1 AS x FROM integration_exam_submission WHERE exam_id=? AND user_id=?', [row.id, uid]);
-  if (sub) return res.status(409).json({ error: '已交卷' });
   const att = await q1('SELECT * FROM integration_exam_attempt WHERE exam_id=? AND user_id=?', [row.id, uid]);
   if (!att) return res.status(400).json({ error: '请先开始考试' });
   if (att.expires_at) {
@@ -2220,8 +2362,11 @@ app.post('/api/student/exams/:id/submit', auth('student'), asyncH(async (req, re
   const ws = examWindowState(row);
   if (ws === 'not_started') return res.status(409).json({ error: '考试尚未开始' });
   if (ws === 'ended') return res.status(409).json({ error: '考试已截止，无法交卷' });
-  const existed = await q1('SELECT 1 AS x FROM integration_exam_submission WHERE exam_id=? AND user_id=?', [row.id, uid]);
-  if (existed) return res.status(409).json({ error: '你已经提交过本场考试' });
+  const used = Number((await q1('SELECT COUNT(*) AS n FROM integration_exam_submission WHERE exam_id=? AND user_id=?', [row.id, uid]))?.n || 0);
+  const maxAttempts = row.max_attempts == null ? 1 : Number(row.max_attempts);
+  if (maxAttempts > 0 && used >= maxAttempts) {
+    return res.status(409).json({ error: `已达到作答次数上限（最多 ${maxAttempts} 次）` });
+  }
   const att = await q1('SELECT * FROM integration_exam_attempt WHERE exam_id=? AND user_id=?', [row.id, uid]);
   if (!att) return res.status(400).json({ error: '请先开始考试再交卷' });
   if (att.expires_at) {
@@ -2299,23 +2444,37 @@ app.post('/api/student/exams/:id/submit', auth('student'), asyncH(async (req, re
   const switchCount = Number(att.switch_count || 0);
   const startedMs = new Date(String(att.started_at).replace(' ', 'T')).getTime();
   const durationSec = Number.isFinite(startedMs) ? Math.max(1, Math.round((Date.now() - startedMs) / 1000)) : null;
+  const attemptNo = used + 1;
+  let insertId;
   try {
-    await q(
+    const ins = await q(
       `INSERT INTO integration_exam_submission
-         (exam_id, class_id, user_id, answer_id, score, total_score, passed, answers_json, detail_json,
+         (exam_id, attempt_no, class_id, user_id, answer_id, score, total_score, passed, answers_json, detail_json,
           objective_score, subjective_score, pending_grade, switch_count, duration_sec, submitted_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,NOW())`,
-      [row.id, row.class_id, uid, answerId, score, totalScore, passed ? 1 : 0, JSON.stringify(normalized), JSON.stringify(detail),
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NOW())`,
+      [row.id, attemptNo, row.class_id, uid, answerId, score, totalScore, passed ? 1 : 0, JSON.stringify(normalized), JSON.stringify(detail),
         objectiveScore, 0, pendingGrade ? 1 : 0, switchCount, durationSec]);
+    insertId = Number(ins.insertId);
   } catch (e) {
-    if (e && e.code === 'ER_DUP_ENTRY') return res.status(409).json({ error: '你已经提交过本场考试' });
+    if (e && e.code === 'ER_DUP_ENTRY') return res.status(409).json({ error: '本次作答已提交，请勿重复交卷' });
     throw e;
   }
+  await q('DELETE FROM integration_exam_attempt WHERE exam_id=? AND user_id=?', [row.id, uid]);
+  const attemptsAfter = await loadExamAttempts(row.id, uid);
+  const bestAfter = pickBestExamAttempt(attemptsAfter);
+  const bestScore = bestAfter ? bestAfter.score : score;
+  const isBest = !!(bestAfter && Number(bestAfter.id) === insertId);
+  const attemptsUsed = attemptsAfter.length;
+  const canRetake = maxAttempts === 0 || attemptsUsed < maxAttempts;
   await addEvent({
     userId: uid, role: 'student', classId: row.class_id, courseId: row.course_id || null, eventType: 'exam_submit',
-    payload: { examId: row.id, title: row.title, score, objectiveScore, totalScore, passed, pendingGrade, answerId, switchCount },
+    payload: { examId: row.id, title: row.title, attemptNo, score, objectiveScore, totalScore, passed, pendingGrade, answerId, switchCount, isBest, bestScore, attemptsUsed },
   });
-  res.json({ ok: true, score, objectiveScore, subjectiveScore: 0, totalScore, passScore, passed, pendingGrade, switchCount, answerId, questionScore: detail });
+  res.json({
+    ok: true, id: insertId, attemptNo, score, objectiveScore, subjectiveScore: 0, totalScore, passScore,
+    passed, pendingGrade, switchCount, answerId, questionScore: detail,
+    isBest, bestScore, attemptsUsed, maxAttempts, canRetake,
+  });
 }));
 
 // ---- 学员端：作业 / 投票 / 主题讨论（v0.0.5） ----
@@ -3034,6 +3193,12 @@ app.post('/api/teacher/classes/:id/exams', auth('teacher'), asyncH(async (req, r
     return res.status(400).json({ error: `及格线需在 0–${totalScore} 之间` });
   }
   const passScoreR = Math.round(passScore * 100) / 100;
+  const rawMaxAttempts = req.body?.maxAttempts;
+  const maxAttempts = rawMaxAttempts === '' || rawMaxAttempts == null ? 1 : Number(rawMaxAttempts);
+  if (!Number.isInteger(maxAttempts) || maxAttempts < 0 || maxAttempts > 99) {
+    return res.status(400).json({ error: '作答次数需为 0–99 的整数（0 表示不限）' });
+  }
+  const shuffleOptions = req.body?.shuffleOptions ? 1 : 0;
   const durationMin = Number(req.body?.durationMin || 0);
   if (!Number.isInteger(durationMin) || durationMin < 0 || durationMin > 600) {
     return res.status(400).json({ error: '考试时长需为 0–600 的整数分钟（0 表示不限时）' });
@@ -3057,10 +3222,10 @@ app.post('/api/teacher/classes/:id/exams', auth('teacher'), asyncH(async (req, r
   try {
     const r = await q(
       `INSERT INTO integration_exam
-         (class_id, course_id, teacher_id, title, description, project_id, questions, question_count, total_score, pass_score, duration_min, start_at, end_at, status)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         (class_id, course_id, teacher_id, title, description, project_id, questions, question_count, total_score, pass_score, max_attempts, shuffle_options, duration_min, start_at, end_at, status)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [classId, courseId, req.user.uid, title, description, projectId, JSON.stringify(norm.questions), norm.questions.length,
-        totalScore, passScoreR, durationMin, startAt, endAt, publish ? 'published' : 'draft']);
+        totalScore, passScoreR, maxAttempts, shuffleOptions, durationMin, startAt, endAt, publish ? 'published' : 'draft']);
     examId = r.insertId;
   } catch (e) {
     if (projectId) { try { await skDeleteProject(projectId); } catch (e2) { console.warn('[hub] cleanup surveyking project failed:', e2.message); } }
@@ -3073,7 +3238,7 @@ app.post('/api/teacher/classes/:id/exams', auth('teacher'), asyncH(async (req, r
   }
   await addEvent({
     userId: req.user.uid, role: 'teacher', classId, courseId, eventType: 'exam_create',
-    payload: { examId, title, questionCount: norm.questions.length, subjectiveCount: norm.questions.filter((qq) => qq.type === 'subjective').length, totalScore, passScore: passScoreR, projectId, publish },
+    payload: { examId, title, questionCount: norm.questions.length, subjectiveCount: norm.questions.filter((qq) => qq.type === 'subjective').length, totalScore, passScore: passScoreR, maxAttempts, shuffleOptions: !!shuffleOptions, projectId, publish },
   });
   const row = await getExamRow(examId);
   const tp = await q1("SELECT id FROM integration_task_point WHERE class_id=? AND source='integration_exam' AND source_id=? LIMIT 1", [classId, examId]);
@@ -3089,33 +3254,36 @@ app.get('/api/teacher/exams/:id', auth('teacher'), asyncH(async (req, res) => {
   const questions = parseExamQuestions(row);
   const subRows = await q(
     `SELECT s.*, u.name, u.email FROM integration_exam_submission s JOIN users u ON u.id=s.user_id
-      WHERE s.exam_id=? ORDER BY s.pending_grade DESC, s.score DESC, s.submitted_at`, [row.id]);
-  const submissions = subRows.map((s) => ({
-    userId: s.user_id, name: s.name, email: s.email, answerId: s.answer_id,
-    score: Number(s.score), objectiveScore: Number(s.objective_score || 0), subjectiveScore: Number(s.subjective_score || 0),
-    totalScore: Number(s.total_score), passed: Number(s.passed) === 1, pendingGrade: Number(s.pending_grade) === 1,
+      WHERE s.exam_id=? ORDER BY s.user_id ASC, s.attempt_no ASC, s.id ASC`, [row.id]);
+  const parsed = subRows.map((s) => ({
+    id: Number(s.id), attemptNo: Number(s.attempt_no || 1), userId: s.user_id, name: s.name, email: s.email,
+    answerId: s.answer_id, score: Number(s.score), objectiveScore: Number(s.objective_score || 0),
+    subjectiveScore: Number(s.subjective_score || 0), totalScore: Number(s.total_score),
+    passed: Number(s.passed) === 1, pendingGrade: Number(s.pending_grade) === 1,
     switchCount: Number(s.switch_count || 0), gradedAt: s.graded_at || null,
     submittedAt: s.submitted_at, durationSec: s.duration_sec == null ? null : Number(s.duration_sec),
     answers: (typeof s.answers_json === 'string' ? safeJson(s.answers_json) : s.answers_json) || {},
     questionScore: (typeof s.detail_json === 'string' ? safeJson(s.detail_json) : s.detail_json) || {},
   }));
+  const byUser = new Map();
+  for (const item of parsed) {
+    if (!byUser.has(item.userId)) byUser.set(item.userId, []);
+    byUser.get(item.userId).push(item);
+  }
+  const bestIds = new Set([...byUser.values()].map((list) => pickBestExamAttempt(list)).filter((x) => x && !x.pendingGrade).map((x) => x.id));
+  const submissions = parsed.map((item) => ({ ...item, isBest: bestIds.has(item.id) }));
   const memberCount = Number((await q1('SELECT COUNT(*) AS n FROM integration_class_member WHERE class_id=?', [row.class_id]))?.n || 0);
   const tp = await q1("SELECT id FROM integration_task_point WHERE class_id=? AND source='integration_exam' AND source_id=? LIMIT 1", [row.class_id, row.id]);
-  const avgScore = submissions.length ? Math.round((submissions.reduce((a, s) => a + s.score, 0) / submissions.length) * 10) / 10 : null;
   const exam = mapExam(row, { className: cls ? cls.name : '', taskPointId: tp ? tp.id : null });
   res.json({
     exam,
     questions,
     submissions,
-    stats: {
-      memberCount, submittedCount: submissions.length, pendingCount: Math.max(0, memberCount - submissions.length),
-      pendingGradeCount: submissions.filter((s) => s.pendingGrade).length,
-      passedCount: submissions.filter((s) => s.passed).length, avgScore,
-    },
+    stats: { memberCount, ...summarizeExamAttempts(subRows) },
   });
 }));
 
-// 教师人工阅卷：给简答题逐题打分，回写总分 / 及格 / 任务点（可重复改分）
+// 教师人工阅卷：给某一次作答的简答题逐题打分，回写总分 / 及格 / 任务点（可重复改分）
 app.post('/api/teacher/exams/:id/grade', auth('teacher'), asyncH(async (req, res) => {
   const row = await getExamRow(Number(req.params.id));
   if (!row) return res.status(404).json({ error: '考试不存在' });
@@ -3124,11 +3292,21 @@ app.post('/api/teacher/exams/:id/grade', auth('teacher'), asyncH(async (req, res
   const questions = parseExamQuestions(row);
   const subjectiveQs = questions.filter((qq) => qq.type === 'subjective');
   if (!subjectiveQs.length) return res.status(400).json({ error: '本场考试没有需要人工阅卷的简答题' });
+  const attemptId = Number(req.body?.attemptId || 0);
   const userId = Number(req.body?.userId || 0);
-  if (!userId) return res.status(400).json({ error: '缺少学员' });
+  if (!attemptId && !userId) return res.status(400).json({ error: '缺少作答记录' });
   const scores = req.body?.scores && typeof req.body.scores === 'object' ? req.body.scores : {};
-  const sub = await q1('SELECT * FROM integration_exam_submission WHERE exam_id=? AND user_id=?', [row.id, userId]);
+  let sub;
+  if (attemptId) {
+    sub = await q1('SELECT * FROM integration_exam_submission WHERE id=? AND exam_id=?', [attemptId, row.id]);
+  } else {
+    sub = await q1(
+      'SELECT * FROM integration_exam_submission WHERE exam_id=? AND user_id=? ORDER BY pending_grade DESC, attempt_no DESC, id DESC LIMIT 1',
+      [row.id, userId]);
+  }
   if (!sub) return res.status(404).json({ error: '该学员尚未提交本场考试' });
+  const subUserId = Number(sub.user_id);
+  const attemptNo = Number(sub.attempt_no || 1);
   const detail = (typeof sub.detail_json === 'string' ? safeJson(sub.detail_json) : sub.detail_json) || {};
   let subjectiveTotal = 0;
   for (const qq of subjectiveQs) {
@@ -3148,48 +3326,60 @@ app.post('/api/teacher/exams/:id/grade', auth('teacher'), asyncH(async (req, res
   await q(
     `UPDATE integration_exam_submission
         SET subjective_score=?, score=?, passed=?, pending_grade=0, graded_at=NOW(), graded_by=?, detail_json=?
-      WHERE exam_id=? AND user_id=?`,
-    [subjectiveScore, score, passed ? 1 : 0, req.user.uid, JSON.stringify(detail), row.id, userId]);
-  const u = await q1('SELECT name FROM users WHERE id=?', [userId]);
+      WHERE id=? AND exam_id=?`,
+    [subjectiveScore, score, passed ? 1 : 0, req.user.uid, JSON.stringify(detail), sub.id, row.id]);
+  const u = await q1('SELECT name FROM users WHERE id=?', [subUserId]);
   await addEvent({
     userId: req.user.uid, role: 'teacher', classId: row.class_id, courseId: row.course_id || null, eventType: 'exam_grade',
-    payload: { examId: row.id, title: row.title, userId, userName: u ? u.name : '', objectiveScore, subjectiveScore, score, totalScore: Number(row.total_score || 0), passed },
+    payload: { examId: row.id, title: row.title, userId: subUserId, userName: u ? u.name : '', attemptId: Number(sub.id), attemptNo, objectiveScore, subjectiveScore, score, totalScore: Number(row.total_score || 0), passed },
   });
-  res.json({ ok: true, score, objectiveScore, subjectiveScore, totalScore: Number(row.total_score || 0), passed, detail });
+  res.json({ ok: true, attemptId: Number(sub.id), attemptNo, score, objectiveScore, subjectiveScore, totalScore: Number(row.total_score || 0), passed, detail });
 }));
 
-// 导出成绩 CSV（全员：未交 / 待批改 / 已批改，含逐题得分与切屏次数）
+// 导出成绩 CSV（全员：未交 / 待批改 / 已批改；多次作答取最高分，附作答次数与待批改次数）
 app.get('/api/teacher/exams/:id/export.csv', auth('teacher'), asyncH(async (req, res) => {
   const row = await getExamRow(Number(req.params.id));
   if (!row) return res.status(404).json({ error: '考试不存在' });
   const own = await classOwnedBy(row.class_id, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
   const questions = parseExamQuestions(row);
-  const rows = await q(
-    `SELECT u.id, u.name, u.email, s.score, s.objective_score, s.subjective_score, s.total_score, s.passed,
+  const rawRows = await q(
+    `SELECT u.id AS user_id, u.name, u.email, s.id AS submission_id, s.attempt_no,
+            s.score, s.objective_score, s.subjective_score, s.total_score, s.passed,
             s.pending_grade, s.switch_count, s.duration_sec, s.submitted_at, s.detail_json
        FROM integration_class_member m JOIN users u ON u.id=m.user_id
        LEFT JOIN integration_exam_submission s ON s.exam_id=? AND s.user_id=u.id
-      WHERE m.class_id=? ORDER BY u.id`, [row.id, row.class_id]);
+      WHERE m.class_id=? ORDER BY u.id, s.attempt_no, s.id`, [row.id, row.class_id]);
+  const byUser = new Map();
+  for (const r of rawRows) {
+    if (!byUser.has(r.user_id)) byUser.set(r.user_id, { name: r.name, email: r.email, attempts: [] });
+    if (r.submission_id != null) byUser.get(r.user_id).attempts.push(r);
+  }
   const cell = (v) => {
     let x = v == null ? '' : String(v);
     if (/[",\n\r]/.test(x)) x = '"' + x.replace(/"/g, '""') + '"';
     return x;
   };
-  const header = ['姓名', '邮箱', '状态', '总分', '满分', '客观题得分', '主观题得分', '是否及格', '用时(秒)', '切屏次数', '交卷时间', '逐题得分'];
+  const header = ['姓名', '邮箱', '状态', '作答次数', '待批改次数', '总分', '满分', '客观题得分', '主观题得分', '是否及格', '用时(秒)', '切屏次数', '交卷时间', '逐题得分'];
   const lines = [header.map(cell).join(',')];
-  for (const r of rows) {
-    const submitted = !!r.submitted_at;
-    const status = !submitted ? '未交卷' : Number(r.pending_grade) === 1 ? '待批改' : '已批改';
-    const detail = (typeof r.detail_json === 'string' ? safeJson(r.detail_json) : r.detail_json) || {};
+  for (const r of byUser.values()) {
+    const attempts = r.attempts;
+    const finalized = attempts.filter((a) => Number(a.pending_grade) !== 1);
+    const pendingCount = attempts.filter((a) => Number(a.pending_grade) === 1).length;
+    const best = finalized.length
+      ? finalized.slice().sort((a, b) => Number(b.score) - Number(a.score) || Number(b.attempt_no) - Number(a.attempt_no))[0]
+      : (attempts.length ? attempts[attempts.length - 1] : null);
+    const submitted = !!best;
+    const status = !submitted ? '未交卷' : (finalized.length ? '已批改' : '待批改');
+    const detail = best ? ((typeof best.detail_json === 'string' ? safeJson(best.detail_json) : best.detail_json) || {}) : {};
     const perQ = submitted ? questions.map((qq, i) => `${i + 1}:${detail[qq.id] == null ? '待批改' : detail[qq.id]}/${qq.score}`).join('；') : '';
     lines.push([
-      r.name, r.email, status,
-      submitted ? r.score : '', Number(row.total_score || 0),
-      submitted ? r.objective_score : '', submitted ? r.subjective_score : '',
-      submitted && Number(r.pending_grade) !== 1 ? (Number(r.passed) === 1 ? '及格' : '未及格') : '',
-      submitted ? r.duration_sec : '', submitted ? r.switch_count : '',
-      submitted ? r.submitted_at : '', perQ,
+      r.name, r.email, status, attempts.length, pendingCount,
+      submitted ? best.score : '', Number(row.total_score || 0),
+      submitted ? best.objective_score : '', submitted ? best.subjective_score : '',
+      submitted && Number(best.pending_grade) !== 1 ? (Number(best.passed) === 1 ? '及格' : '未及格') : '',
+      submitted ? best.duration_sec : '', submitted ? best.switch_count : '',
+      submitted ? best.submitted_at : '', perQ,
     ].map(cell).join(','));
   }
   const csv = '\uFEFF' + lines.join('\r\n') + '\r\n';
@@ -3210,9 +3400,14 @@ app.get('/api/teacher/classes/:id/exams-summary.csv', auth('teacher'), asyncH(as
     `SELECT id, title, total_score, pass_score, status FROM integration_exam WHERE class_id=? ORDER BY id ASC`, [classId]);
   if (!exams.length) return res.status(400).json({ error: '本班还没有正式考试' });
   const subs = await q(
-    `SELECT s.exam_id, s.user_id, s.score, s.objective_score, s.pending_grade, s.passed
+    `SELECT s.exam_id, s.user_id, s.attempt_no, s.score, s.objective_score, s.pending_grade, s.passed
        FROM integration_exam_submission s JOIN integration_exam e ON e.id=s.exam_id WHERE e.class_id=?`, [classId]);
-  const map = new Map(subs.map((x) => [`${x.exam_id}:${x.user_id}`, x]));
+  const map = new Map();
+  for (const x of subs) {
+    const k = `${x.exam_id}:${x.user_id}`;
+    if (!map.has(k)) map.set(k, []);
+    map.get(k).push(x);
+  }
   const cell = (v) => {
     let x = v == null ? '' : String(v);
     if (/[",\n\r]/.test(x)) x = '"' + x.replace(/"/g, '""') + '"';
@@ -3225,13 +3420,18 @@ app.get('/api/teacher/classes/:id/exams-summary.csv', auth('teacher'), asyncH(as
     let graded = 0;
     let sum = 0;
     const cells = exams.map((e) => {
-      const sub = map.get(`${e.id}:${m.id}`);
-      if (!sub) return '未交卷';
+      const list = map.get(`${e.id}:${m.id}`) || [];
+      if (!list.length) return '未交卷';
       submitted += 1;
-      if (Number(sub.pending_grade) === 1) return `待批改（客观题 ${Number(sub.objective_score || 0)} 分）`;
+      const finals = list.filter((x) => Number(x.pending_grade) !== 1);
+      if (!finals.length) {
+        const last = list.slice().sort((a, b) => Number(b.attempt_no) - Number(a.attempt_no))[0];
+        return `待批改（客观题 ${Number(last.objective_score || 0)} 分${list.length > 1 ? ` · 作答${list.length}次` : ''}）`;
+      }
+      const best = finals.slice().sort((a, b) => Number(b.score) - Number(a.score) || Number(b.attempt_no) - Number(a.attempt_no))[0];
       graded += 1;
-      sum += Number(sub.score);
-      return `${Number(sub.score)} / ${Number(e.total_score)}（${Number(sub.passed) ? '及格' : '未及格'}）`;
+      sum += Number(best.score);
+      return `${Number(best.score)} / ${Number(e.total_score)}（${Number(best.passed) ? '及格' : '未及格'}${list.length > 1 ? ` · 作答${list.length}次` : ''}）`;
     });
     lines.push([m.name, m.email, ...cells, `${submitted}/${exams.length}`, graded ? Math.round((sum / graded) * 10) / 10 : '—'].map(cell).join(','));
   }
@@ -4387,16 +4587,37 @@ async function buildStudentAssistantContext(user, requestedClassId) {
        FROM integration_quiz_submission s JOIN integration_quiz q ON q.id=s.quiz_id
        JOIN integration_class c ON c.id=q.class_id
       WHERE s.user_id=? ORDER BY s.submitted_at DESC LIMIT 5`, [uid, uid]);
-  const examScores = await q(
-    `SELECT e.title, c.name AS class_name, s.score, s.total_score, s.passed, s.pending_grade, s.submitted_at
+  const examScoreRows = await q(
+    `SELECT e.id AS exam_id, e.title, c.name AS class_name, s.attempt_no, s.score, s.total_score, s.passed, s.pending_grade, s.submitted_at
        FROM integration_exam_submission s JOIN integration_exam e ON e.id=s.exam_id
        JOIN integration_class c ON c.id=e.class_id
-      WHERE s.user_id=? ORDER BY s.submitted_at DESC LIMIT 5`, [uid]);
+      WHERE s.user_id=? ORDER BY s.submitted_at DESC, s.id DESC LIMIT 30`, [uid]);
+  const examGroups = [];
+  for (const row of examScoreRows) {
+    let g = examGroups.find((x) => Number(x.examId) === Number(row.exam_id));
+    if (!g) {
+      g = { examId: row.exam_id, title: row.title, class_name: row.class_name, attempts: [] };
+      examGroups.push(g);
+    }
+    g.attempts.push(row);
+  }
+  const examScores = examGroups.slice(0, 5).map((g) => {
+    const list = g.attempts.slice().sort((a, b) => Number(a.attempt_no) - Number(b.attempt_no));
+    const finals = list.filter((x) => Number(x.pending_grade) !== 1);
+    const best = finals.length
+      ? finals.slice().sort((a, b) => Number(b.score) - Number(a.score) || Number(b.attempt_no) - Number(a.attempt_no))[0]
+      : list[list.length - 1];
+    return { ...g, list, best, count: list.length };
+  });
   if (hwScores.length || quizScores.length || examScores.length) {
     lines.push(`## 最近成绩`);
     for (const h of hwScores) lines.push(`- 作业「${ctxText(h.title, 30)}」（${ctxText(h.class_name, 20)}）：${h.score} 分（及格线 ${h.pass_score}）`);
     for (const z of quizScores) lines.push(`- 随堂测验「${ctxText(z.title, 30)}」（${ctxText(z.class_name, 20)}）：最高 ${z.score} 分，答对 ${z.correct_count}/${z.total_count}，共作答 ${Number(z.attempts || 1)} 次，及格线 ${z.pass_score}`);
-    for (const e of examScores) lines.push(`- 正式考试「${ctxText(e.title, 30)}」（${ctxText(e.class_name, 20)}）：${Number(e.pending_grade) ? `客观题 ${e.score} 分，待教师批改` : `${e.score}/${e.total_score} 分，${Number(e.passed) ? '及格' : '未及格'}`}（${ctxDt(e.submitted_at)}）`);
+    for (const e of examScores) {
+      const pendingCount = e.list.filter((x) => Number(x.pending_grade) === 1).length;
+      const b = e.best;
+      lines.push(`- 正式考试「${ctxText(e.title, 30)}」（${ctxText(e.class_name, 20)}）：${Number(b.pending_grade) ? `客观题 ${b.score} 分，待教师批改` : `最高 ${b.score}/${b.total_score} 分，${Number(b.passed) ? '及格' : '未及格'}`}，共作答 ${e.count} 次${pendingCount ? `（其中 ${pendingCount} 次待批改）` : ''}（${ctxDt(b.submitted_at)}）`);
+    }
   }
   if (targetId) {
     lines.push(`## 聚焦班级详情：${ctxText(target.name, 40)}`);
@@ -4440,8 +4661,9 @@ async function buildStudentAssistantContext(user, requestedClassId) {
     if (exams.length) {
       lines.push(`- 正式考试状态：${exams.slice(0, 6).map((e) => {
         if (!e.my) return `「${ctxText(e.title, 28)}」未交卷（${e.state === 'open' ? '进行中' : e.state === 'not_started' ? '未开始' : '已结束'}）`;
-        if (e.my.pendingGrade) return `「${ctxText(e.title, 28)}」已交卷，待教师批改`;
-        return `「${ctxText(e.title, 28)}」${e.my.score}/${e.my.totalScore} 分（${e.my.passed ? '及格' : '未及格'}）`;
+        const extra = e.my.pendingCount ? `，另有 ${e.my.pendingCount} 次待批改` : '';
+        if (e.my.pendingGrade) return `「${ctxText(e.title, 28)}」已交卷，待教师批改（第 ${e.my.attemptNo} 次）`;
+        return `「${ctxText(e.title, 28)}」最高 ${e.my.score}/${e.my.totalScore} 分（${e.my.passed ? '及格' : '未及格'}，共作答 ${e.my.attemptsUsed} 次${extra}）`;
       }).join('；')}`);
     }
   }
@@ -4488,7 +4710,7 @@ async function buildTeacherAssistantContext(user, requestedClassId) {
            JOIN integration_homework h ON h.id=s.homework_id JOIN users u ON u.id=s.user_id
           WHERE h.class_id=? AND s.score IS NULL ORDER BY s.submitted_at LIMIT 10`, [targetId]);
       const pendingExam = await q(
-        `SELECT e.title, u.name, s.submitted_at FROM integration_exam_submission s
+        `SELECT e.title, u.name, s.submitted_at, s.attempt_no FROM integration_exam_submission s
            JOIN integration_exam e ON e.id=s.exam_id JOIN users u ON u.id=s.user_id
           WHERE e.class_id=? AND s.pending_grade=1 ORDER BY s.submitted_at LIMIT 10`, [targetId]);
       lines.push(`### 待批改（${ctxText(c.name, 40)}）`);
@@ -4496,7 +4718,7 @@ async function buildTeacherAssistantContext(user, requestedClassId) {
         lines.push('- 作业与考试均已批改完毕。');
       } else {
         if (pendingHw.length) lines.push(`- 作业待批改：${pendingHw.map((x) => `${ctxText(x.name, 16)}「${ctxText(x.title, 28)}」（${ctxDt(x.submitted_at)} 提交）`).join('；')}`);
-        if (pendingExam.length) lines.push(`- 考试主观题待批改：${pendingExam.map((x) => `${ctxText(x.name, 16)}「${ctxText(x.title, 28)}」（${ctxDt(x.submitted_at)} 交卷）`).join('；')}`);
+        if (pendingExam.length) lines.push(`- 考试主观题待批改：${pendingExam.map((x) => `${ctxText(x.name, 16)}「${ctxText(x.title, 28)}」第 ${Number(x.attempt_no || 1)} 次作答（${ctxDt(x.submitted_at)} 交卷）`).join('；')}`);
       }
       const quizzes = await q(
         `SELECT q.title, q.pass_score, COUNT(s.user_id) AS submitted, AVG(s.score) AS avg_score,

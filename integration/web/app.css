@@ -545,6 +545,10 @@ label.q-opt:hover { border-color: var(--primary); background: var(--primary-soft
 .exam-sub-text { width: 100%; min-height: 118px !important; }
 .exam-ref-input { width: 100%; min-height: 62px !important; }
 .sub-grade-box { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); display: flex; flex-direction: column; gap: 10px; }
+.exam-attempt-list { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+.exam-attempt-card { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; background: var(--surface); }
+.exam-attempt-card .sub-grade-box { margin-top: 10px; }
+
 .sub-grade-item { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
 .sub-grade-item .sub-answer { margin-top: 6px; background: var(--surface-2); }
 @media (max-width: 560px) {
@@ -561,6 +565,9 @@ label.q-opt:hover { border-color: var(--primary); background: var(--primary-soft
   .exam-row > .btn { flex: none; white-space: nowrap; }
   .quiz-result .big-score.pending-score { font-size: 28px; }
   .sub-grade-item .inline-form { flex-wrap: wrap; }
+  .exam-attempt-card { padding: 12px; }
+  .exam-attempt-card .inline-form .input { flex: 1 1 100% !important; width: 100% !important; }
+  .exam-attempt-card .inline-form .btn { width: 100%; }
 }
 
 /* v0.0.8 课堂互动增强 II：抢答 / 匿名投票 / 讨论点赞·置顶·精华 / 投屏只读端 */
@@ -1702,4 +1709,29 @@ textarea.input { line-height: 1.8; }
   .ai-action-actions { flex-direction: column; align-items: stretch; }
   .ai-action-actions .btn { width: 100%; min-height: 48px; }
   .ai-action-result .btn { width: 100%; }
+}
+
+/* v0.0.18 手机端测验 / 考试 / 作业行：正文独占整行，操作按钮落到底部整行，长标题不再被挤成竖条 */
+@media (max-width: 640px) {
+  .exam-row, .quiz-row, .hw-row { flex-wrap: wrap; align-items: flex-start; gap: 10px 12px; }
+  .exam-row > .grow, .quiz-row > .grow, .hw-row > .grow { flex: 1 1 calc(100% - 54px); min-width: 0; }
+  .exam-row > .btn, .quiz-row > .btn, .hw-row > .btn,
+  .exam-row > .flex, .quiz-row > .flex, .hw-row > .flex {
+    flex: 1 1 100% !important; width: 100%; margin-left: 0 !important; justify-content: flex-start;
+  }
+  .exam-row > .btn, .quiz-row > .btn, .hw-row > .btn { min-height: 44px; white-space: normal; line-height: 1.4; }
+  .exam-row > .flex > .btn, .quiz-row > .flex > .btn, .hw-row > .flex > .btn { flex: 1 1 auto; min-height: 42px; }
+  .exam-row > .flex > .link-btn, .quiz-row > .flex > .link-btn, .hw-row > .flex > .link-btn { flex: 1 1 100%; min-height: 38px; text-align: center; }
+  .exam-row > .small.muted, .quiz-row > .small.muted, .hw-row > .small.muted { flex: 1 1 100%; margin-left: 0; padding: 8px 0 0; }
+}
+
+/* v0.0.18 新建考试：作答次数与选项乱序单独成行，避免标签与单位被挤散 */
+.exam-policy-grid { display: flex; align-items: center; gap: 10px 22px; flex-wrap: wrap; margin-bottom: 12px; }
+.exam-policy-field { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.exam-shuffle-check { flex: 1 1 100%; line-height: 1.55; }
+@media (max-width: 640px) {
+  .exam-policy-grid { flex-direction: column; align-items: flex-start; gap: 10px; }
+  .exam-policy-field { width: 100%; }
+  .exam-shuffle-check { flex: 1 1 auto; align-items: flex-start; }
+  .exam-shuffle-check input { margin-top: 2px; flex: none; }
 }
