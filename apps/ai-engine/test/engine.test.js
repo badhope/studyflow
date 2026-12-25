@@ -462,7 +462,7 @@ test('HTTP 免费池：SSE 先宣布实际模型再输出，健康检查给出�
     assert.equal(events.some((e) => e.error), false);
 
     const health = await (await fetch(`${base}/api/health`)).json();
-    assert.equal(health.version, '0.0.28');
+    assert.equal(health.version, '0.0.29');
     assert.equal(health.status, 'ok');
     assert.equal(health.ai.mode, 'free-pool');
     assert.equal(health.ai.mock, false);

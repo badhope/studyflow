@@ -409,7 +409,7 @@ async function ensureSchema() {
       user_id INT NOT NULL,
       user_role VARCHAR(16) NOT NULL DEFAULT 'teacher',
       class_id INT UNSIGNED NOT NULL,
-      action_type VARCHAR(32) NOT NULL COMMENT 'remind_students / grade_homework_batch / create_quiz_draft',
+      action_type VARCHAR(32) NOT NULL COMMENT 'remind_students / grade_homework_batch / create_quiz_draft / create_exam_draft',
       summary VARCHAR(500) NOT NULL,
       details_json JSON NULL,
       payload_json JSON NOT NULL,
@@ -1094,7 +1094,7 @@ function questionTypeCounts(questions) {
 
 function quizTypeBreakdown(counts) {
   const c = counts || {};
-  return [['single', '单选'], ['multiple', '多选'], ['judge', '判断'], ['fill', '填空'], ['calc', '计算']]
+  return [['single', '单选'], ['multiple', '多选'], ['judge', '判断'], ['fill', '填空'], ['calc', '计算'], ['code', '编程']]
     .filter(([k]) => c[k]).map(([k, label]) => `${label} ${c[k]}`).join(' / ') || '无题目';
 }
 
@@ -1831,7 +1831,11 @@ function bankQuestionToExamInput(q, score) {
   const analysis = q.analysis || '';
   const knowledgePoint = q.knowledgePoint || '';
   if (q.type === 'fill') return { type: 'fill', title: q.stem, score, analysis, knowledgePoint, acceptedAnswers: q.acceptedAnswers || normalizeAcceptedAnswers(q.answer) };
-  if (q.type === 'calc') return { type: 'calc', title: q.stem, score, analysis, knowledgePoint, answer: Number(q.answer), tolerance: q.tolerance == null ? CALC_DEFAULT_TOLERANCE : Number(q.tolerance) };
+  if (q.type === 'calc') {
+    const rawAns = q.answer && typeof q.answer === 'object' ? q.answer.value : q.answer;
+    const rawTol = q.tolerance != null ? q.tolerance : (q.answer && typeof q.answer === 'object' ? q.answer.tolerance : undefined);
+    return { type: 'calc', title: q.stem, score, analysis, knowledgePoint, answer: Number(rawAns), tolerance: rawTol == null ? CALC_DEFAULT_TOLERANCE : Number(rawTol) };
+  }
   if (q.type === 'code') return { type: 'code', title: q.stem, score, analysis, knowledgePoint, referenceAnswer: q.referenceAnswer || '', language: q.language || CODE_DEFAULT_LANGUAGE, testCases: Array.isArray(q.testCases) ? q.testCases : [], timeLimitMs: q.timeLimitMs || CODE_DEFAULT_TIME_MS, memoryLimitMb: q.memoryLimitMb || CODE_DEFAULT_MEMORY_MB };
   if (q.type === 'judge') {
     return { type: 'judge', title: q.stem, score, analysis, knowledgePoint, answer: Number(q.answer) };
@@ -5353,6 +5357,7 @@ const AI_ACTION_LABELS = {
   remind_students: '代发学情提醒',
   grade_homework_batch: '批量批改作业',
   create_quiz_draft: '创建随堂测验草稿',
+  create_exam_draft: '创建正式考试草稿',
 };
 function parseAiJson(v, fallback) {
   if (v && typeof v === 'object') return v;
@@ -5421,17 +5426,55 @@ function parseHomeworkBatchIntent(text) {
 }
 function parseQuizIntent(text) {
   const t = String(text || '').replace(/\s+/g, ' ').trim();
-  if (!/(随堂测验|随堂小测|小测|测验)/.test(t)) return null;
+  const quizWord = /(随堂测验|随堂小测|小测|测验)/.test(t);
+  const examWord = /(正式考试|考试草稿|考试题|试卷)/.test(t);
+  if (!quizWord && !examWord) return null;
   if (!/(拟|出|生成|组|建|做|准备|自定义)/.test(t)) return null;
   const custom = /题目\s*[：:]|自定义题目|自定义出题/.test(t);
-  if (!custom && !/(草稿|班级题库|题库)/.test(t)) return null;
+  if (!custom) {
+    // 非自定义题目：继续保留「从班级题库组随堂小测」旧行为；正式考试题库抽题请到建卷弹窗操作
+    if (examWord && !quizWord) return null;
+    if (!/(草稿|班级题库|题库)/.test(t)) return null;
+  }
   if (custom) {
     if (/(成绩|平均分|提交|答卷)/.test(t)) return null;
   } else if (/(哪些|什么|怎么|如何|为什么|有没有|是否|成绩|平均分|提交|答卷)/.test(t)) return null;
-  return { kind: 'quiz' };
+  return { kind: 'quiz', examHint: examWord && !quizWord };
 }
 
-// v0.0.24 自定义出题：教师按行写明题型、题干、选项、答案，平台确定性解析为小测草稿题目
+// v0.0.24 自定义出题：教师按行写明题型、题干、选项、答案，平台确定性解析为题目快照
+// v0.0.29 扩展到编程题：支持语言 / 测试用例（输入 => 期望输出）/ 限时 / 内存 / 参考答案；含编程题时提案改为正式考试草稿
+function normalizeCodeLanguageToken(raw) {
+  const t = String(raw || '').trim().toLowerCase().replace(/\s+/g, '');
+  if (['python', 'python3', 'py', 'py3'].includes(t)) return 'python';
+  if (['javascript', 'js', 'node', 'nodejs', 'node.js'].includes(t)) return 'javascript';
+  if (['c++', 'cpp', 'cxx', 'g++', 'gpp'].includes(t)) return 'cpp';
+  if (['c', 'gcc'].includes(t)) return 'c';
+  return null;
+}
+function decodeCodeTextEscapes(s) {
+  return String(s == null ? '' : s).replace(/\\r/g, '').replace(/\\n/g, '\n').replace(/\\t/g, '\t');
+}
+function parseCustomCodeTestCases(rawText) {
+  const text = String(rawText || '').trim();
+  if (!text) return { error: '测试用例不能为空' };
+  const parts = text.split(/[；;]\s*/).map((x) => x.trim()).filter(Boolean);
+  if (!parts.length) return { error: '测试用例不能为空' };
+  const testCases = [];
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    let m = part.match(/^(?:用例\s*\d+\s*[：:]\s*)?(?:输入\s*[：:]\s*)?([\s\S]*?)\s*(?:=>|->|→)\s*(?:输出\s*[：:]\s*)?([\s\S]*)$/);
+    if (!m) m = part.match(/^(?:用例\s*\d+\s*[：:]\s*)?输入\s*[：:]\s*([\s\S]*?)\s*[，,]\s*输出\s*[：:]\s*([\s\S]*)$/);
+    if (!m) {
+      return { error: `第 ${i + 1} 组测试用例格式不正确，请写成「输入 => 期望输出」，例如「2 3 => 5；10 20 => 30」` };
+    }
+    const input = decodeCodeTextEscapes(m[1].trim());
+    const expectedOutput = decodeCodeTextEscapes(m[2].trim());
+    if (!expectedOutput) return { error: `第 ${i + 1} 组测试用例缺少期望输出` };
+    testCases.push({ input, expectedOutput });
+  }
+  return { testCases };
+}
 function parseCustomQuizQuestions(text) {
   const raw = String(text || '').replace(/\r/g, '').replace(/\u3000/g, ' ');
   const attempted = /题目\s*[：:]|自定义题目|自定义出题/.test(raw);
@@ -5439,55 +5482,99 @@ function parseCustomQuizQuestions(text) {
   const lines = raw.split('\n').map((l) => l.trim()).filter(Boolean);
   const candidates = lines.filter((l) => /^\d+\s*[.、)）]\s*\S/.test(l));
   if (!candidates.length) {
-    return { attempted: true, questions: [], error: '没有识别到题目行。请按「1. 单选：题干 A. 选项一 B. 选项二 答案：A 解析：…」逐行书写；填空 / 计算写成「1. 填空：题干 答案：H2O | 水」「2. 计算：题干 答案：5 误差：0.01」，每题以数字开头。' };
+    return { attempted: true, questions: [], error: '没有识别到题目行。请按「1. 单选：题干 A. 选项一 B. 选项二 答案：A 解析：…」逐行书写；填空 / 计算写成「1. 填空：题干 答案：H2O | 水」「2. 计算：题干 答案：5 误差：0.01」，编程题写成「3. 编程题：题干 语言：python 测试用例：2 3 => 5；10 20 => 30 参考答案：… 解析：…」，每题以数字开头。' };
   }
   const questions = [];
   const errors = [];
   for (const line of candidates) {
     const body = line.replace(/^\d+\s*[.、)）]\s*/, '').trim();
     const head = body.match(/^(单选题?|多选题?|判断题?|填空题?|计算题?|编程题?|简答题?)[：:\s]+(.*)$/);
-    if (!head) { errors.push('有一行缺少题型前缀，请写成「1. 单选：…」'); continue; }
+    if (!head) { errors.push('有一行缺少题型前缀，请写成「1. 单选：…」或「1. 编程题：…」'); continue; }
     const word = head[1];
     let rest = head[2].trim();
-    const type = word.startsWith('多选') ? 'multiple' : word.startsWith('判断') ? 'judge' : word.startsWith('单选') ? 'single' : word.startsWith('填空') ? 'fill' : word.startsWith('计算') ? 'calc' : null;
-    if (!type) { errors.push(`第 ${questions.length + 1} 题：自定义小测草稿目前支持单选、多选、判断、填空、计算；编程 / 简答请在正式考试里出题。`); continue; }
-    const analysisM = rest.match(/\s*解析\s*[：:]\s*(.+)$/);
+    const type = word.startsWith('多选') ? 'multiple' : word.startsWith('判断') ? 'judge' : word.startsWith('单选') ? 'single' : word.startsWith('填空') ? 'fill' : word.startsWith('计算') ? 'calc' : word.startsWith('编程') ? 'code' : null;
+    if (!type) { errors.push(`第 ${questions.length + 1} 题：自定义出题目前支持单选、多选、判断、填空、计算、编程；简答题请在正式考试里手动出题。`); continue; }
+    const analysisM = rest.match(/\s*解析\s*[：:]\s*([\s\S]+)$/);
     const analysis = analysisM ? analysisM[1].trim() : '';
     if (analysisM) rest = rest.slice(0, analysisM.index).trim();
-    let tolerance = null;
-    if (type === 'calc') {
-      const tolM = rest.match(/\s*(?:允许)?误差\s*[：:]\s*±?\s*([0-9]+(?:\.[0-9]+)?)(?=\s*(?:答案\s*[：:]|$))/);
-      if (tolM) {
-        tolerance = tolM[1];
-        rest = (rest.slice(0, tolM.index) + rest.slice(tolM.index + tolM[0].length)).trim();
-      }
-    }
-    const ansM = rest.match(/\s*答案\s*[：:]\s*(.+)$/);
-    const ansRaw = ansM ? ansM[1].trim() : '';
-    if (ansM) rest = rest.slice(0, ansM.index).trim();
     let item;
-    if (type === 'fill') {
-      const accepted = ansRaw.split(/[|｜]/).map((x) => x.trim()).filter(Boolean);
-      item = { type, stem: rest, acceptedAnswers: accepted, answer: accepted, analysis, knowledgePoint: '' };
-    } else if (type === 'calc') {
-      item = { type, stem: rest, answer: ansRaw, tolerance: tolerance == null ? '' : tolerance, analysis, knowledgePoint: '' };
-    } else if (type === 'judge') {
-      const ans = /^(正确|对|true|√|是)$/i.test(ansRaw) ? 0 : (/^(错误|错|false|×|否)$/i.test(ansRaw) ? 1 : -1);
-      item = { type, stem: rest, answer: ans, analysis, knowledgePoint: '' };
+    if (type === 'code') {
+      let referenceAnswer = '';
+      const refM = rest.match(/\s*(?:参考答案|参考代码|答案)\s*[：:]\s*([\s\S]*)$/);
+      if (refM) {
+        referenceAnswer = refM[1].trim();
+        rest = rest.slice(0, refM.index).trim();
+      }
+      let language = 'python';
+      const langM = rest.match(/\s*(?:编程)?语言\s*[：:]\s*([^\s；;，,]+)/);
+      if (langM) {
+        const normLang = normalizeCodeLanguageToken(langM[1]);
+        if (!normLang) {
+          errors.push(`第 ${questions.length + 1} 题：不支持的编程语言「${langM[1]}」，可用 python / javascript / c / cpp`);
+          continue;
+        }
+        language = normLang;
+        rest = (rest.slice(0, langM.index) + rest.slice(langM.index + langM[0].length)).trim();
+      }
+      let timeLimitMs = CODE_DEFAULT_TIME_MS;
+      const timeM = rest.match(/\s*限时\s*[：:]?\s*(\d+)\s*(?:ms|毫秒)?/i);
+      if (timeM) {
+        timeLimitMs = Number(timeM[1]);
+        rest = (rest.slice(0, timeM.index) + rest.slice(timeM.index + timeM[0].length)).trim();
+      }
+      let memoryLimitMb = CODE_DEFAULT_MEMORY_MB;
+      const memM = rest.match(/\s*内存\s*[：:]?\s*(\d+)\s*(?:mb|兆)?/i);
+      if (memM) {
+        memoryLimitMb = Number(memM[1]);
+        rest = (rest.slice(0, memM.index) + rest.slice(memM.index + memM[0].length)).trim();
+      }
+      let testCases = [];
+      const caseM = rest.match(/\s*(?:测试用例|测试点|用例)\s*[：:]\s*([\s\S]+)$/);
+      if (caseM) {
+        const parsedCases = parseCustomCodeTestCases(caseM[1].trim());
+        if (parsedCases.error) { errors.push(`第 ${questions.length + 1} 题：${parsedCases.error}`); continue; }
+        testCases = parsedCases.testCases;
+        rest = rest.slice(0, caseM.index).trim();
+      }
+      item = { type, stem: rest, language, testCases, timeLimitMs, memoryLimitMb, referenceAnswer, analysis, knowledgePoint: '' };
     } else {
-      const optRe = /(?:^|\s)([A-F])[.．、)]\s*/g;
-      const ms = [...rest.matchAll(optRe)];
-      if (!ms.length) { errors.push(`第 ${questions.length + 1} 题没有找到 A. / B. 选项，请用「A. 选项一 B. 选项二」格式书写。`); continue; }
-      const stem = rest.slice(0, ms[0].index).trim();
-      const options = ms.map((m, k) => rest.slice(m.index + m[0].length, k + 1 < ms.length ? ms[k + 1].index : rest.length).trim());
-      const letters = [...new Set(ansRaw.toUpperCase().replace(/[^A-F]/g, '').split(''))];
-      const ansIdx = letters.map((L) => L.charCodeAt(0) - 65).filter((n) => n >= 0 && n < options.length).sort((a, b) => a - b);
-      if (type === 'single') item = { type, stem, options, answer: ansIdx.length === 1 ? ansIdx[0] : -1, analysis, knowledgePoint: '' };
-      else item = { type, stem, options, answer: ansIdx, analysis, knowledgePoint: '' };
+      let tolerance = null;
+      if (type === 'calc') {
+        const tolM = rest.match(/\s*(?:允许)?误差\s*[：:]\s*±?\s*([0-9]+(?:\.[0-9]+)?)(?=\s*(?:答案\s*[：:]|$))/);
+        if (tolM) {
+          tolerance = tolM[1];
+          rest = (rest.slice(0, tolM.index) + rest.slice(tolM.index + tolM[0].length)).trim();
+        }
+      }
+      const ansM = rest.match(/\s*答案\s*[：:]\s*(.+)$/);
+      const ansRaw = ansM ? ansM[1].trim() : '';
+      if (ansM) rest = rest.slice(0, ansM.index).trim();
+      if (type === 'fill') {
+        const accepted = ansRaw.split(/[|｜]/).map((x) => x.trim()).filter(Boolean);
+        item = { type, stem: rest, acceptedAnswers: accepted, answer: accepted, analysis, knowledgePoint: '' };
+      } else if (type === 'calc') {
+        item = { type, stem: rest, answer: ansRaw, tolerance: tolerance == null ? '' : tolerance, analysis, knowledgePoint: '' };
+      } else if (type === 'judge') {
+        const ans = /^(正确|对|true|√|是)$/i.test(ansRaw) ? 0 : (/^(错误|错|false|×|否)$/i.test(ansRaw) ? 1 : -1);
+        item = { type, stem: rest, answer: ans, analysis, knowledgePoint: '' };
+      } else {
+        const optRe = /(?:^|\s)([A-F])[.．、)]\s*/g;
+        const ms = [...rest.matchAll(optRe)];
+        if (!ms.length) { errors.push(`第 ${questions.length + 1} 题没有找到 A. / B. 选项，请用「A. 选项一 B. 选项二」格式书写。`); continue; }
+        const stem = rest.slice(0, ms[0].index).trim();
+        const options = ms.map((m, k) => rest.slice(m.index + m[0].length, k + 1 < ms.length ? ms[k + 1].index : rest.length).trim());
+        const letters = [...new Set(ansRaw.toUpperCase().replace(/[^A-F]/g, '').split(''))];
+        const ansIdx = letters.map((L) => L.charCodeAt(0) - 65).filter((n) => n >= 0 && n < options.length).sort((a, b) => a - b);
+        if (type === 'single') item = { type, stem, options, answer: ansIdx.length === 1 ? ansIdx[0] : -1, analysis, knowledgePoint: '' };
+        else item = { type, stem, options, answer: ansIdx, analysis, knowledgePoint: '' };
+      }
     }
     const norm = normalizeQuestionItem(item, `第 ${questions.length + 1} 题`);
     if (norm.error) { errors.push(norm.error); continue; }
-    questions.push(norm.question);
+    const qq = norm.question;
+    // 统一成「题干用 stem」的题库形状，便于复用 bankQuestionToExamInput 转正式考试题
+    if (qq.title && !qq.stem) qq.stem = qq.title;
+    questions.push(qq);
   }
   if (errors.length) return { attempted: true, questions, error: errors[0] };
   if (!questions.length) return { attempted: true, questions, error: '没有解析出有效题目，请检查题目格式。' };
@@ -5820,9 +5907,13 @@ async function buildTeacherActionProposal(user, conversationId, message, builtCl
     let want = 0;
     if (custom.questions.length) {
       picked = custom.questions.map((it) => ({
-        type: it.type, stem: it.stem, options: it.options, answer: it.answer,
+        type: it.type, stem: it.stem || it.title || '', options: it.options, answer: it.answer,
         ...(it.type === 'fill' ? { acceptedAnswers: it.acceptedAnswers } : {}),
         ...(it.type === 'calc' ? { tolerance: it.tolerance } : {}),
+        ...(it.type === 'code' ? {
+          language: it.language, testCases: it.testCases, timeLimitMs: it.timeLimitMs,
+          memoryLimitMb: it.memoryLimitMb, referenceAnswer: it.referenceAnswer || '',
+        } : {}),
         analysis: it.analysis || '', knowledgePoint: it.knowledgePoint || '',
       }));
     } else {
@@ -5852,16 +5943,66 @@ async function buildTeacherActionProposal(user, conversationId, message, builtCl
         WHERE cc.class_id=? AND co.deleted_at IS NULL ORDER BY cc.created_at, co.id LIMIT 1`, [cls.id]);
     if (!courseRow) return { notice: '这个班级还没有绑定课程，先在班级页绑定课程后再让我生成小测草稿。' };
     const viaCustom = custom.questions.length > 0;
+    const hasCode = picked.some((it) => it.type === 'code');
+    const wantsExamDraft = viaCustom && (hasCode || !!plan.examHint);
     // 自定义题目：标题 / 作答次数 / 乱序 / 及格线都只从「题目：」之前的指令里解析，避免把题干里的文字当成标题或规则。
     const ruleText = viaCustom ? String(message || '').split(/题目\s*[：:]/)[0] : text;
     let title = '';
-    const tm = ruleText.match(/标题[：:是为]?\s*[「“"《]?([^」”"》。\n]{1,60})/);
+    const tm = ruleText.match(/标题[：:是为]?\s*[「“"《]?([^」”"》。\n]{1,120})/);
     if (tm) title = tm[1].split(/题目\s*[：:]/)[0].trim();
     if (!title) {
       const d = new Date();
-      title = `AI 小测草稿 · ${d.getMonth() + 1}月${d.getDate()}日`;
+      title = wantsExamDraft ? `AI 正式考试草稿 · ${d.getMonth() + 1}月${d.getDate()}日` : `AI 小测草稿 · ${d.getMonth() + 1}月${d.getDate()}日`;
     }
-    title = title.slice(0, 60);
+    title = title.slice(0, wantsExamDraft ? 120 : 60);
+
+    // v0.0.29 含编程题（或明确要求正式考试）的自定义题目：生成正式考试草稿，确认后写库但不发布
+    if (wantsExamDraft) {
+      const n = picked.length;
+      const baseScore = Math.floor(100 / n);
+      const rem = 100 - baseScore * n;
+      const scores = picked.map((_, i) => baseScore + (i < rem ? 1 : 0));
+      const totalScore = 100;
+      let maxAttempts = 1;
+      if (/不限(次数|作答)?/.test(ruleText)) maxAttempts = 0;
+      else {
+        const am = ruleText.match(/(\d+)\s*次/);
+        if (am) maxAttempts = Math.max(0, Math.min(99, Number(am[1])));
+      }
+      const shuffleOptions = /(选项乱序|乱序)/.test(ruleText) && !/(不乱序|不打乱|保持原序)/.test(ruleText) ? 1 : 0;
+      let passScore = 60;
+      const pm = ruleText.match(/及格线\s*(\d{1,3})\s*分?/);
+      if (pm) passScore = Math.max(0, Math.min(totalScore, Number(pm[1])));
+      const description = `由 AI 助手按教师提供的自定义题目生成，共 ${n} 题${hasCode ? `（含编程题 ${picked.filter((it) => it.type === 'code').length} 道）` : ''}。发布前请核对题目、测试用例与分值。`;
+      const codeItems = picked.filter((it) => it.type === 'code');
+      const autoCount = codeItems.filter((it) => Array.isArray(it.testCases) && it.testCases.length > 0).length;
+      const manualCodeCount = codeItems.length - autoCount;
+      const codeSummary = codeItems.length
+        ? `${codeItems.length} 道（${autoCount} 道自动评测${manualCodeCount ? ` / ${manualCodeCount} 道人工阅卷` : ''}）：${codeItems.map((it) => {
+          const idx = picked.indexOf(it) + 1;
+          const cases = Array.isArray(it.testCases) ? it.testCases.length : 0;
+          return `第 ${idx} 题 ${codeLanguageLabel(it.language || CODE_DEFAULT_LANGUAGE)}${cases ? ` · ${cases} 组测试用例` : ' · 未配置测试用例（人工阅卷）'}`;
+        }).join('；')}`
+        : '无';
+      const summary = `使用你提供的 ${n} 道自定义题目，生成正式考试草稿「${title}」${hasCode ? '（题目含编程题，编程题只用于正式考试）' : ''}（未发布；满分 ${totalScore} 分，及格线 ${passScore} 分）`;
+      const details = [
+        { label: '班级', value: cls.name },
+        { label: '考试标题', value: title },
+        { label: '题目', value: `${n} 道（你提供的自定义题目：${quizTypeBreakdown(typeCounts)}）；满分 ${totalScore} 分（按题均分：${scores.join(' / ')} 分）` },
+        { label: '编程题评测', value: codeSummary },
+        { label: '规则', value: `及格线 ${passScore} 分；${maxAttempts === 0 ? '不限次数取最高' : `${maxAttempts} 次取最高`}；选项${shuffleOptions ? '乱序' : '保持原序'}；限时与起止时间暂未设置（草稿可稍后发布前确认）` },
+        { label: '关联课程', value: courseRow.title },
+        { label: '生成状态', value: '正式考试草稿（未发布）。确认后出现在教师班级页「正式考试」列表，核对后点「发布考试」才会发给学员' },
+      ];
+      return createTeacherActionProposal(user, conversationId, cls, {
+        type: 'create_exam_draft', summary, details,
+        payload: {
+          title, courseId: Number(courseRow.id), description, passScore, maxAttempts, shuffleOptions,
+          bindTaskPoint: true, questions: picked, scores, custom: true, exam: true,
+        },
+      });
+    }
+
     let maxAttempts = 3;
     if (/不限(次数)?/.test(ruleText)) maxAttempts = 0;
     else {
@@ -5969,6 +6110,69 @@ async function executeTeacherAiAction(row, user) {
     return {
       message: `已把「${hw.title}」的 ${tids.length} 份提交评为 ${score} 分${commentTemplate ? '，并按评语模板逐人写入评语' : (comment ? '，评语已写入' : '')}`,
       count: tids.length, score, passed, link: `#/teacher/class/${cls.id}`,
+    };
+  }
+  if (row.action_type === 'create_exam_draft') {
+    const rawQuestions = Array.isArray(payload.questions) ? payload.questions : [];
+    const scores = Array.isArray(payload.scores) ? payload.scores : [];
+    if (!rawQuestions.length) throw new HttpError(400, '考试方案里没有题目');
+    if (rawQuestions.length > 50) throw new HttpError(400, '一次最多 50 道题');
+    const title = String(payload.title || '').trim().slice(0, 120);
+    if (!title) throw new HttpError(400, '考试方案缺少标题');
+    const courseId = Number(payload.courseId || 0);
+    const bound = await q1('SELECT 1 AS x FROM integration_class_course WHERE class_id=? AND course_id=?', [cls.id, courseId]);
+    if (!bound) throw new HttpError(400, '关联课程已不在班级中，请重新生成考试方案');
+    const examRaw = rawQuestions.map((it, i) => bankQuestionToExamInput(it, Number(scores[i])));
+    const norm = normalizeExamQuestions(examRaw);
+    if (norm.error) throw new HttpError(400, norm.error);
+    const totalScore = norm.questions.reduce((a, qq) => a + qq.score, 0);
+    const rawPass = Number(payload.passScore);
+    const passScore = Number.isFinite(rawPass) ? Math.max(0, Math.min(totalScore, Math.round(rawPass * 100) / 100)) : Math.min(60, totalScore);
+    const rawAttempts = Number(payload.maxAttempts == null ? 1 : payload.maxAttempts);
+    const maxAttempts = Number.isInteger(rawAttempts) ? Math.max(0, Math.min(99, rawAttempts)) : 1;
+    const shuffleOptions = payload.shuffleOptions ? 1 : 0;
+    const description = String(payload.description || '').trim().slice(0, 2000);
+    let projectId = null;
+    try {
+      projectId = await skCreateExamProject({ title, description, questions: norm.questions, publish: false });
+    } catch (e) {
+      throw new HttpError(502, `考试引擎（SurveyKing）创建失败：${e.message}`);
+    }
+    let examId;
+    try {
+      const r = await q(
+        `INSERT INTO integration_exam
+           (class_id, course_id, teacher_id, title, description, project_id, questions, question_count, total_score, pass_score, max_attempts, shuffle_options, bank_draw_count, duration_min, start_at, end_at, status)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'draft')`,
+        [cls.id, courseId, user.uid, title, description, projectId, JSON.stringify(norm.questions), norm.questions.length,
+          totalScore, passScore, maxAttempts, shuffleOptions, 0, 0, null, null]);
+      examId = r.insertId;
+    } catch (e) {
+      if (projectId) { try { await skDeleteProject(projectId); } catch (e2) { console.warn('[hub] cleanup surveyking project failed:', e2.message); } }
+      throw e;
+    }
+    if (payload.bindTaskPoint !== false) {
+      await q(
+        'INSERT IGNORE INTO integration_task_point (class_id, course_id, source, source_id, title) VALUES (?,?,?,?,?)',
+        [cls.id, courseId, 'integration_exam', examId, `考试及格：${title}`]);
+    }
+    const autoCodeCount = norm.questions.filter((qq) => isAutoCodeQuestion(qq)).length;
+    await addEvent({
+      userId: user.uid, role: 'teacher', classId: cls.id, courseId, eventType: 'exam_create',
+      payload: {
+        examId, title, questionCount: norm.questions.length,
+        subjectiveCount: norm.questions.filter((qq) => qq.type === 'subjective').length,
+        codeCount: norm.questions.filter((qq) => qq.type === 'code').length, autoCodeCount,
+        fillCount: norm.questions.filter((qq) => qq.type === 'fill').length,
+        calcCount: norm.questions.filter((qq) => qq.type === 'calc').length,
+        totalScore, passScore, maxAttempts, shuffleOptions: !!shuffleOptions, bankDrawCount: 0, bankDrawRules: [],
+        projectId, publish: false, draft: true, viaAssistant: true, actionId: Number(row.id), customQuestions: true,
+      },
+    });
+    return {
+      message: `正式考试草稿「${title}」已创建（共 ${norm.questions.length} 题，未发布）。到班级页「正式考试」里核对后点「发布考试」即可发给学员。`,
+      examId, title, questionCount: norm.questions.length, totalScore, passScore, autoCodeCount,
+      link: `#/teacher/class/${cls.id}`,
     };
   }
   if (row.action_type === 'create_quiz_draft') {

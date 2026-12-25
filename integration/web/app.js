@@ -5077,7 +5077,7 @@
       <div class="ai-welcome-mark">问</div>
       <h2>${greeting()}，${esc(who)}。今天想先解决哪件事？</h2>
       <p class="ai-welcome-lead">${state.me.role === 'teacher'
-        ? '我会读你所带班级的实时学情：预警、待批改、测验掌握情况，再给出今天就能做的动作。需要代发提醒、批量评分（评语模板可用变量 {name} / {score} / {title}，也可按分数分段：[分数>=90]… [60<=分数<90]… [其他]…，从上到下命中第一段）、从题库组小测或按你写的题目生成小测草稿时，我会先列出方案，等你确认后再执行。'
+        ? '我会读你所带班级的实时学情：预警、待批改、测验掌握情况，再给出今天就能做的动作。需要代发提醒、批量评分（评语模板可用变量 {name} / {score} / {title}，也可按分数分段：[分数>=90]… [60<=分数<90]… [其他]…，从上到下命中第一段）、从题库组小测或按你写的题目生成小测草稿时，我会先列出方案，等你确认后再执行；如果自定义题目里含编程题，会自动改生成正式考试草稿（编程题只用于正式考试，可写「1. 编程题：题干 语言：python 测试用例：2 3 => 5；10 20 => 30 参考答案：…」）。'
         : '我会读你的课程进度、任务点、作业、测验与考试记录，帮你把下一步排清楚；讲题时只讲思路，不替你交答案。'}</p>
       <div class="ai-suggest-grid">
         ${prompts.map((p, i) => `<button type="button" class="ai-suggest" data-ai-prompt="${esc(p.prompt)}">
@@ -5096,7 +5096,7 @@
     const busy = isLive || (aiState.actionBusy && Number(aiState.actionBusy) === Number(action.id));
     const badge = st === 'pending' ? '待你确认' : st === 'executed' ? '已执行' : st === 'cancelled' ? '已取消' : st === 'expired' ? '已过期' : st === 'executing' ? '处理中' : st;
     const details = Array.isArray(action.details) ? action.details : [];
-    const confirmLabel = action.type === 'remind_students' ? '确认发送提醒' : action.type === 'grade_homework_batch' ? '确认执行批改' : '确认生成草稿';
+    const confirmLabel = action.type === 'remind_students' ? '确认发送提醒' : action.type === 'grade_homework_batch' ? '确认执行批改' : action.type === 'create_exam_draft' ? '确认生成考试草稿' : '确认生成草稿';
     let tail = '';
     if (st === 'executed') {
       const res = action.result || {};
