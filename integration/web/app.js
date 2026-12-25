@@ -366,7 +366,7 @@
       case 'question_create': return `${who} 添加了题库题目「${esc(p.stem || '')}」`;
       case 'question_update': return `${who} 修改了题库题目「${esc(p.stem || '')}」`;
       case 'question_delete': return `${who} 删除了题库题目「${esc(p.stem || '')}」`;
-      case 'exam_create': return `${who} 创建了正式考试「${esc(p.title || '')}」，共 ${p.questionCount ?? '-'} 题${p.publish ? '（已发布）' : '（草稿）'}`;
+      case 'exam_create': return `${who} 创建了正式考试「${esc(p.title || '')}」，共 ${p.questionCount ?? '-'} 题${p.bankDrawCount ? `（含题库随机抽题 ${p.bankDrawCount} 道）` : ''}${p.publish ? '（已发布）' : '（草稿）'}`;
       case 'exam_publish': return `${who} 发布了正式考试「${esc(p.title || '')}」`;
       case 'exam_close': return `${who} 结束了正式考试「${esc(p.title || '')}」`;
       case 'exam_start': return `${who} 开始作答正式考试「${esc(p.title || '')}」`;
@@ -2096,6 +2096,13 @@
     const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
     const bank = (questionBank || []).filter((q) => q && ['single', 'multiple', 'judge'].includes(q.type) && Array.isArray(q.options));
     const typeLabel = { single: '单选题', multiple: '多选题', judge: '判断题' };
+    const bankCounts = bank.reduce((acc, q) => { acc[q.type] = (acc[q.type] || 0) + 1; return acc; }, {});
+    const bankSummary = `单选 ${bankCounts.single || 0} · 多选 ${bankCounts.multiple || 0} · 判断 ${bankCounts.judge || 0}`;
+    const drawTypes = [
+      { type: 'single', label: '单选题', defaultScore: 5 },
+      { type: 'multiple', label: '多选题', defaultScore: 5 },
+      { type: 'judge', label: '判断题', defaultScore: 5 },
+    ];
     let qSeq = 0;
     const mask = document.createElement('div');
     mask.className = 'modal-mask';
@@ -2141,6 +2148,7 @@
           <div class="flex gap8 wrap" style="margin-top:10px">
             <button class="btn small" type="button" id="add-exam-q-btn">＋ 手动添一题</button>
             <button class="btn small" type="button" id="exam-bank-toggle" ${bank.length ? '' : 'disabled title="班级题库为空"'}>＋ 从班级题库选题${bank.length ? `（${bank.length}）` : ''}</button>
+            <button class="btn small" type="button" id="exam-draw-toggle" ${bank.length ? '' : 'disabled title="班级题库为空"'}>随机抽题${bank.length ? `（${bank.length} 道可用）` : ''}</button>
           </div>
           <div class="bank-import-panel" id="exam-bank-panel" hidden>
             <div class="flex items-center justify-between gap8 wrap" style="margin-bottom:8px">
@@ -2158,6 +2166,27 @@
               <button class="btn small primary" type="button" id="exam-bank-add" disabled>加入所选（0）</button>
             </div>
           </div>
+          <div class="bank-import-panel exam-draw-panel" id="exam-draw-panel" hidden>
+            <div class="flex items-center justify-between gap8 wrap" style="margin-bottom:10px">
+              <b class="small">从班级题库随机抽题</b>
+              <span class="small muted">题库现有 ${bank.length} 题（${bankSummary}）</span>
+            </div>
+            <div class="exam-draw-grid">
+              ${drawTypes.map((t) => {
+                const avail = bankCounts[t.type] || 0;
+                return `<div class="exam-draw-row" data-draw-row="${t.type}">
+                  <span class="q-type-tag">${t.label}</span>
+                  <span class="small muted exam-draw-avail">题库 ${avail} 题</span>
+                  <label class="exam-draw-field">抽 <input class="input small" type="number" min="0" max="${avail}" step="1" value="0" data-draw-count="${t.type}" ${avail ? '' : 'disabled'} /> 道</label>
+                  <label class="exam-draw-field">每题 <input class="input small" type="number" min="1" max="100" step="1" value="${t.defaultScore}" data-draw-score="${t.type}" ${avail ? '' : 'disabled'} /> 分</label>
+                </div>`;
+              }).join('')}
+            </div>
+            <div class="flex justify-between items-center gap8 wrap" style="margin-top:10px">
+              <span class="small muted" id="exam-draw-hint">抽题合计 0 道</span>
+              <span class="small muted">建卷时随机抽取并生成试卷快照，同一道题不会重复抽到；之后增删题库不影响本场考试</span>
+            </div>
+          </div>
         </div>
         <div class="modal-foot">
           <button class="btn" data-close>取消</button>
@@ -2172,10 +2201,27 @@
     $$('[data-close]', mask).forEach((b) => b.addEventListener('click', closeModal));
 
     const qBox = $('#exam-questions', mask);
+    const collectDrawRules = () => $$('[data-draw-count]', mask).map((el) => {
+      const type = el.dataset.drawCount;
+      const scoreEl = mask.querySelector(`[data-draw-score="${type}"]`);
+      return { type, count: Number(el.value || 0), score: Number(scoreEl ? scoreEl.value : 0) };
+    }).filter((r) => r.count > 0);
+    const drawPreview = () => {
+      const rules = collectDrawRules();
+      return {
+        rules,
+        count: rules.reduce((a, r) => a + (Number.isFinite(r.count) ? r.count : 0), 0),
+        score: rules.reduce((a, r) => a + (Number.isFinite(r.count) ? r.count : 0) * (Number.isFinite(r.score) ? r.score : 0), 0),
+      };
+    };
     const refreshTotal = () => {
-      const total = $$('.exam-q-edit', mask).reduce((a, el) => a + (Number(el.querySelector('[data-score]')?.value) || 0), 0);
+      const manualTotal = $$('.exam-q-edit', mask).reduce((a, el) => a + (Number(el.querySelector('[data-score]')?.value) || 0), 0);
+      const draw = drawPreview();
+      const total = manualTotal + draw.score;
       const hint = $('#exam-total-hint', mask);
-      if (hint) hint.textContent = `当前总分 ${total} 分（及格线留空默认 60 分，总分不足 100 时取总分）`;
+      if (hint) hint.textContent = draw.count
+        ? `手动 ${manualTotal} 分 + 随机抽题 ${draw.count} 道 / ${draw.score} 分 = 共 ${total} 分（及格线留空默认 60 分，总分不足 100 时取总分）`
+        : `当前总分 ${manualTotal} 分（及格线留空默认 60 分，总分不足 100 时取总分）`;
     };
     const renderBody = (block, type, optionCount = 4, prefill = null) => {
       const no = block.dataset.q;
@@ -2264,6 +2310,15 @@
     const bankPanel = $('#exam-bank-panel', mask);
     const bankToggle = $('#exam-bank-toggle', mask);
     const bankAddBtn = $('#exam-bank-add', mask);
+    // v0.0.19 从班级题库随机抽题：按题型配额 + 每题分值在建卷时抽取
+    const drawPanel = $('#exam-draw-panel', mask);
+    const drawToggle = $('#exam-draw-toggle', mask);
+    const drawHint = $('#exam-draw-hint', mask);
+    const refreshDrawHint = () => {
+      const draw = drawPreview();
+      if (drawHint) drawHint.textContent = draw.count ? `抽题合计 ${draw.count} 道 · 共 ${draw.score} 分` : '抽题合计 0 道（全部填 0 表示不随机抽题）';
+      refreshTotal();
+    };
     const refreshBankPicked = () => {
       const picked = $$('[data-bank-pick]:checked', bankPanel).length;
       const hint = $('#exam-bank-picked-hint', bankPanel);
@@ -2271,7 +2326,11 @@
       if (bankAddBtn) { bankAddBtn.textContent = `加入所选（${picked}）`; bankAddBtn.disabled = !picked; }
     };
     if (bankToggle && bankPanel) {
-      bankToggle.addEventListener('click', () => { bankPanel.hidden = !bankPanel.hidden; refreshBankPicked(); });
+      bankToggle.addEventListener('click', () => {
+        bankPanel.hidden = !bankPanel.hidden;
+        if (!bankPanel.hidden && drawPanel) drawPanel.hidden = true;
+        refreshBankPicked();
+      });
       bankPanel.addEventListener('change', (ev) => { if (ev.target.matches('[data-bank-pick]')) refreshBankPicked(); });
       $('#exam-bank-select-all', bankPanel).addEventListener('click', () => { $$('[data-bank-pick]', bankPanel).forEach((el) => { el.checked = true; }); refreshBankPicked(); });
       $('#exam-bank-clear', bankPanel).addEventListener('click', () => { $$('[data-bank-pick]', bankPanel).forEach((el) => { el.checked = false; }); refreshBankPicked(); });
@@ -2295,6 +2354,15 @@
         if (last) last.scrollIntoView({ block: 'nearest' });
         toast(`已从题库加入 ${picks.length} 道题，可继续调整分值与题干`, 'ok');
       });
+    }
+    if (drawToggle && drawPanel) {
+      drawToggle.addEventListener('click', () => {
+        drawPanel.hidden = !drawPanel.hidden;
+        if (!drawPanel.hidden && bankPanel) bankPanel.hidden = true;
+        refreshDrawHint();
+      });
+      drawPanel.addEventListener('input', refreshDrawHint);
+      refreshDrawHint();
     }
 
     const collectQuestions = () => $$('.exam-q-edit', mask).map((block) => {
@@ -2326,7 +2394,22 @@
       const title = $('#exam-title', mask).value.trim();
       if (!title) { toast('请输入考试标题', 'error'); return; }
       const questions = collectQuestions();
-      if (!questions.length) { toast('至少添加 1 道题', 'error'); return; }
+      const drawRules = collectDrawRules();
+      if (!questions.length && !drawRules.length) { toast('至少添加 1 道题，或设置随机抽题数量', 'error'); return; }
+      for (const r of drawRules) {
+        const countEl = mask.querySelector(`[data-draw-count="${r.type}"]`);
+        const avail = Number(countEl ? countEl.max : 0);
+        const label = typeLabel[r.type] || r.type;
+        if (!Number.isInteger(r.count) || r.count < 1 || r.count > avail) {
+          toast(`题库中${label}只有 ${avail} 道，无法抽取 ${r.count} 道`, 'error'); return;
+        }
+        if (!Number.isInteger(r.score) || r.score < 1 || r.score > 100) {
+          toast(`${label}随机抽题的每题分值需为 1–100 的整数`, 'error'); return;
+        }
+      }
+      if (questions.length + drawRules.reduce((a, r) => a + r.count, 0) > 50) {
+        toast('一次最多 50 道题（手动题 + 随机抽题合计）', 'error'); return;
+      }
       const passRaw = $('#exam-pass', mask).value.trim();
       const body = {
         title,
@@ -2336,6 +2419,7 @@
         durationMin: Number($('#exam-duration', mask).value || 0),
         maxAttempts: $('#exam-max-attempts', mask).value === '' ? 1 : Number($('#exam-max-attempts', mask).value),
         shuffleOptions: $('#exam-shuffle-options', mask).checked,
+        drawRules,
         startAt: $('#exam-start', mask).value || null,
         endAt: $('#exam-end', mask).value || null,
         bindTaskPoint: $('#exam-bind-tp', mask).checked,
@@ -2378,7 +2462,7 @@
         const hasSub = subQs.length > 0;
         const stLabel = exam.status === 'draft' ? '草稿（未发布）' : exam.status === 'closed' ? '已结束' : exam.status === 'published' ? '已发布' : exam.status;
         const projectTxt = exam.projectId ? `SurveyKing 项目 <span class="code-chip">${esc(exam.projectId)}</span>` : '本地托管（全简答题）';
-        const ruleTxt = `${exam.maxAttempts === 0 ? '不限作答次数' : `最多作答 ${exam.maxAttempts} 次`} · 取最高分${exam.shuffleOptions ? ' · 选项乱序' : ''}`;
+        const ruleTxt = `${exam.maxAttempts === 0 ? '不限作答次数' : `最多作答 ${exam.maxAttempts} 次`} · 取最高分${exam.shuffleOptions ? ' · 选项乱序' : ''}${exam.bankDrawCount ? ` · 含题库随机抽题 ${exam.bankDrawCount} 道` : ''}`;
         const headHtml = `
           <div class="flex items-center gap8 wrap" style="margin-bottom:6px">
             <b style="font-size:16px;font-family:var(--serif)">${esc(exam.title)}</b>
@@ -3106,7 +3190,7 @@
               return `<div class="exam-row">
                 <div class="exam-ic">考</div>
                 <div class="grow">
-                  <div class="flex items-center gap8 wrap"><b>${esc(z.title)}</b>${tag}${z.taskPointId ? '<span class="tag teal">任务点</span>' : ''}${z.maxAttempts !== 1 ? `<span class="tag grey">${z.maxAttempts === 0 ? '不限作答次数' : `最多作答 ${z.maxAttempts} 次`} · 取最高</span>` : ''}${z.shuffleOptions ? '<span class="tag grey">选项乱序</span>' : ''}${z.pendingGradeCount ? `<span class="tag amber">待批改 ${z.pendingGradeCount}</span>` : ''}${z.subjectiveCount ? `<span class="tag grey">含简答 ${z.subjectiveCount}</span>` : ''}</div>
+                  <div class="flex items-center gap8 wrap"><b>${esc(z.title)}</b>${tag}${z.taskPointId ? '<span class="tag teal">任务点</span>' : ''}${z.maxAttempts !== 1 ? `<span class="tag grey">${z.maxAttempts === 0 ? '不限作答次数' : `最多作答 ${z.maxAttempts} 次`} · 取最高</span>` : ''}${z.shuffleOptions ? '<span class="tag grey">选项乱序</span>' : ''}${z.bankDrawCount ? `<span class="tag grey">题库抽题 ${z.bankDrawCount} 道</span>` : ''}${z.pendingGradeCount ? `<span class="tag amber">待批改 ${z.pendingGradeCount}</span>` : ''}${z.subjectiveCount ? `<span class="tag grey">含简答 ${z.subjectiveCount}</span>` : ''}</div>
                   <div class="small muted">${esc(z.courseTitle || '未关联课程')} · ${z.questionCount} 题 · 总分 ${z.totalScore} / 及格 ${z.passScore} 分 · ${z.durationMin ? `限时 ${z.durationMin} 分钟` : '不限时'}${z.startAt ? ` · 开考 ${fmtDateTime(z.startAt)}` : ''}${z.endAt ? ` · 截止 ${fmtDateTime(z.endAt)}` : ''} · 已交 ${z.submittedCount}/${memberTotal}${z.avgScore != null ? ` · 最高分平均 ${z.avgScore} 分` : ''}${z.passedCount ? ` · 及格 ${z.passedCount} 人` : ''}${z.pendingGradeCount ? ` · 待批改 ${z.pendingGradeCount} 人` : ''}</div>
                 </div>
                 <div class="flex gap8 wrap">

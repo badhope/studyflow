@@ -4,7 +4,7 @@
  *
  * 定位：把 PlayEdu（课程/视频/进度）与 SurveyKing（考试/题库）粘成「学习不通 · AI 学习工作台」。
  * 覆盖：统一登录（复用 PlayEdu 学员/管理员账号）、班级与选课、任务点、课堂互动（签到 / 测验 / 作业 / 投票 / 讨论 / 抢答 / 投屏）、
- *          正式考试（SurveyKing + 简答阅卷）、学情预警、AI 助手（v0.0.13 会话 / 学情上下文；v0.0.15 对接轻量 StudyFlow 引擎 SSE 代理；v0.0.16 教师动作提案，二次确认后执行；v0.0.17 免费模型池状态与实际模型透传；v0.0.18 正式考试多次作答取最高分、选项按次乱序、逐次阅卷与统计 / CSV 适配）。
+ *          正式考试（SurveyKing + 简答阅卷）、学情预警、AI 助手（v0.0.13 会话 / 学情上下文；v0.0.15 对接轻量 StudyFlow 引擎 SSE 代理；v0.0.16 教师动作提案，二次确认后执行；v0.0.17 免费模型池状态与实际模型透传；v0.0.18 正式考试多次作答取最高分、选项按次乱序、逐次阅卷与统计 / CSV 适配；v0.0.19 正式考试支持从班级题库按题型配额与每题分值随机抽题并生成试卷快照）。
  *
  * 本轮落地（v0.0.5）：作业（提交 / 批改 / 任务点）、课堂投票（实时结果）、主题讨论（发帖 / 回复）。
  * v0.0.4：二维码签到、随堂测验（自动判分 + 测验及格任务点）、学情预警与综合成绩。
@@ -327,6 +327,7 @@ async function ensureSchema() {
       pass_score DECIMAL(7,2) NOT NULL DEFAULT 60,
       max_attempts INT NOT NULL DEFAULT 1 COMMENT '最多作答次数，0 表示不限',
       shuffle_options TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 表示学员端打乱选项顺序',
+      bank_draw_count INT NOT NULL DEFAULT 0 COMMENT 'v0.0.19 建卷时从班级题库随机抽取的题数',
       duration_min INT NOT NULL DEFAULT 0 COMMENT '0 表示不限时',
       start_at DATETIME NULL,
       end_at DATETIME NULL,
@@ -465,6 +466,8 @@ async function ensureSchema() {
   // v0.0.18 迁移：正式考试多次作答取最高分、选项乱序；答卷表改为每次作答一行
   await addCol('integration_exam', 'max_attempts', "INT NOT NULL DEFAULT 1 COMMENT '最多作答次数，0 表示不限'", 'pass_score');
   await addCol('integration_exam', 'shuffle_options', "TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 表示学员端打乱选项顺序'", 'max_attempts');
+  // v0.0.19 迁移：正式考试建卷时从班级题库随机抽题的题数（0 表示未随机抽题）
+  await addCol('integration_exam', 'bank_draw_count', "INT NOT NULL DEFAULT 0 COMMENT 'v0.0.19 建卷时从班级题库随机抽取的题数'", 'shuffle_options');
   await addCol('integration_exam_attempt', 'attempt_no', "INT NOT NULL DEFAULT 1 COMMENT '当前第几次作答'", 'user_id');
   const hasExamSubId = await hasCol('integration_exam_submission', 'id');
   if (!hasExamSubId) {
@@ -1508,6 +1511,51 @@ function normalizeExamQuestions(raw) {
   return { questions: out };
 }
 
+// v0.0.19 正式考试题库随机抽题：规则校验（按题型配额 + 每题分值）与题库题转试卷题
+function normalizeExamDrawRules(raw) {
+  if (raw == null) return { rules: [] };
+  if (!Array.isArray(raw)) return { error: '随机抽题规则格式不正确' };
+  if (raw.length > 3) return { error: '随机抽题规则最多 3 条' };
+  const allowed = ['single', 'multiple', 'judge'];
+  const seen = new Set();
+  const rules = [];
+  for (let i = 0; i < raw.length; i++) {
+    const it = raw[i] || {};
+    const type = String(it.type || '');
+    if (!allowed.includes(type)) return { error: `随机抽题第 ${i + 1} 条题型不支持（仅支持单选、多选、判断）` };
+    const count = Number(it.count == null ? 0 : it.count);
+    if (!Number.isInteger(count) || count < 0 || count > 50) return { error: `随机抽题第 ${i + 1} 条抽题数量需为 0–50 的整数` };
+    if (count === 0) continue;
+    if (seen.has(type)) return { error: '同一题型只能设置一条随机抽题规则' };
+    seen.add(type);
+    const score = Number(it.score);
+    if (!Number.isInteger(score) || score < 1 || score > 100) return { error: `随机抽题第 ${i + 1} 条每题分值需为 1–100 的整数` };
+    rules.push({ type, count, score });
+  }
+  if (rules.reduce((a, r) => a + r.count, 0) > 50) return { error: '随机抽题总数不能超过 50 道' };
+  return { rules };
+}
+
+function bankQuestionToExamInput(q, score) {
+  const analysis = q.analysis || '';
+  if (q.type === 'judge') {
+    return { type: 'judge', title: q.stem, score, analysis, answer: Number(q.answer) };
+  }
+  const ans = q.answer;
+  if (q.type === 'multiple') {
+    const ansArr = Array.isArray(ans) ? ans.map(Number) : [];
+    return {
+      type: 'multiple', title: q.stem, score, analysis,
+      options: q.options.map((text, i) => ({ text, correct: ansArr.includes(i) })),
+    };
+  }
+  const ansIdx = Number(ans);
+  return {
+    type: 'single', title: q.stem, score, analysis,
+    options: q.options.map((text, i) => ({ text, correct: i === ansIdx })),
+  };
+}
+
 const mapExam = (row, extra = {}) => ({
   id: row.id,
   classId: row.class_id,
@@ -1522,6 +1570,7 @@ const mapExam = (row, extra = {}) => ({
   passScore: Number(row.pass_score || 0),
   maxAttempts: row.max_attempts == null ? 1 : Number(row.max_attempts),
   shuffleOptions: !!(Number(row.shuffle_options || 0)),
+  bankDrawCount: Number(row.bank_draw_count || 0),
   durationMin: Number(row.duration_min || 0),
   startAt: row.start_at || null,
   endAt: row.end_at || null,
@@ -3184,7 +3233,32 @@ app.post('/api/teacher/classes/:id/exams', auth('teacher'), asyncH(async (req, r
   const bound = await q1('SELECT 1 AS x FROM integration_class_course WHERE class_id=? AND course_id=?', [classId, courseId]);
   if (!bound) return res.status(400).json({ error: '请选择本班级已绑定的课程' });
   const description = String(req.body?.description || '').trim().slice(0, 2000);
-  const norm = normalizeExamQuestions(req.body?.questions);
+  const manualRaw = Array.isArray(req.body?.questions) ? req.body.questions : [];
+  if (manualRaw.length > 50) return res.status(400).json({ error: '一次最多 50 道题' });
+  const drawNorm = normalizeExamDrawRules(req.body?.drawRules);
+  if (drawNorm.error) return res.status(400).json({ error: drawNorm.error });
+  const drawRules = drawNorm.rules;
+  let drawnRaw = [];
+  if (drawRules.length) {
+    const bankRows = await q('SELECT * FROM integration_question WHERE class_id=?', [classId]);
+    const pool = bankRows.map(mapQuestionBankRow);
+    const typeLabels = { single: '单选题', multiple: '多选题', judge: '判断题' };
+    for (const rule of drawRules) {
+      const candidates = pool.filter((qq) => qq.type === rule.type);
+      if (candidates.length < rule.count) {
+        return res.status(400).json({ error: `题库中${typeLabels[rule.type]}只有 ${candidates.length} 道，无法抽取 ${rule.count} 道` });
+      }
+      for (let i = candidates.length - 1; i > 0; i--) {
+        const j = crypto.randomInt(i + 1);
+        [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
+      }
+      candidates.slice(0, rule.count).forEach((qq) => drawnRaw.push(bankQuestionToExamInput(qq, rule.score)));
+    }
+  }
+  const combinedRaw = [...manualRaw, ...drawnRaw];
+  if (combinedRaw.length < 1) return res.status(400).json({ error: '至少需要 1 道题（可手动出题或从班级题库随机抽题）' });
+  if (combinedRaw.length > 50) return res.status(400).json({ error: '一次最多 50 道题（手动题 + 随机抽题合计）' });
+  const norm = normalizeExamQuestions(combinedRaw);
   if (norm.error) return res.status(400).json({ error: norm.error });
   const totalScore = norm.questions.reduce((a, qq) => a + qq.score, 0);
   const rawPass = req.body?.passScore;
@@ -3222,10 +3296,10 @@ app.post('/api/teacher/classes/:id/exams', auth('teacher'), asyncH(async (req, r
   try {
     const r = await q(
       `INSERT INTO integration_exam
-         (class_id, course_id, teacher_id, title, description, project_id, questions, question_count, total_score, pass_score, max_attempts, shuffle_options, duration_min, start_at, end_at, status)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         (class_id, course_id, teacher_id, title, description, project_id, questions, question_count, total_score, pass_score, max_attempts, shuffle_options, bank_draw_count, duration_min, start_at, end_at, status)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [classId, courseId, req.user.uid, title, description, projectId, JSON.stringify(norm.questions), norm.questions.length,
-        totalScore, passScoreR, maxAttempts, shuffleOptions, durationMin, startAt, endAt, publish ? 'published' : 'draft']);
+        totalScore, passScoreR, maxAttempts, shuffleOptions, drawnRaw.length, durationMin, startAt, endAt, publish ? 'published' : 'draft']);
     examId = r.insertId;
   } catch (e) {
     if (projectId) { try { await skDeleteProject(projectId); } catch (e2) { console.warn('[hub] cleanup surveyking project failed:', e2.message); } }
@@ -3238,7 +3312,7 @@ app.post('/api/teacher/classes/:id/exams', auth('teacher'), asyncH(async (req, r
   }
   await addEvent({
     userId: req.user.uid, role: 'teacher', classId, courseId, eventType: 'exam_create',
-    payload: { examId, title, questionCount: norm.questions.length, subjectiveCount: norm.questions.filter((qq) => qq.type === 'subjective').length, totalScore, passScore: passScoreR, maxAttempts, shuffleOptions: !!shuffleOptions, projectId, publish },
+    payload: { examId, title, questionCount: norm.questions.length, subjectiveCount: norm.questions.filter((qq) => qq.type === 'subjective').length, totalScore, passScore: passScoreR, maxAttempts, shuffleOptions: !!shuffleOptions, bankDrawCount: drawnRaw.length, bankDrawRules: drawRules, projectId, publish },
   });
   const row = await getExamRow(examId);
   const tp = await q1("SELECT id FROM integration_task_point WHERE class_id=? AND source='integration_exam' AND source_id=? LIMIT 1", [classId, examId]);

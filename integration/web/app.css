@@ -1721,7 +1721,8 @@ textarea.input { line-height: 1.8; }
   }
   .exam-row > .btn, .quiz-row > .btn, .hw-row > .btn { min-height: 44px; white-space: normal; line-height: 1.4; }
   .exam-row > .flex > .btn, .quiz-row > .flex > .btn, .hw-row > .flex > .btn { flex: 1 1 auto; min-height: 42px; }
-  .exam-row > .flex > .link-btn, .quiz-row > .flex > .link-btn, .hw-row > .flex > .link-btn { flex: 1 1 100%; min-height: 38px; text-align: center; }
+  .quiz-row > .flex > .link-btn, .hw-row > .flex > .link-btn { flex: 1 1 100%; min-height: 38px; text-align: center; }
+  .exam-row > .flex > .link-btn { flex: 0 0 auto; min-height: 42px; padding: 0 10px; text-align: left; }
   .exam-row > .small.muted, .quiz-row > .small.muted, .hw-row > .small.muted { flex: 1 1 100%; margin-left: 0; padding: 8px 0 0; }
 }
 
@@ -1734,4 +1735,17 @@ textarea.input { line-height: 1.8; }
   .exam-policy-field { width: 100%; }
   .exam-shuffle-check { flex: 1 1 auto; align-items: flex-start; }
   .exam-shuffle-check input { margin-top: 2px; flex: none; }
+}
+
+/* v0.0.19 正式考试从班级题库随机抽题：按题型配额与每题分值，桌面一行、手机两列 */
+.exam-draw-grid { display: flex; flex-direction: column; gap: 8px; }
+.exam-draw-row { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.exam-draw-avail { flex: 1 1 80px; min-width: 60px; }
+.exam-draw-field { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; color: var(--ink-2); white-space: nowrap; }
+.exam-draw-field .input { width: 72px; text-align: center; padding-left: 6px; padding-right: 6px; }
+@media (max-width: 640px) {
+  .exam-draw-row { padding: 10px; gap: 8px; }
+  .exam-draw-avail { flex: 1 1 100%; padding-left: 2px; }
+  .exam-draw-field { flex: 1 1 calc(50% - 6px); justify-content: space-between; }
+  .exam-draw-field .input { width: 64px; }
 }
