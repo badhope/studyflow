@@ -1980,3 +1980,21 @@ textarea.input { line-height: 1.8; }
 /* v0.0.24 新题型作答与阅卷 */
 .exam-text-input { width: 100%; min-height: 50px; margin-top: 10px; font-size: 16px; }
 .exam-code-text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14.5px; line-height: 1.7; }
+
+/* v0.0.26 随堂测验填空 / 计算作答、复盘与逐题分析 */
+.quiz-text-input { width: 100%; min-height: 52px; margin-top: 12px; font-size: 17px; padding: 12px 14px; }
+.quiz-text-hint { margin-top: 8px; font-size: 13.5px; color: var(--muted); line-height: 1.7; }
+.quiz-text-answer { margin-top: 14px; display: flex; flex-direction: column; gap: 10px; }
+.quiz-text-row { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; padding: 12px 14px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--line); font-size: 16px; line-height: 1.6; }
+.quiz-text-row > span { flex: none; color: var(--muted); font-size: 13.5px; min-width: 64px; }
+.quiz-text-row > b { flex: 1; min-width: 0; word-break: break-word; font-weight: 600; }
+.quiz-text-row > b.ok { color: var(--green); }
+.quiz-text-row > b.bad { color: var(--red); }
+.quiz-analysis-answer { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-top: 12px; padding: 12px 14px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--line); font-size: 16px; line-height: 1.7; }
+.quiz-analysis-answer > b { color: var(--green); font-size: 17px; }
+
+@media (max-width: 640px) {
+  .quiz-text-input { font-size: 16px; padding: 12px; }
+  .quiz-text-row { font-size: 15px; }
+  .quiz-analysis-answer { font-size: 15px; }
+}

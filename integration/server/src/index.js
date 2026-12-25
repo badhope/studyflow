@@ -834,8 +834,9 @@ async function computeClassAnalytics(classId) {
 }
 
 // ---- v0.0.10 随堂测验 2.0：多题型 / 题库 / 选项乱序 / 多次作答取最高分 ----
-const QUIZ_TYPES = new Set(['single', 'multiple', 'judge']);
-const QUIZ_TYPE_LABEL = { single: '单选题', multiple: '多选题', judge: '判断题' };
+const QUIZ_TYPES = new Set(['single', 'multiple', 'judge', 'fill', 'calc']);
+const QUIZ_TYPE_LABEL = { single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', calc: '计算题' };
+const WRONGBOOK_TYPES = new Set(['single', 'multiple', 'judge']);
 // v0.0.24 正式考试与班级题库新增：填空 / 计算（本地自动判分）、编程（教师人工阅卷）
 const QUESTION_TYPES = new Set(['single', 'multiple', 'judge', 'fill', 'calc', 'code']);
 const QUESTION_TYPE_LABEL = { single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', calc: '计算题', code: '编程题', subjective: '简答题' };
@@ -990,6 +991,12 @@ function questionTypeCounts(questions) {
   const out = { single: 0, multiple: 0, judge: 0, fill: 0, calc: 0, code: 0 };
   for (const q of questions || []) out[QUESTION_TYPES.has(q.type) ? q.type : 'single'] += 1;
   return out;
+}
+
+function quizTypeBreakdown(counts) {
+  const c = counts || {};
+  return [['single', '单选'], ['multiple', '多选'], ['judge', '判断'], ['fill', '填空'], ['calc', '计算']]
+    .filter(([k]) => c[k]).map(([k, label]) => `${label} ${c[k]}`).join(' / ') || '无题目';
 }
 
 function mapQuestionBankRow(row) {
@@ -2285,6 +2292,7 @@ async function loadQuizAttempts(quizId, userId) {
 
 // ---- v0.0.20 教师测验逐题分析 + 学员错题本（均从现有答卷实时计算，不新增表） ----
 function quizAnswerIsCorrect(qq, given) {
+  if (qq.type === 'fill' || qq.type === 'calc') return examLocalAutoCorrect(qq, given);
   if (qq.type === 'multiple') {
     const mine = Array.isArray(given) ? given.map(Number).filter((n) => Number.isInteger(n)) : [];
     const right = Array.isArray(qq.answer) ? qq.answer.map(Number).filter((n) => Number.isInteger(n)) : [];
@@ -2311,7 +2319,8 @@ function quizCorrectIndexes(qq) {
   if (qq.type === 'multiple') {
     return (Array.isArray(qq.answer) ? qq.answer : []).map(Number).filter((n) => Number.isInteger(n)).sort((a, b) => a - b);
   }
-  return [Number(qq.answer)];
+  if (qq.type === 'single' || qq.type === 'judge') return [Number(qq.answer)];
+  return [];
 }
 
 function wrongBookTime(v) {
@@ -2399,6 +2408,7 @@ async function buildStudentWrongBook(uid) {
     const canSubmit = quiz.status === 'open' && (quiz.maxAttempts === 0 || attempts.length < quiz.maxAttempts);
     let wrongCount = 0;
     quiz.questions.forEach((qq, i) => {
+      if (!WRONGBOOK_TYPES.has(qq.type)) return;
       const given = answers[i];
       if (quizAnswerIsCorrect(qq, given)) return;
       wrongCount += 1;
@@ -3031,12 +3041,14 @@ app.get('/api/student/quizzes/:id', auth('student'), asyncH(async (req, res) => 
   // 还能作答时打乱选项且不下发答案；停止作答后按原始顺序展示答案解析
   const questions = quiz.questions.map((qq, i) => {
     let options = qq.options;
-    if (canSubmit && quiz.shuffleOptions && qq.type !== 'judge') {
+    if (canSubmit && quiz.shuffleOptions && (qq.type === 'single' || qq.type === 'multiple')) {
       options = optionDisplayOrder(quiz.id, uid, i, qq.options.length).map((idx) => qq.options[idx]);
     }
     const out = { index: i, type: qq.type, stem: qq.stem, options };
+    if (qq.type === 'calc') out.tolerance = qq.tolerance == null ? CALC_DEFAULT_TOLERANCE : qq.tolerance;
     if (canReview) {
       out.answer = qq.answer;
+      if (qq.type === 'fill') out.acceptedAnswers = (Array.isArray(qq.acceptedAnswers) && qq.acceptedAnswers.length) ? qq.acceptedAnswers : normalizeAcceptedAnswers(qq.answer);
       out.analysis = qq.analysis || '';
     }
     return out;
@@ -3074,10 +3086,19 @@ app.post('/api/student/quizzes/:id/submit', auth('student'), asyncH(async (req, 
   const answers = [];
   for (let i = 0; i < quiz.questions.length; i++) {
     const qq = quiz.questions[i];
-    const order = (quiz.shuffleOptions && qq.type !== 'judge')
+    const given = raw[i];
+    if (qq.type === 'fill' || qq.type === 'calc') {
+      const base = typeof given === 'string' ? given : (typeof given === 'number' && Number.isFinite(given) ? String(given) : '');
+      // 保留学员原始大小写，复盘时展示更自然；判分时由 examLocalAutoCorrect 统一规范化比较
+      const text = base.trim().replace(/\s+/g, ' ');
+      if (!text) return res.status(400).json({ error: `请完成第 ${i + 1} 题` });
+      if (text.length > 200) return res.status(400).json({ error: `第 ${i + 1} 题答案请控制在 200 字以内` });
+      answers.push(text);
+      continue;
+    }
+    const order = (quiz.shuffleOptions && (qq.type === 'single' || qq.type === 'multiple'))
       ? optionDisplayOrder(quizId, uid, i, qq.options.length)
       : qq.options.map((_, idx) => idx);
-    const given = raw[i];
     if (qq.type === 'multiple') {
       if (!Array.isArray(given) || !given.length) return res.status(400).json({ error: `请完成第 ${i + 1} 题（多选题至少选择 1 项）` });
       if (given.some((v) => typeof v !== 'number' || !Number.isInteger(v))) return res.status(400).json({ error: `第 ${i + 1} 题答案不正确` });
@@ -3092,13 +3113,7 @@ app.post('/api/student/quizzes/:id/submit', auth('student'), asyncH(async (req, 
   }
   let correct = 0;
   quiz.questions.forEach((qq, i) => {
-    if (qq.type === 'multiple') {
-      const mine = Array.isArray(answers[i]) ? answers[i] : [];
-      const right = Array.isArray(qq.answer) ? qq.answer : [];
-      if (mine.length === right.length && mine.every((v, k) => v === right[k])) correct += 1;
-    } else if (Number(answers[i]) === Number(qq.answer)) {
-      correct += 1;
-    }
+    if (quizAnswerIsCorrect(qq, answers[i])) correct += 1;
   });
   const total = quiz.questions.length;
   const score = total ? Math.round((correct / total) * 100) : 0;
@@ -3127,7 +3142,7 @@ app.post('/api/student/quizzes/:id/submit', auth('student'), asyncH(async (req, 
   res.json({
     ok: true, attemptNo, score, correctCount: correct, totalCount: total, passed,
     passScore: quiz.passScore, isBest, bestScore, canRetake,
-    answers, correctAnswers: canRetake ? undefined : quiz.questions.map((qq) => qq.answer),
+    answers, correctAnswers: canRetake ? undefined : quiz.questions.map((qq) => (qq.type === 'fill' ? ((Array.isArray(qq.acceptedAnswers) && qq.acceptedAnswers.length) ? qq.acceptedAnswers : normalizeAcceptedAnswers(qq.answer)) : qq.answer)),
   });
 }));
 
@@ -3970,7 +3985,7 @@ function normalizeQuestions(raw) {
   for (let i = 0; i < raw.length; i++) {
     const r = normalizeQuestionItem(raw[i], `第 ${i + 1} 题`);
     if (r.error) return r;
-    if (!QUIZ_TYPES.has(r.question.type)) return { error: `第 ${i + 1} 题：随堂测验目前支持单选、多选、判断题；填空 / 计算 / 编程题可在正式考试中使用` };
+    if (!QUIZ_TYPES.has(r.question.type)) return { error: `第 ${i + 1} 题：随堂测验目前支持单选、多选、判断、填空、计算题；编程 / 简答题可在正式考试中使用` };
     out.push(r.question);
   }
   return { questions: out };
@@ -4067,13 +4082,16 @@ app.post('/api/teacher/classes/:id/quizzes', auth('teacher'), asyncH(async (req,
   if (drawRaw > 0) {
     const bankRows = await q('SELECT * FROM integration_question WHERE class_id=?', [classId]);
     const pool = bankRows.map(mapQuestionBankRow).filter((it) => QUIZ_TYPES.has(it.type));
-    if (pool.length < drawRaw) return res.status(400).json({ error: `题库当前可用于随堂测验的选择题只有 ${pool.length} 道，无法抽取 ${drawRaw} 道` });
+    if (pool.length < drawRaw) return res.status(400).json({ error: `题库当前可用于随堂测验的题目只有 ${pool.length} 道（单选 / 多选 / 判断 / 填空 / 计算），无法抽取 ${drawRaw} 道` });
     for (let i = pool.length - 1; i > 0; i--) {
       const j = crypto.randomInt(i + 1);
       [pool[i], pool[j]] = [pool[j], pool[i]];
     }
     drawn = pool.slice(0, drawRaw).map((it) => ({
-      type: it.type, stem: it.stem, options: it.options, answer: it.answer, analysis: it.analysis || '', knowledgePoint: it.knowledgePoint || '',
+      type: it.type, stem: it.stem, options: it.options, answer: it.answer,
+      ...(it.type === 'fill' ? { acceptedAnswers: it.acceptedAnswers } : {}),
+      ...(it.type === 'calc' ? { tolerance: it.tolerance } : {}),
+      analysis: it.analysis || '', knowledgePoint: it.knowledgePoint || '',
     }));
   }
   const questions = [...manual, ...drawn];
@@ -4131,18 +4149,22 @@ app.get('/api/teacher/quizzes/:id/analysis', auth('teacher'), asyncH(async (req,
   const avgScore = submittedCount ? Math.round((subs.reduce((a, x) => a + x.score, 0) / submittedCount) * 10) / 10 : null;
   const passCount = subs.filter((x) => x.score >= Number(quiz.passScore)).length;
   const questions = quiz.questions.map((qq, i) => {
-    const optionCounts = qq.options.map(() => 0);
+    const isChoice = WRONGBOOK_TYPES.has(qq.type);
+    const optionCounts = isChoice ? qq.options.map(() => 0) : [];
     let correctCount = 0;
     const wrongStudents = [];
     subs.forEach((sub) => {
       const given = Array.isArray(sub.answers) ? sub.answers[i] : undefined;
       if (quizAnswerIsCorrect(qq, given)) correctCount += 1;
       else wrongStudents.push(sub.name);
-      quizAnswerIndexes(qq, given).forEach((idx) => { optionCounts[idx] += 1; });
+      if (isChoice) quizAnswerIndexes(qq, given).forEach((idx) => { optionCounts[idx] += 1; });
     });
     return {
       index: i, type: qq.type, stem: qq.stem, options: qq.options.slice(),
-      answer: qq.answer, correctIndexes: quizCorrectIndexes(qq), analysis: qq.analysis || '',
+      answer: qq.answer, correctIndexes: quizCorrectIndexes(qq),
+      acceptedAnswers: qq.type === 'fill' ? ((Array.isArray(qq.acceptedAnswers) && qq.acceptedAnswers.length) ? qq.acceptedAnswers : normalizeAcceptedAnswers(qq.answer)) : [],
+      tolerance: qq.type === 'calc' ? (qq.tolerance == null ? CALC_DEFAULT_TOLERANCE : qq.tolerance) : null,
+      analysis: qq.analysis || '',
       knowledgePoint: resolveQuestionKp(qq, kpLookup),
       correctCount, wrongCount: submittedCount - correctCount,
       accuracy: submittedCount ? Math.round((correctCount / submittedCount) * 100) : 0,
@@ -5244,7 +5266,7 @@ function parseCustomQuizQuestions(text) {
   const lines = raw.split('\n').map((l) => l.trim()).filter(Boolean);
   const candidates = lines.filter((l) => /^\d+\s*[.、)）]\s*\S/.test(l));
   if (!candidates.length) {
-    return { attempted: true, questions: [], error: '没有识别到题目行。请按「1. 单选：题干 A. 选项一 B. 选项二 答案：A 解析：…」逐行书写，每题以数字开头。' };
+    return { attempted: true, questions: [], error: '没有识别到题目行。请按「1. 单选：题干 A. 选项一 B. 选项二 答案：A 解析：…」逐行书写；填空 / 计算写成「1. 填空：题干 答案：H2O | 水」「2. 计算：题干 答案：5 误差：0.01」，每题以数字开头。' };
   }
   const questions = [];
   const errors = [];
@@ -5254,16 +5276,29 @@ function parseCustomQuizQuestions(text) {
     if (!head) { errors.push('有一行缺少题型前缀，请写成「1. 单选：…」'); continue; }
     const word = head[1];
     let rest = head[2].trim();
-    const type = word.startsWith('多选') ? 'multiple' : word.startsWith('判断') ? 'judge' : word.startsWith('单选') ? 'single' : null;
-    if (!type) { errors.push(`第 ${questions.length + 1} 题：自定义小测草稿目前支持单选、多选、判断题；填空 / 计算 / 编程 / 简答请在正式考试里出题。`); continue; }
+    const type = word.startsWith('多选') ? 'multiple' : word.startsWith('判断') ? 'judge' : word.startsWith('单选') ? 'single' : word.startsWith('填空') ? 'fill' : word.startsWith('计算') ? 'calc' : null;
+    if (!type) { errors.push(`第 ${questions.length + 1} 题：自定义小测草稿目前支持单选、多选、判断、填空、计算；编程 / 简答请在正式考试里出题。`); continue; }
     const analysisM = rest.match(/\s*解析\s*[：:]\s*(.+)$/);
     const analysis = analysisM ? analysisM[1].trim() : '';
     if (analysisM) rest = rest.slice(0, analysisM.index).trim();
+    let tolerance = null;
+    if (type === 'calc') {
+      const tolM = rest.match(/\s*(?:允许)?误差\s*[：:]\s*±?\s*([0-9]+(?:\.[0-9]+)?)(?=\s*(?:答案\s*[：:]|$))/);
+      if (tolM) {
+        tolerance = tolM[1];
+        rest = (rest.slice(0, tolM.index) + rest.slice(tolM.index + tolM[0].length)).trim();
+      }
+    }
     const ansM = rest.match(/\s*答案\s*[：:]\s*(.+)$/);
     const ansRaw = ansM ? ansM[1].trim() : '';
     if (ansM) rest = rest.slice(0, ansM.index).trim();
     let item;
-    if (type === 'judge') {
+    if (type === 'fill') {
+      const accepted = ansRaw.split(/[|｜]/).map((x) => x.trim()).filter(Boolean);
+      item = { type, stem: rest, acceptedAnswers: accepted, answer: accepted, analysis, knowledgePoint: '' };
+    } else if (type === 'calc') {
+      item = { type, stem: rest, answer: ansRaw, tolerance: tolerance == null ? '' : tolerance, analysis, knowledgePoint: '' };
+    } else if (type === 'judge') {
       const ans = /^(正确|对|true|√|是)$/i.test(ansRaw) ? 0 : (/^(错误|错|false|×|否)$/i.test(ansRaw) ? 1 : -1);
       item = { type, stem: rest, answer: ans, analysis, knowledgePoint: '' };
     } else {
@@ -5443,13 +5478,16 @@ async function buildTeacherActionProposal(user, conversationId, message, builtCl
     let want = 0;
     if (custom.questions.length) {
       picked = custom.questions.map((it) => ({
-        type: it.type, stem: it.stem, options: it.options, answer: it.answer, analysis: it.analysis || '', knowledgePoint: it.knowledgePoint || '',
+        type: it.type, stem: it.stem, options: it.options, answer: it.answer,
+        ...(it.type === 'fill' ? { acceptedAnswers: it.acceptedAnswers } : {}),
+        ...(it.type === 'calc' ? { tolerance: it.tolerance } : {}),
+        analysis: it.analysis || '', knowledgePoint: it.knowledgePoint || '',
       }));
     } else {
       const bankRows = await q('SELECT * FROM integration_question WHERE class_id=? ORDER BY id DESC', [cls.id]);
       if (!bankRows.length) return { notice: '这个班级的题库还是空的，所以没有生成小测方案。可以先到班级页的「班级题库」添加题目，再让我组卷；也可以把题目按行写给我，让我按自定义题目生成草稿。' };
       const bank = bankRows.map(mapQuestionBankRow).filter((it) => QUIZ_TYPES.has(it.type));
-      if (!bank.length) return { notice: '这个班级的题库里还没有可用于随堂测验的单选题、多选题或判断题；可以在题库补充，或把题目按行写给我。' };
+      if (!bank.length) return { notice: '这个班级的题库里还没有可用于随堂测验的题目（单选 / 多选 / 判断 / 填空 / 计算）；可以在题库补充，或把题目按行写给我。' };
       bankTotal = bank.length;
       const nMatch = text.match(/(\d{1,2})\s*道/);
       want = nMatch ? Math.max(1, Math.min(20, Number(nMatch[1]))) : Math.min(5, bank.length);
@@ -5460,7 +5498,10 @@ async function buildTeacherActionProposal(user, conversationId, message, builtCl
         [pool[i], pool[j]] = [pool[j], pool[i]];
       }
       picked = pool.slice(0, count).map((it) => ({
-        type: it.type, stem: it.stem, options: it.options, answer: it.answer, analysis: it.analysis || '', knowledgePoint: it.knowledgePoint || '',
+        type: it.type, stem: it.stem, options: it.options, answer: it.answer,
+        ...(it.type === 'fill' ? { acceptedAnswers: it.acceptedAnswers } : {}),
+        ...(it.type === 'calc' ? { tolerance: it.tolerance } : {}),
+        analysis: it.analysis || '', knowledgePoint: it.knowledgePoint || '',
       }));
     }
     const typeCounts = questionTypeCounts(picked);
@@ -5489,16 +5530,18 @@ async function buildTeacherActionProposal(user, conversationId, message, builtCl
     let passScore = 60;
     const pm = ruleText.match(/及格线\s*(\d{1,3})\s*分?/);
     if (pm) passScore = Math.max(0, Math.min(100, Number(pm[1])));
+    const hasChoice = picked.some((it) => it.type === 'single' || it.type === 'multiple');
+    const shuffleNote = hasChoice ? `选项${shuffleOptions ? '乱序' : '保持原序'}` : '填空 / 计算自动判分';
     const summary = viaCustom
-      ? `使用你提供的 ${picked.length} 道自定义题目，生成小测草稿「${title}」（未开放；选项${shuffleOptions ? '乱序' : '保持原序'}，${maxAttempts === 0 ? '不限作答次数' : `${maxAttempts} 次取最高`}）`
-      : `从「${cls.name}」题库抽取 ${picked.length} 道题，生成小测草稿「${title}」（未开放；选项${shuffleOptions ? '乱序' : '保持原序'}，${maxAttempts === 0 ? '不限作答次数' : `${maxAttempts} 次取最高`}）`;
+      ? `使用你提供的 ${picked.length} 道自定义题目，生成小测草稿「${title}」（未开放；${shuffleNote}，${maxAttempts === 0 ? '不限作答次数' : `${maxAttempts} 次取最高`}）`
+      : `从「${cls.name}」题库抽取 ${picked.length} 道题，生成小测草稿「${title}」（未开放；${shuffleNote}，${maxAttempts === 0 ? '不限作答次数' : `${maxAttempts} 次取最高`}）`;
     const details = [
       { label: '班级', value: cls.name },
       { label: '小测标题', value: title },
       { label: '题目', value: viaCustom
-        ? `${picked.length} 道（你提供的自定义题目：单选 ${typeCounts.single} / 多选 ${typeCounts.multiple} / 判断 ${typeCounts.judge}）`
-        : `${picked.length} 道（单选 ${typeCounts.single} / 多选 ${typeCounts.multiple} / 判断 ${typeCounts.judge}）${want > picked.length ? `；题库共 ${bankTotal} 题，已全部抽取` : ''}` },
-      { label: '规则', value: `及格线 ${passScore} 分；选项${shuffleOptions ? '乱序' : '保持原序'}；${maxAttempts === 0 ? '不限次数取最高' : `${maxAttempts} 次取最高`}` },
+        ? `${picked.length} 道（你提供的自定义题目：${quizTypeBreakdown(typeCounts)}）`
+        : `${picked.length} 道（${quizTypeBreakdown(typeCounts)}）${want > picked.length ? `；题库共 ${bankTotal} 题，已全部抽取` : ''}` },
+      { label: '规则', value: `及格线 ${passScore} 分；${shuffleNote}；${maxAttempts === 0 ? '不限次数取最高' : `${maxAttempts} 次取最高`}` },
       { label: '关联课程', value: courseRow.title },
       { label: '生成状态', value: '草稿（未开放）。确认后出现在教师班级页，点「重新开放」才会发给学员' },
     ];
