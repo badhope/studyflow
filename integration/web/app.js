@@ -1021,12 +1021,19 @@
 
   // v0.0.20 学员错题本：跨随堂测验与正式考试汇总客观错题，仍可重答的测验只提示不解锁
   // v0.0.21 错题本支持按知识点归类、按状态 / 知识点筛选与「已掌握」标记
+  // v0.0.22 错题本支持组错题重练卷、最近重练记录与 CSV 导出
   async function renderWrongBook() {
     const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
     const TYPE_LABEL = { single: '单选题', multiple: '多选题', judge: '判断题' };
     let d;
+    let practices = [];
     try {
-      d = await api('/api/student/wrong-book');
+      const [wb, pr] = await Promise.all([
+        api('/api/student/wrong-book'),
+        api('/api/student/wrong-book/practices').catch(() => ({ practices: [] })),
+      ]);
+      d = wb;
+      practices = pr.practices || [];
     } catch (e) {
       if (state.me) appEl.innerHTML = `${topbar()}<main class="page"><button class="back-link" id="back-home">← 返回学员工作台</button><div class="card"><div class="empty">${esc(e.message)}</div></div></main>`;
       bindTopbar();
@@ -1129,6 +1136,37 @@
         listHtml = `<div class="card"><div class="empty"><div class="big">✓</div>暂时没有错题<br/><span class="small">完成随堂测验或正式考试后，做错的客观题会自动收进这里</span></div></div>`;
       }
 
+      const pendingItems = items.filter((it) => !it.mastered);
+      const exportParams = new URLSearchParams({ status: statusFilter, kp: kpFilter });
+      const practiceHtml = items.length ? `
+        <section class="card wb-practice-card" aria-label="错题重练与导出">
+          <div class="wb-practice-copy">
+            <div class="eyebrow">重练与导出</div>
+            <h2>把错题重新做一遍</h2>
+            <p class="small muted">从错题里随机组卷，选项会重新打乱；交卷立刻判分、给出解析，答对的题可以一键标为已掌握。</p>
+          </div>
+          <div class="wb-practice-actions">
+            <button class="btn primary" type="button" id="wb-open-practice">组一套重练卷${pendingItems.length ? `（${Math.min(pendingItems.length, 30)} 道待攻克）` : ''}</button>
+            ${visible.length ? `<a class="btn" id="wb-export-link" href="/api/student/wrong-book/export.csv?${exportParams.toString()}" download>导出当前筛选 CSV（${visible.length} 道）</a>` : ''}
+          </div>
+        </section>` : '';
+      const recentHtml = practices.length ? `
+        <section class="card wb-recent-card" aria-label="最近重练">
+          <div class="wb-recent-head"><h2>最近重练</h2><span class="small muted">最近 ${practices.length >= 5 ? 5 : practices.length} 套</span></div>
+          <div class="wb-recent-list">
+            ${practices.slice(0, 5).map((p) => `
+              <a class="wb-recent-item" href="#/student/wrong-practice/${p.id}">
+                <span class="wb-recent-main">
+                  <b>${esc(p.title)}</b>
+                  <small>${p.questionCount} 道 · ${p.status === 'submitted' ? `${fmtDateTime(p.submittedAt)} 交卷` : `${fmtDateTime(p.createdAt)} 组卷`}</small>
+                </span>
+                <span class="wb-recent-side">
+                  ${p.status === 'submitted' ? `<span class="tag green">${p.score} 分</span><span class="small muted">答对 ${p.correctCount}/${p.questionCount}</span><span class="small wb-recent-go">查看结果 →</span>` : '<span class="tag amber">进行中</span><span class="small wb-recent-go">继续作答 →</span>'}
+                </span>
+              </a>`).join('')}
+          </div>
+        </section>` : '';
+
       appEl.innerHTML = `${topbar()}
         <main class="page wrongbook-page">
           <button class="back-link" id="back-home">← 返回学员工作台</button>
@@ -1148,6 +1186,8 @@
           <div class="small muted wrongbook-sub">${summary.quizWrong} 道来自随堂测验 · ${summary.examWrong} 道来自正式考试${(summary.reviewedQuizCount || summary.reviewedExamCount) ? ` · 已复盘 ${summary.reviewedQuizCount} 场测验 / ${summary.reviewedExamCount} 场考试` : ''}</div>
           ${lockedHtml}
           ${filtersHtml}
+          ${practiceHtml}
+          ${recentHtml}
           ${listHtml}
         </main>`;
       bindTopbar();
@@ -1168,6 +1208,255 @@
           paint();
         } catch (e) { toast(e.message, 'error'); btn.disabled = false; }
       }));
+      const openPractice = $('#wb-open-practice');
+      if (openPractice) openPractice.addEventListener('click', () => openWrongPracticeBuilder());
+    };
+
+    function openWrongPracticeBuilder() {
+      const items = d.items || [];
+      if (!items.length) { toast('先有错题再来组卷', 'error'); return; }
+      const kpDefs = d.summary.knowledgePoints || [];
+      const kps = kpDefs.map((k) => k.name);
+      let scope = items.some((it) => !it.mastered) ? 'pending' : 'all';
+      let kp = kpFilter !== 'all' && kps.includes(kpFilter) ? kpFilter : 'all';
+      let countSel = 'all';
+      let busy = false;
+      const mask = document.createElement('div');
+      mask.className = 'modal-mask';
+      document.body.appendChild(mask);
+      state.modal = mask;
+      const close = () => { if (state.modal === mask) closeModal(); else mask.remove(); };
+      const poolOf = () => items.filter((it) => (scope === 'all' || !it.mastered) && (kp === 'all' || it.knowledgePoint === kp));
+      const paintModal = () => {
+        const pool = poolOf();
+        const pendingCount = items.filter((it) => !it.mastered).length;
+        const options = pool.length > 5 ? [5, 10].filter((n) => n < pool.length).concat(['all']) : ['all'];
+        if (!options.includes(countSel)) countSel = 'all';
+        const willTake = Math.min(pool.length, countSel === 'all' ? 30 : Number(countSel));
+        const countLabel = (c) => (c === 'all' ? `全部 ${pool.length} 道` : `${c} 道`);
+        mask.innerHTML = `
+          <div class="modal" role="dialog" aria-modal="true" aria-label="组一套错题重练卷">
+            <div class="modal-head"><h3>组一套错题重练卷</h3><button class="link-btn" type="button" data-close>关闭</button></div>
+            <div class="modal-body wb-build-body">
+              <p class="wb-build-lead">从错题里随机抽题，选项会重新打乱。交卷后立刻判分、给出解析，答对的题可以一键标为已掌握。</p>
+              <div class="wb-build-section">
+                <div class="wb-build-label">重练范围</div>
+                <div class="wb-chips">
+                  <button class="wb-chip ${scope === 'pending' ? 'active' : ''}" type="button" data-wp-scope="pending" ${pendingCount === 0 ? 'disabled' : ''}>待攻克<span>${pendingCount}</span></button>
+                  <button class="wb-chip ${scope === 'all' ? 'active' : ''}" type="button" data-wp-scope="all">全部错题<span>${items.length}</span></button>
+                </div>
+              </div>
+              ${kps.length > 1 ? `<div class="wb-build-section">
+                <div class="wb-build-label">知识点</div>
+                <div class="wb-chips">
+                  <button class="wb-chip ${kp === 'all' ? 'active' : ''}" type="button" data-wp-kp="all">全部知识点<span>${items.length}</span></button>
+                  ${kpDefs.map((k) => `<button class="wb-chip ${kp === k.name ? 'active' : ''}" type="button" data-wp-kp="${esc(k.name)}">${esc(k.name)}<span>${scope === 'all' ? k.total : k.pending}</span></button>`).join('')}
+                </div>
+              </div>` : ''}
+              <div class="wb-build-section">
+                <div class="wb-build-label">题量</div>
+                <div class="wb-chips">
+                  ${pool.length ? options.map((c) => `<button class="wb-chip ${countSel === c ? 'active' : ''}" type="button" data-wp-count="${c}">${countLabel(c)}</button>`).join('') : '<span class="small muted">当前范围没有可重练的题</span>'}
+                </div>
+              </div>
+              <div class="wb-build-summary">${pool.length ? `将生成 <b>${willTake}</b> 道题${pool.length > 30 ? '（最多 30 道）' : ''} · ${scope === 'all' ? '含已掌握错题' : '只抽待攻克错题'}${kp !== 'all' ? ` · ${esc(kp)}` : ''}` : '换个重练范围或知识点试试'}</div>
+            </div>
+            <div class="modal-foot"><button class="btn" type="button" data-close>取消</button><button class="btn primary" type="button" id="wb-create-practice" ${(!pool.length || busy) ? 'disabled' : ''}>${busy ? '正在组卷…' : `生成重练卷（${willTake} 道）`}</button></div>
+          </div>`;
+        $$('[data-close]', mask).forEach((b) => b.addEventListener('click', close));
+        $$('[data-wp-scope]', mask).forEach((b) => b.addEventListener('click', () => { scope = b.dataset.wpScope || 'all'; countSel = 'all'; paintModal(); }));
+        $$('[data-wp-kp]', mask).forEach((b) => b.addEventListener('click', () => { kp = b.dataset.wpKp || 'all'; countSel = 'all'; paintModal(); }));
+        $$('[data-wp-count]', mask).forEach((b) => b.addEventListener('click', () => { countSel = b.dataset.wpCount || 'all'; paintModal(); }));
+        const create = $('#wb-create-practice', mask);
+        if (create) create.addEventListener('click', async () => {
+          if (!poolOf().length || busy) return;
+          busy = true;
+          paintModal();
+          try {
+            const r = await api('/api/student/wrong-book/practice', { method: 'POST', body: { scope, knowledgePoint: kp, count: countSel } });
+            closeModal();
+            location.hash = `#/student/wrong-practice/${r.practice.id}`;
+          } catch (e) {
+            busy = false;
+            toast(e.message, 'error');
+            paintModal();
+          }
+        });
+      };
+      paintModal();
+    }
+
+    paint();
+  }
+
+  // v0.0.22 错题重练作答页：作答、交卷判分、解析复盘、一键掌握与导出
+  async function renderWrongPractice(id) {
+    clearTimer();
+    const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
+    const TYPE_LABEL = { single: '单选题', multiple: '多选题', judge: '判断题' };
+    let d;
+    try {
+      d = (await api(`/api/student/wrong-book/practice/${id}`)).practice;
+    } catch (e) {
+      if (!state.me) return;
+      appEl.innerHTML = `${topbar()}<main class="page"><button class="back-link" id="wp-back-home">← 返回错题本</button><div class="card"><div class="empty"><div class="big">!</div>${esc(e.message)}</div></div></main>`;
+      bindTopbar();
+      const b = $('#wp-back-home'); if (b) b.addEventListener('click', () => { location.hash = '#/student/wrong-book'; });
+      return;
+    }
+    let picked = {};
+    let masteredDone = false;
+    const selectedText = (indexes, options) => (Array.isArray(indexes) ? indexes.slice().sort((a, b) => a - b) : []).map((i) => `${letters[i] || i + 1}. ${options && options[i] != null ? options[i] : ''}`).join('；') || '未作答';
+
+    const paint = () => {
+      const p = d;
+      const submitted = p.status === 'submitted';
+      let mainHtml = '';
+      if (!submitted) {
+        const answered = p.questions.filter((_, i) => (picked[i] || []).length).length;
+        const cardsHtml = p.questions.map((qq, i) => {
+          const chosen = picked[i] || [];
+          const opts = qq.options.map((opt, j) => {
+            const sel = chosen.includes(j);
+            return `<button type="button" class="q-opt wp-opt ${sel ? 'selected' : ''}" data-wp-q="${i}" data-wp-o="${j}" aria-pressed="${sel}">
+              <span class="letter">${letters[j] || j + 1}</span><span class="grow">${esc(opt)}</span><span class="wp-opt-mark">${sel ? '已选' : ''}</span>
+            </button>`;
+          }).join('');
+          return `<article class="q-card wp-card" data-wp-card="${i}">
+            <div class="wp-card-head"><span class="wrong-no">${i + 1}</span><span class="q-type-tag">${TYPE_LABEL[qq.type] || '题目'}</span>${qq.knowledgePoint ? `<span class="kp-chip">${esc(qq.knowledgePoint)}</span>` : ''}</div>
+            <h2 class="wp-stem">${esc(qq.stem)}</h2>
+            ${qq.type === 'multiple' ? '<div class="q-multi-hint">多选题：可勾选多项，全部选对才得分</div>' : ''}
+            <div class="q-opts">${opts}</div>
+          </article>`;
+        }).join('');
+        mainHtml = `
+          <div class="card wp-progress-card">
+            <div><b>已作答 <span id="wp-answered">${answered}</span> / ${p.questions.length} 道</b><div class="small muted">选项已重新打乱，做完一起交卷；交卷后不可修改。</div></div>
+            <a class="btn small" href="/api/student/wrong-book/practice/${p.id}/export.csv" download>导出空白练习卷 CSV</a>
+          </div>
+          <div class="wp-list">${cardsHtml}</div>
+          <div class="card wp-submit-card">
+            <div><b>做完再交卷</b><div class="small muted">交卷后立刻判分并给出解析；答对的题可以一键标为已掌握。</div></div>
+            <button class="btn primary" type="button" id="wp-submit">交卷并看结果</button>
+          </div>`;
+      } else {
+        const cardsHtml = p.questions.map((qq, i) => {
+          const correctSet = new Set(qq.correctIndexes || []);
+          const mineSet = new Set(qq.submittedIndexes || []);
+          const opts = qq.options.map((opt, j) => {
+            const isCorrect = correctSet.has(j);
+            const isMine = mineSet.has(j);
+            const cls = isCorrect ? 'correct' : (isMine ? 'wrong' : '');
+            return `<div class="q-opt readonly wrong-opt ${cls}">
+              <span class="letter">${letters[j] || j + 1}</span><span class="grow">${esc(opt)}</span>
+              <span class="wrong-opt-marks">${isCorrect ? '<span class="mark">正确答案</span>' : ''}${isMine ? '<span class="mark chosen">你的答案</span>' : ''}</span>
+            </div>`;
+          }).join('');
+          return `<article class="q-card wp-card ${qq.correct ? 'right' : 'wrong'}" data-wp-card="${i}">
+            <div class="wp-card-head"><span class="wrong-no">${i + 1}</span><span class="q-type-tag">${TYPE_LABEL[qq.type] || '题目'}</span>${qq.knowledgePoint ? `<span class="kp-chip">${esc(qq.knowledgePoint)}</span>` : ''}<span class="tag ${qq.correct ? 'green' : 'red'}">${qq.correct ? '答对' : '答错'}</span></div>
+            <h2 class="wp-stem">${esc(qq.stem)}</h2>
+            <div class="q-opts wrong-opts">${opts}</div>
+            ${qq.correct ? '' : `<div class="wp-wrong-note">你的答案：<b>${esc(selectedText(qq.submittedIndexes, qq.options))}</b></div>`}
+            <div class="wrong-analysis"><span>解析</span><div>${qq.analysis ? esc(qq.analysis) : '这道题暂无解析，可以回到错题本复盘，或到 AI 助手那里把思路问清楚。'}</div></div>
+          </article>`;
+        }).join('');
+        mainHtml = `
+          <div class="card wp-result-card">
+            <div class="wp-score"><b>${p.correctCount}</b><small>/ ${p.questionCount} 道答对</small></div>
+            <div class="wp-result-copy">
+              <h2>${p.score === 100 ? '全部答对，漂亮！' : (p.correctCount > 0 ? '已经找到感觉了' : '别急，回到解析再走一遍')}</h2>
+              <p class="small muted">得分率 ${p.score}% · ${fmtDateTime(p.submittedAt)} 交卷 · 答错的题仍留在错题本里，等下一轮再练。</p>
+            </div>
+            <div class="wp-result-actions">
+              ${p.correctCount > 0 ? `<button class="btn primary" type="button" id="wp-master-correct" ${masteredDone ? 'disabled' : ''}>${masteredDone ? '答对的题已标记为已掌握 ✓' : `把答对的 ${p.correctCount} 道标为已掌握`}</button>` : ''}
+              <a class="btn" href="/api/student/wrong-book/practice/${p.id}/export.csv" download>导出带答案的复盘 CSV</a>
+              <button class="btn" type="button" id="wp-back-2">返回错题本 →</button>
+            </div>
+          </div>
+          <div class="wp-list">${cardsHtml}</div>`;
+      }
+      appEl.innerHTML = `${topbar()}
+        <main class="page wrongbook-page wp-page">
+          <button class="back-link" id="wp-back">← 返回错题本</button>
+          <div class="hero wrongbook-hero">
+            <div>
+              <div class="eyebrow">学员 · ${submitted ? '错题重练结果' : '错题重练'}</div>
+              <h1>${esc(p.title)}</h1>
+              <p class="sub">${submitted ? `共 ${p.questionCount} 道题 · 答对 ${p.correctCount} 道 · 得分率 ${p.score}%` : `共 ${p.questionCount} 道题 · 选项已重新打乱 · 交卷后立即判分并给出解析`}</p>
+            </div>
+          </div>
+          ${mainHtml}
+        </main>`;
+      bindTopbar();
+      const goBack = () => { location.hash = '#/student/wrong-book'; };
+      const backBtn = $('#wp-back'); if (backBtn) backBtn.addEventListener('click', goBack);
+      const back2 = $('#wp-back-2'); if (back2) back2.addEventListener('click', goBack);
+      if (!submitted) {
+        $$('[data-wp-q]', appEl).forEach((btn) => btn.addEventListener('click', () => {
+          const qi = Number(btn.dataset.wpQ);
+          const oi = Number(btn.dataset.wpO);
+          const qq = p.questions[qi];
+          if (qq.type === 'multiple') {
+            const set = new Set(picked[qi] || []);
+            if (set.has(oi)) set.delete(oi); else set.add(oi);
+            picked[qi] = [...set].sort((a, b) => a - b);
+          } else {
+            picked[qi] = [oi];
+          }
+          $$(`[data-wp-q="${qi}"]`, appEl).forEach((b) => {
+            const on = (picked[qi] || []).includes(Number(b.dataset.wpO));
+            b.classList.toggle('selected', on);
+            b.setAttribute('aria-pressed', String(on));
+            const mark = b.querySelector('.wp-opt-mark');
+            if (mark) mark.textContent = on ? '已选' : '';
+          });
+          const ansEl = $('#wp-answered');
+          if (ansEl) ansEl.textContent = String(p.questions.filter((_, k) => (picked[k] || []).length).length);
+        }));
+        const submit = $('#wp-submit');
+        if (submit) submit.addEventListener('click', async () => {
+          const missing = p.questions.findIndex((_, i) => !(picked[i] || []).length);
+          if (missing >= 0) {
+            toast(`还有第 ${missing + 1} 题没有作答`, 'error');
+            const card = $(`[data-wp-card="${missing}"]`, appEl);
+            if (card) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            return;
+          }
+          submit.disabled = true;
+          submit.textContent = '判分中…';
+          try {
+            const r = await api(`/api/student/wrong-book/practice/${p.id}/submit`, { method: 'POST', body: { answers: p.questions.map((_, i) => picked[i] || []) } });
+            d = r.practice;
+            paint();
+            window.scrollTo(0, 0);
+            toast(`已交卷，答对 ${d.correctCount} / ${d.questionCount} 道`, 'ok');
+          } catch (e) {
+            toast(e.message, 'error');
+            submit.disabled = false;
+            submit.textContent = '交卷并看结果';
+          }
+        });
+      } else if (!masteredDone) {
+        const masterBtn = $('#wp-master-correct');
+        if (masterBtn) masterBtn.addEventListener('click', async () => {
+          const ids = [...new Set((p.questions || []).filter((qq) => qq.correct && qq.wrongId).map((qq) => qq.wrongId))];
+          if (!ids.length) return;
+          masterBtn.disabled = true;
+          masterBtn.textContent = '标记中…';
+          try {
+            for (const wid of ids) {
+              await api(`/api/student/wrong-book/${encodeURIComponent(wid)}/mastery`, { method: 'PATCH', body: { mastered: true } });
+            }
+            masteredDone = true;
+            toast(`已把 ${ids.length} 道答对的题标为已掌握`, 'ok');
+            paint();
+          } catch (e) {
+            toast(e.message, 'error');
+            masterBtn.disabled = false;
+            masterBtn.textContent = `把答对的 ${p.correctCount} 道标为已掌握`;
+          }
+        });
+      }
     };
     paint();
   }
@@ -4869,6 +5158,8 @@
       return renderTeacherHome();
     }
     if (hash === '#/student/wrong-book') return renderWrongBook();
+    const wpm = /^#\/student\/wrong-practice\/(\d+)$/.exec(hash);
+    if (wpm) return renderWrongPractice(Number(wpm[1]));
     const qm = /^#\/student\/quiz\/(\d+)$/.exec(hash);
     if (qm) return renderStudentQuiz(Number(qm[1]));
     const em = /^#\/student\/exam\/(\d+)$/.exec(hash);

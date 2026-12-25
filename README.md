@@ -46,8 +46,9 @@ xuexitong-platform/
 │   ├── exam-bank-draw-acceptance.md # v0.0.19 正式考试从班级题库随机抽题验收记录
 │   ├── quiz-analysis-wrong-book-acceptance.md # v0.0.20 随堂测验逐题分析与学员错题本验收记录
 │   ├── wrong-book-mastery-kp-acceptance.md # v0.0.21 错题本知识点归类与已掌握标记验收记录
+│   ├── wrong-practice-export-acceptance.md # v0.0.22 错题重练组卷与导出验收记录
 │   └── screenshots/          # 验收截图（网关 / 管理后台 / PC / H5 / SurveyKing / 工作台 / AI 助手）
-├── integration/              # 自研教学薄层（v0.0.21 错题本知识点归类、筛选与已掌握标记，含逐题分析与跨测验 / 考试错题本）：统一登录 / 班级 / 任务点 / 签到 / 随机分组 / 随堂测验 2.0（含逐题正确率分析）/ 作业（含附件、批量评分、成绩汇总 CSV）/ 投票（含匿名）/ 讨论 / 抢答 / 正式考试（SurveyKing + 简答人工阅卷 + 题库选题与随机抽题 + 多次作答取最高 + 选项按次乱序 + 跨考试成绩汇总 CSV）/ 切屏监测 / 学情预警与站内提醒 / 学员错题本（知识点归类 + 已掌握标记）/ 课堂投屏 / 学习不通 AI 助手（会话 + 学情上下文 + SSE 代理 + 提醒 / 批量评分 / 小测草稿动作提案，教师确认后执行）
+├── integration/              # 自研教学薄层（v0.0.22 错题重练组卷、在线判分复盘与 CSV 导出，含错题本知识点归类 / 已掌握标记与跨测验 / 考试错题本）：统一登录 / 班级 / 任务点 / 签到 / 随机分组 / 随堂测验 2.0（含逐题正确率分析）/ 作业（含附件、批量评分、成绩汇总 CSV）/ 投票（含匿名）/ 讨论 / 抢答 / 正式考试（SurveyKing + 简答人工阅卷 + 题库选题与随机抽题 + 多次作答取最高 + 选项按次乱序 + 跨考试成绩汇总 CSV）/ 切屏监测 / 学情预警与站内提醒 / 学员错题本（知识点归类 + 已掌握标记 + 重练组卷 / 在线判分 / CSV 导出）/ 课堂投屏 / 学习不通 AI 助手（会话 + 学情上下文 + SSE 代理 + 提醒 / 批量评分 / 小测草稿动作提案，教师确认后执行）
 │   ├── server/               # Node 22 + Express + MySQL 服务（端口 9705，含 Dockerfile）
 │   └── web/                  # 无构建单页前端「学习不通 · AI 学习工作台」
 ├── scripts/
@@ -216,7 +217,12 @@ AI 助手默认以**本地演示模式**（`AI_MOCK=1`）启动，无需模型 K
   - [x] 掌握标记与筛选：新增 `integration_wrong_mastery`（第 29 张集成表）与 `PATCH /api/student/wrong-book/:id/mastery`；错题本新增 `items[].id / knowledgePoint / mastered / masteredAt` 与 `summary.pending / mastered / knowledgePoints`；学员可按学习状态（全部 / 待攻克 / 已掌握）和知识点筛选；已掌握卡片收在后面并变绿；掌握后更晚的测验 / 考试再次做错会自动回到待攻克
   - [x] 人类可读界面：四格摘要（待攻克 / 已掌握 / 累计错题 / 待解锁）、40–42px 大胶囊筛选、错题大留白与 22px 题干；手机 390px 下筛选卡纵向堆叠、胶囊自动换行、卡片按钮整宽，零横向溢出
   - [x] 验收：专项 API 49 / 49、Playwright 桌面 + 手机 E2E 36 / 36、引擎单测 12 / 12（引擎对齐 `0.0.21`，免费池 62 个模型可用）；9 张 `hub-v21-*.png` 截图入库；演示数据恢复基线（2 个测验、1 个考试、4 题题库、6 个任务点、李四错题本 1 待攻克 + 2 待解锁）
-- [ ] 自研薄层下一步：更多教师动作类型（自定义出题 / 批量评语模板）、填空 / 计算 / 编程等更多题型、错题本错题重练组卷与导出、Docker 实测
+- [x] **v0.0.22 错题重练组卷与导出**（2026-12-25，见 `docs/wrong-practice-export-acceptance.md`）：
+  - [x] 组卷与作答：新增第 30 张集成表 `integration_wrong_practice` 与 `POST/GET /api/student/wrong-book/practice`、`POST .../practice/:id/submit`、`GET /api/student/wrong-book/practices`；学员可按待攻克 / 全部错题、知识点与题量（5 / 10 / 全部，最多 30 道）随机组卷，题目与单选 / 多选选项重新洗牌，交卷前绝不泄露答案 / 解析 / 上次作答；交卷后立即判分并逐题复盘，答对的题可一键标为已掌握，答错的题仍留在错题本
+  - [x] 导出：`GET /api/student/wrong-book/export.csv?status=&kp=` 按当前筛选导出错题本（含选项、正确答案、上次选择、解析、来源、掌握状态）；`GET /api/student/wrong-book/practice/:id/export.csv` 未交卷导出空白练习卷、交卷后导出带答案与解析的复盘 CSV；所有 CSV 带 UTF-8 BOM
+  - [x] 人类可读界面：错题本新增「重练与导出」卡片与「最近重练」记录；组卷弹窗用 40–42px 大胶囊选范围 / 知识点 / 题量；作答页大字号题干、整宽大选项、进度与未答完拦截、结果卡大分数与整宽按钮；手机 390px 零横向溢出
+  - [x] 验收：专项 API 74 / 74、Playwright 桌面 + 手机 E2E 55 / 55、引擎单测 12 / 12（引擎对齐 `0.0.22`，免费池 62 个模型可用）；10 张 `hub-v22-*.png` 截图入库；演示数据恢复基线（2 个测验、1 个考试、4 题题库、6 个任务点、掌握记录 0、重练卷 0）
+- [ ] 自研薄层下一步：更多教师动作类型（自定义出题 / 批量评语模板）、填空 / 计算 / 编程等更多题型、Docker 实测
 - [ ] 生产化：MySQL 替代 SurveyKing H2、HTTPS、域名、备份脚本
 - [ ] 在 Docker 环境实测 compose（含 RustFS）与 kkFileView / SRS / LiveKit / RAGFlow / ruoyi-vue-pro
 

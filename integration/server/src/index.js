@@ -430,6 +430,21 @@ async function ensureSchema() {
       UNIQUE KEY uk_wrong_user_hash (user_id, question_hash),
       KEY idx_wrong_user (user_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·学员错题掌握状态（v0.0.21）'`,
+    `CREATE TABLE IF NOT EXISTS integration_wrong_practice (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      user_id INT NOT NULL,
+      title VARCHAR(120) NOT NULL DEFAULT '',
+      question_count INT NOT NULL DEFAULT 0,
+      questions_json JSON NOT NULL,
+      answers_json JSON NULL,
+      status VARCHAR(16) NOT NULL DEFAULT 'open' COMMENT 'open / submitted',
+      score INT NULL,
+      correct_count INT NULL,
+      submitted_at DATETIME(3) NULL,
+      created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+      KEY idx_wp_user (user_id, created_at),
+      KEY idx_wp_user_status (user_id, status)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·学员错题重练卷（v0.0.22）'`,
   ];
   for (const sql of tables) await pool.query(sql);
   // v0.0.7 迁移：project_id 允许为空（全主观题考试不建 SurveyKing 项目）；补主观题阅卷与切屏监测字段
@@ -2395,6 +2410,267 @@ app.patch('/api/student/wrong-book/:id/mastery', auth('student'), asyncH(async (
        ON DUPLICATE KEY UPDATE mastered=0, mastered_at=NULL`, [uid, id]);
   }
   res.json({ ok: true, ...(await buildStudentWrongBook(uid)) });
+}));
+
+// ---- v0.0.22 错题重练组卷与导出 ----
+const WRONG_PRACTICE_LIMIT = 30;
+const WRONG_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
+function csvCell(v) {
+  let x = v == null ? '' : String(v);
+  if (/[\",\n\r]/.test(x)) x = '"' + x.replace(/"/g, '""') + '"';
+  return x;
+}
+function fmtCsvTime(v) {
+  if (!v) return '';
+  let d;
+  if (v instanceof Date) d = v;
+  else {
+    const str = String(v);
+    d = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(str) ? str : str.replace(' ', 'T') + '+08:00');
+  }
+  if (!Number.isFinite(d.getTime())) return String(v);
+  return new Date(d.getTime() + 8 * 3600 * 1000).toISOString().slice(0, 19).replace('T', ' ');
+}
+function shuffleCopy(list) {
+  const a = list.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = crypto.randomInt(i + 1);
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+function wrongAnswerLabel(indexes, options) {
+  const arr = Array.isArray(indexes) ? indexes.slice().sort((a, b) => a - b) : [];
+  if (!arr.length) return '未作答';
+  return arr.map((i) => `${WRONG_LETTERS[i] || (i + 1)}. ${options && options[i] != null ? options[i] : ''}`).join('；');
+}
+function wrongOptionsText(options) {
+  return (options || []).map((o, i) => `${WRONG_LETTERS[i] || (i + 1)}. ${o}`).join('；');
+}
+function mapWrongPractice(row) {
+  if (!row) return null;
+  return {
+    id: Number(row.id), userId: Number(row.user_id), title: row.title || '',
+    questionCount: Number(row.question_count || 0),
+    questions: typeof row.questions_json === 'string' ? safeJson(row.questions_json) : row.questions_json,
+    answers: row.answers_json == null ? null : (typeof row.answers_json === 'string' ? safeJson(row.answers_json) : row.answers_json),
+    status: row.status || 'open',
+    score: row.score == null ? null : Number(row.score),
+    correctCount: row.correct_count == null ? null : Number(row.correct_count),
+    submittedAt: row.submitted_at || null,
+    createdAt: row.created_at || null,
+  };
+}
+function wrongPracticeView(row) {
+  const p = mapWrongPractice(row);
+  const questions = Array.isArray(p.questions) ? p.questions : [];
+  const answers = Array.isArray(p.answers) ? p.answers : [];
+  const base = {
+    id: p.id, title: p.title, questionCount: p.questionCount, status: p.status,
+    score: p.score, correctCount: p.correctCount, submittedAt: p.submittedAt, createdAt: p.createdAt,
+  };
+  if (p.status !== 'submitted') {
+    // 交卷前不下发正确答案、解析与上次作答
+    return {
+      ...base,
+      questions: questions.map((qq, i) => ({
+        no: i + 1, type: qq.type, stem: qq.stem, options: qq.options || [], knowledgePoint: qq.knowledgePoint || WRONG_BOOK_UNCLASSIFIED,
+      })),
+    };
+  }
+  return {
+    ...base,
+    questions: questions.map((qq, i) => {
+      const submitted = Array.isArray(answers[i]) ? answers[i] : [];
+      const correctIndexes = Array.isArray(qq.correctIndexes) ? qq.correctIndexes.slice().sort((a, b) => a - b) : [];
+      const correct = submitted.length === correctIndexes.length && submitted.every((x, k) => x === correctIndexes[k]);
+      return {
+        no: i + 1, type: qq.type, stem: qq.stem, options: qq.options || [],
+        knowledgePoint: qq.knowledgePoint || WRONG_BOOK_UNCLASSIFIED,
+        correctIndexes, myIndexes: Array.isArray(qq.myIndexes) ? qq.myIndexes : [],
+        submittedIndexes: submitted, correct, analysis: qq.analysis || '', wrongId: qq.wrongId || '',
+      };
+    }),
+  };
+}
+function wrongPracticeListItem(row) {
+  return {
+    id: Number(row.id), title: row.title || '', questionCount: Number(row.question_count || 0),
+    status: row.status || 'open', score: row.score == null ? null : Number(row.score),
+    correctCount: row.correct_count == null ? null : Number(row.correct_count),
+    submittedAt: row.submitted_at || null, createdAt: row.created_at || null,
+  };
+}
+
+app.get('/api/student/wrong-book/export.csv', auth('student'), asyncH(async (req, res) => {
+  const status = String(req.query.status || 'all');
+  if (!['all', 'pending', 'mastered'].includes(status)) return res.status(400).json({ error: '学习状态筛选不正确' });
+  const kp = String(req.query.kp || 'all').trim();
+  const wb = await buildStudentWrongBook(req.user.uid);
+  const items = wb.items.filter((it) => {
+    if (status === 'pending' && it.mastered) return false;
+    if (status === 'mastered' && !it.mastered) return false;
+    if (kp && kp !== 'all' && it.knowledgePoint !== kp) return false;
+    return true;
+  });
+  const header = ['序号', '题型', '知识点', '题干', '选项', '正确答案', '你上次的选择', '解析', '共错次数', '最近来源', '最近出错时间', '掌握状态'];
+  const lines = [header.map(csvCell).join(',')];
+  items.forEach((it, i) => {
+    const src = it.latestSource || {};
+    const kind = src.kind === 'exam' ? '正式考试' : '随堂测验';
+    lines.push([
+      i + 1, it.type === 'multiple' ? '多选题' : it.type === 'judge' ? '判断题' : '单选题',
+      it.knowledgePoint || WRONG_BOOK_UNCLASSIFIED, it.stem, wrongOptionsText(it.options),
+      wrongAnswerLabel(it.correctIndexes, it.options), wrongAnswerLabel(it.myIndexes, it.options),
+      it.analysis || '', it.occurrences || 0, `${kind}「${src.title || ''}」`,
+      fmtCsvTime(src.submittedAt || it.lastWrongAt), it.mastered ? '已掌握' : '待攻克',
+    ].map(csvCell).join(','));
+  });
+  const csv = '\uFEFF' + lines.join('\r\n') + '\r\n';
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="wrong-book.csv"; filename*=UTF-8''${encodeURIComponent('学习不通-错题本.csv')}`);
+  res.send(csv);
+}));
+
+app.get('/api/student/wrong-book/practices', auth('student'), asyncH(async (req, res) => {
+  const rows = await q(
+    `SELECT id, title, question_count, status, score, correct_count, submitted_at, created_at
+       FROM integration_wrong_practice WHERE user_id=? ORDER BY id DESC LIMIT 20`, [req.user.uid]);
+  res.json({ practices: rows.map(wrongPracticeListItem) });
+}));
+
+app.post('/api/student/wrong-book/practice', auth('student'), asyncH(async (req, res) => {
+  const uid = req.user.uid;
+  const body = req.body || {};
+  const scope = body.scope == null || body.scope === '' ? 'pending' : String(body.scope);
+  if (!['pending', 'all'].includes(scope)) return res.status(400).json({ error: '重练范围不正确' });
+  const kp = typeof body.knowledgePoint === 'string' ? body.knowledgePoint.trim().slice(0, 40) : '';
+  let count = 0;
+  if (body.count != null && body.count !== '' && body.count !== 'all' && Number(body.count) !== 0) {
+    count = Number(body.count);
+    if (!Number.isInteger(count) || count < 1 || count > WRONG_PRACTICE_LIMIT) {
+      return res.status(400).json({ error: `题量需要在 1–${WRONG_PRACTICE_LIMIT} 道之间` });
+    }
+  }
+  const wb = await buildStudentWrongBook(uid);
+  let poolItems = wb.items.filter((it) => (scope === 'all' ? true : !it.mastered));
+  if (kp && kp !== 'all') poolItems = poolItems.filter((it) => it.knowledgePoint === kp);
+  if (!poolItems.length) {
+    return res.status(400).json({
+      error: scope === 'pending'
+        ? '待攻克错题里还没有符合条件的内容，可以换个知识点，或把范围切到全部错题'
+        : '当前筛选下没有可用于重练的错题',
+    });
+  }
+  const picked = shuffleCopy(poolItems).slice(0, count === 0 ? WRONG_PRACTICE_LIMIT : count);
+  const questions = picked.map((it) => {
+    let options = it.options.slice();
+    let correctIndexes = it.correctIndexes.slice();
+    let myIndexes = (it.myIndexes || []).slice();
+    // 单选 / 多选打乱选项顺序，让每次重练都有新鲜感；判断题保持「正确 / 错误」顺序
+    if (it.type !== 'judge' && options.length > 1) {
+      const order = shuffleCopy(options.map((_, i) => i));
+      options = order.map((i) => it.options[i]);
+      const remap = new Map(order.map((oldPos, newPos) => [oldPos, newPos]));
+      correctIndexes = it.correctIndexes.map((i) => remap.get(i)).filter((i) => i != null).sort((a, b) => a - b);
+      myIndexes = (it.myIndexes || []).map((i) => remap.get(i)).filter((i) => i != null).sort((a, b) => a - b);
+    }
+    const src = it.latestSource || {};
+    return {
+      wrongId: it.id, type: it.type, stem: it.stem, options, correctIndexes, myIndexes,
+      analysis: it.analysis || '', knowledgePoint: it.knowledgePoint || WRONG_BOOK_UNCLASSIFIED,
+      occurrences: it.occurrences || 0,
+      latestSource: { kind: src.kind || '', title: src.title || '', submittedAt: src.submittedAt || it.lastWrongAt || null },
+    };
+  });
+  const title = kp && kp !== 'all' ? `错题重练 · ${kp}` : (scope === 'all' ? '错题重练 · 全部错题' : '错题重练 · 待攻克');
+  const r = await pool.query(
+    `INSERT INTO integration_wrong_practice (user_id, title, question_count, questions_json, status)
+     VALUES (?,?,?,?,'open')`, [uid, title.slice(0, 120), questions.length, JSON.stringify(questions)]);
+  const row = await q1('SELECT * FROM integration_wrong_practice WHERE id=?', [r[0].insertId]);
+  res.json({ ok: true, practice: wrongPracticeView(row) });
+}));
+
+app.get('/api/student/wrong-book/practice/:id', auth('student'), asyncH(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(404).json({ error: '重练卷不存在' });
+  const row = await q1('SELECT * FROM integration_wrong_practice WHERE id=? AND user_id=?', [id, req.user.uid]);
+  if (!row) return res.status(404).json({ error: '重练卷不存在' });
+  res.json({ practice: wrongPracticeView(row) });
+}));
+
+app.post('/api/student/wrong-book/practice/:id/submit', auth('student'), asyncH(async (req, res) => {
+  const uid = req.user.uid;
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(404).json({ error: '重练卷不存在' });
+  const row = await q1('SELECT * FROM integration_wrong_practice WHERE id=? AND user_id=?', [id, uid]);
+  if (!row) return res.status(404).json({ error: '重练卷不存在' });
+  const p = mapWrongPractice(row);
+  if (p.status === 'submitted') return res.status(409).json({ error: '这套重练卷已经交卷了，可以直接查看结果' });
+  const questions = Array.isArray(p.questions) ? p.questions : [];
+  const rawAnswers = Array.isArray(req.body?.answers) ? req.body.answers : null;
+  if (!rawAnswers || rawAnswers.length !== questions.length) {
+    return res.status(400).json({ error: '请完成全部题目后再交卷' });
+  }
+  const normalized = [];
+  for (let i = 0; i < questions.length; i++) {
+    const qq = questions[i];
+    const raw = Array.isArray(rawAnswers[i]) ? rawAnswers[i] : (rawAnswers[i] == null ? [] : [rawAnswers[i]]);
+    const arr = [...new Set(raw.map(Number).filter((n) => Number.isInteger(n)))].sort((a, b) => a - b);
+    if (!arr.length) return res.status(400).json({ error: `第 ${i + 1} 题还没有作答` });
+    if (arr.some((n) => n < 0 || n >= (qq.options || []).length)) return res.status(400).json({ error: `第 ${i + 1} 题的选项不正确` });
+    if (qq.type !== 'multiple' && arr.length !== 1) return res.status(400).json({ error: `第 ${i + 1} 题只能选择一个选项` });
+    normalized.push(arr);
+  }
+  let correctCount = 0;
+  questions.forEach((qq, i) => {
+    const correctIndexes = Array.isArray(qq.correctIndexes) ? qq.correctIndexes.slice().sort((a, b) => a - b) : [];
+    const mine = normalized[i];
+    if (mine.length === correctIndexes.length && mine.every((x, k) => x === correctIndexes[k])) correctCount += 1;
+  });
+  const score = Math.round((correctCount / Math.max(1, questions.length)) * 100);
+  const r = await pool.query(
+    `UPDATE integration_wrong_practice
+        SET answers_json=?, status='submitted', score=?, correct_count=?, submitted_at=NOW(3)
+      WHERE id=? AND user_id=? AND status='open'`,
+    [JSON.stringify(normalized), score, correctCount, id, uid]);
+  if (!r[0].affectedRows) return res.status(409).json({ error: '这套重练卷已经交卷了，可以直接查看结果' });
+  const updated = await q1('SELECT * FROM integration_wrong_practice WHERE id=?', [id]);
+  res.json({ ok: true, practice: wrongPracticeView(updated) });
+}));
+
+app.get('/api/student/wrong-book/practice/:id/export.csv', auth('student'), asyncH(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(404).json({ error: '重练卷不存在' });
+  const row = await q1('SELECT * FROM integration_wrong_practice WHERE id=? AND user_id=?', [id, req.user.uid]);
+  if (!row) return res.status(404).json({ error: '重练卷不存在' });
+  const p = mapWrongPractice(row);
+  const questions = Array.isArray(p.questions) ? p.questions : [];
+  const answers = Array.isArray(p.answers) ? p.answers : [];
+  const submitted = p.status === 'submitted';
+  const header = ['序号', '题型', '知识点', '题干', '选项'];
+  if (submitted) header.push('正确答案', '你的答案', '是否正确', '解析');
+  else header.push('作答区');
+  const lines = [header.map(csvCell).join(',')];
+  questions.forEach((qq, i) => {
+    const typeLabel = qq.type === 'multiple' ? '多选题' : qq.type === 'judge' ? '判断题' : '单选题';
+    const rowCells = [i + 1, typeLabel, qq.knowledgePoint || WRONG_BOOK_UNCLASSIFIED, qq.stem, wrongOptionsText(qq.options)];
+    if (submitted) {
+      const mine = Array.isArray(answers[i]) ? answers[i] : [];
+      const correctIndexes = Array.isArray(qq.correctIndexes) ? qq.correctIndexes.slice().sort((a, b) => a - b) : [];
+      const ok = mine.length === correctIndexes.length && mine.every((x, k) => x === correctIndexes[k]);
+      rowCells.push(wrongAnswerLabel(correctIndexes, qq.options), wrongAnswerLabel(mine, qq.options), ok ? '正确' : '错误', qq.analysis || '');
+    } else {
+      const box = qq.type === 'multiple' ? '□' : '○';
+      rowCells.push((qq.options || []).map((o, j) => `${box} ${WRONG_LETTERS[j] || (j + 1)}`).join('  '));
+    }
+    lines.push(rowCells.map(csvCell).join(','));
+  });
+  const csv = '\uFEFF' + lines.join('\r\n') + '\r\n';
+  const fn = `${p.title || '错题重练卷'}-${p.id}.csv`.replace(/[\\/:*?"<>|]/g, '_');
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="wrong-practice-${p.id}.csv"; filename*=UTF-8''${encodeURIComponent(fn)}`);
+  res.send(csv);
 }));
 
 app.get('/api/student/quizzes/:id', auth('student'), asyncH(async (req, res) => {
