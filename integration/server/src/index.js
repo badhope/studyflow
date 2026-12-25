@@ -4,7 +4,7 @@
  *
  * 定位：把 PlayEdu（课程/视频/进度）与 SurveyKing（考试/题库）粘成「学习不通 · AI 学习工作台」。
  * 覆盖：统一登录（复用 PlayEdu 学员/管理员账号）、班级与选课、任务点、课堂互动（签到 / 测验 / 作业 / 投票 / 讨论 / 抢答 / 投屏）、
- *          正式考试（SurveyKing + 简答阅卷）、学情预警、AI 助手（v0.0.13 会话 / 学情上下文；v0.0.15 对接轻量 StudyFlow 引擎 SSE 代理；v0.0.16 教师动作提案，二次确认后执行；v0.0.17 免费模型池状态与实际模型透传；v0.0.18 正式考试多次作答取最高分、选项按次乱序、逐次阅卷与统计 / CSV 适配；v0.0.19 正式考试支持从班级题库按题型配额与每题分值随机抽题并生成试卷快照；v0.0.20 新增教师测验逐题分析与学员跨测验 / 考试错题本，均从现有答卷实时计算、不新增表）。
+ *          正式考试（SurveyKing + 简答阅卷）、学情预警、AI 助手（v0.0.13 会话 / 学情上下文；v0.0.15 对接轻量 StudyFlow 引擎 SSE 代理；v0.0.16 教师动作提案，二次确认后执行；v0.0.17 免费模型池状态与实际模型透传；v0.0.18 正式考试多次作答取最高分、选项按次乱序、逐次阅卷与统计 / CSV 适配；v0.0.19 正式考试支持从班级题库按题型配额与每题分值随机抽题并生成试卷快照；v0.0.20 新增教师测验逐题分析与学员跨测验 / 考试错题本，均从现有答卷实时计算、不新增表；v0.0.21 错题本支持知识点归类、按知识点筛选与「已掌握」标记，题库 / 测验 / 考试题目可带知识点，新增 integration_wrong_mastery 表）。
  *
  * 本轮落地（v0.0.5）：作业（提交 / 批改 / 任务点）、课堂投票（实时结果）、主题讨论（发帖 / 回复）。
  * v0.0.4：二维码签到、随堂测验（自动判分 + 测验及格任务点）、学情预警与综合成绩。
@@ -205,6 +205,7 @@ async function ensureSchema() {
       options JSON NOT NULL,
       answer JSON NOT NULL,
       analysis VARCHAR(500) NOT NULL DEFAULT '',
+      knowledge_point VARCHAR(40) NOT NULL DEFAULT '' COMMENT '知识点（v0.0.21）',
       created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
       KEY idx_class_type (class_id, type)
@@ -419,6 +420,16 @@ async function ensureSchema() {
       KEY idx_ai_action_conv (conversation_id, id),
       KEY idx_ai_action_owner (user_role, user_id, status)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·AI 教师动作提案（v0.0.16，须二次确认才执行）'`,
+    `CREATE TABLE IF NOT EXISTS integration_wrong_mastery (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      user_id INT NOT NULL,
+      question_hash CHAR(40) NOT NULL COMMENT '错题去重键的 SHA-1',
+      mastered TINYINT(1) NOT NULL DEFAULT 1 COMMENT '1 表示已掌握',
+      mastered_at DATETIME(3) NULL,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      UNIQUE KEY uk_wrong_user_hash (user_id, question_hash),
+      KEY idx_wrong_user (user_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·学员错题掌握状态（v0.0.21）'`,
   ];
   for (const sql of tables) await pool.query(sql);
   // v0.0.7 迁移：project_id 允许为空（全主观题考试不建 SurveyKing 项目）；补主观题阅卷与切屏监测字段
@@ -469,6 +480,10 @@ async function ensureSchema() {
   // v0.0.19 迁移：正式考试建卷时从班级题库随机抽题的题数（0 表示未随机抽题）
   await addCol('integration_exam', 'bank_draw_count', "INT NOT NULL DEFAULT 0 COMMENT 'v0.0.19 建卷时从班级题库随机抽取的题数'", 'shuffle_options');
   await addCol('integration_exam_attempt', 'attempt_no', "INT NOT NULL DEFAULT 1 COMMENT '当前第几次作答'", 'user_id');
+  // v0.0.21 迁移：题库与题目快照支持知识点；错题掌握状态表由上方自动建表
+  await addCol('integration_question', 'knowledge_point', "VARCHAR(40) NOT NULL DEFAULT '' COMMENT '知识点（v0.0.21）'", 'analysis');
+  const mAtPrec = await q1("SELECT DATETIME_PRECISION AS p FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='integration_wrong_mastery' AND COLUMN_NAME='mastered_at'");
+  if (mAtPrec && Number(mAtPrec.p || 0) < 3) await pool.query('ALTER TABLE integration_wrong_mastery MODIFY COLUMN mastered_at DATETIME(3) NULL');
   const hasExamSubId = await hasCol('integration_exam_submission', 'id');
   if (!hasExamSubId) {
     await pool.query("ALTER TABLE integration_exam_submission ADD COLUMN id INT UNSIGNED NOT NULL AUTO_INCREMENT UNIQUE FIRST");
@@ -817,6 +832,7 @@ function normalizeStoredQuestion(raw) {
   return {
     ...q, type, stem: String(q.stem || ''), options, answer,
     analysis: String(q.analysis || ''),
+    knowledgePoint: String(q.knowledgePoint || '').trim().slice(0, 40),
   };
 }
 
@@ -827,6 +843,7 @@ function normalizeQuestionItem(it, label = '题目') {
   const stem = String(src.stem || '').trim().slice(0, 300);
   if (!stem) return { error: `${label}缺少题干` };
   const analysis = String(src.analysis || '').trim().slice(0, 500);
+  const knowledgePoint = String(src.knowledgePoint || '').trim().slice(0, 40);
   if (type === 'judge') {
     let answer;
     const raw = src.answer;
@@ -835,7 +852,7 @@ function normalizeQuestionItem(it, label = '题目') {
     else if (['错误', '错', 'false', 'B'].includes(String(raw))) answer = 1;
     else answer = Number(raw);
     if (answer !== 0 && answer !== 1) return { error: `${label}未选择正确答案` };
-    return { question: { type, stem, options: ['正确', '错误'], answer, analysis } };
+    return { question: { type, stem, options: ['正确', '错误'], answer, analysis, knowledgePoint } };
   }
   const options = Array.isArray(src.options) ? src.options.map((o) => String(o == null ? '' : o).trim().slice(0, 160)) : [];
   while (options.length && !options[options.length - 1]) options.pop();
@@ -847,12 +864,12 @@ function normalizeQuestionItem(it, label = '题目') {
     if (answers.some((n) => n < 0 || n >= options.length)) return { error: `${label}答案选项不存在` };
     if (answers.length < 2) return { error: `${label}多选题至少选择 2 个正确答案` };
     if (answers.length >= options.length) return { error: `${label}多选题至少保留 1 个错误选项` };
-    return { question: { type, stem, options, answer: answers, analysis } };
+    return { question: { type, stem, options, answer: answers, analysis, knowledgePoint } };
   }
   if (options.length < 2 || options.some((o) => !o)) return { error: `${label}至少填写 2 个非空选项` };
   const answer = Number(src.answer);
   if (!Number.isInteger(answer) || answer < 0 || answer >= options.length) return { error: `${label}未选择正确答案` };
-  return { question: { type: 'single', stem, options, answer, analysis } };
+  return { question: { type: 'single', stem, options, answer, analysis, knowledgePoint } };
 }
 
 function questionTypeCounts(questions) {
@@ -866,7 +883,7 @@ function mapQuestionBankRow(row) {
   if (typeof options === 'string') options = safeJson(options) || [];
   let answer = row.answer;
   if (typeof answer === 'string' && /^[\[0-9]/.test(answer.trim())) answer = safeJson(answer);
-  const q = normalizeStoredQuestion({ type: row.type, stem: row.stem, options, answer, analysis: row.analysis });
+  const q = normalizeStoredQuestion({ type: row.type, stem: row.stem, options, answer, analysis: row.analysis, knowledgePoint: row.knowledge_point || '' });
   return {
     id: row.id, classId: row.class_id, ...q,
     createdAt: row.created_at, updatedAt: row.updated_at || row.created_at,
@@ -960,6 +977,7 @@ function buildExamReview(questions, attempt) {
       const got = graded ? Math.round(Number(detail[qq.id]) * 100) / 100 : null;
       return {
         id: qq.id, type: 'subjective', title: qq.title, score: qq.score, analysis: graded ? (qq.analysis || '') : '',
+        knowledgePoint: qq.knowledgePoint || '',
         options: [], myOptionIds: [], myText: rawText, referenceAnswer: graded ? (qq.referenceAnswer || '') : '',
         gotScore: got, pending: pendingGrade && !graded, graded, correct: graded && got >= qq.score,
       };
@@ -969,6 +987,7 @@ function buildExamReview(questions, attempt) {
     const got = Number.isFinite(gotRaw) ? Math.round(gotRaw * 100) / 100 : 0;
     return {
       id: qq.id, type: qq.type, title: qq.title, score: qq.score, analysis: qq.analysis || '',
+      knowledgePoint: qq.knowledgePoint || '',
       options: (qq.options || []).map((o) => ({ id: o.id, title: o.title, correct: !!o.correct })),
       myOptionIds: myIds, gotScore: got, correct: got >= qq.score, pending: false, graded: true,
     };
@@ -1474,9 +1493,10 @@ function normalizeExamQuestions(raw) {
     const score = Number(it.score);
     if (!Number.isInteger(score) || score < 1 || score > 100) return { error: `第 ${no} 题分值需为 1–100 的整数` };
     const analysis = String(it.analysis || '').trim().slice(0, 500);
+    const knowledgePoint = String(it.knowledgePoint || '').trim().slice(0, 40);
     if (type === 'subjective') {
       const referenceAnswer = String(it.referenceAnswer || it.answerText || '').trim().slice(0, 1000);
-      out.push({ id: `q_${prefix}_${no}`, type, title, score, analysis, options: [], referenceAnswer });
+      out.push({ id: `q_${prefix}_${no}`, type, title, score, analysis, knowledgePoint, options: [], referenceAnswer });
       continue;
     }
 
@@ -1506,7 +1526,7 @@ function normalizeExamQuestions(raw) {
       if (type === 'single' && correctCount !== 1) return { error: `第 ${no} 题（单选）需要且只能设置 1 个正确选项` };
       if (type === 'multiple' && correctCount < 1) return { error: `第 ${no} 题（多选）至少设置 1 个正确选项` };
     }
-    out.push({ id: `q_${prefix}_${no}`, type, title, score, analysis, options: opts });
+    out.push({ id: `q_${prefix}_${no}`, type, title, score, analysis, knowledgePoint, options: opts });
   }
   return { questions: out };
 }
@@ -1538,20 +1558,21 @@ function normalizeExamDrawRules(raw) {
 
 function bankQuestionToExamInput(q, score) {
   const analysis = q.analysis || '';
+  const knowledgePoint = q.knowledgePoint || '';
   if (q.type === 'judge') {
-    return { type: 'judge', title: q.stem, score, analysis, answer: Number(q.answer) };
+    return { type: 'judge', title: q.stem, score, analysis, knowledgePoint, answer: Number(q.answer) };
   }
   const ans = q.answer;
   if (q.type === 'multiple') {
     const ansArr = Array.isArray(ans) ? ans.map(Number) : [];
     return {
-      type: 'multiple', title: q.stem, score, analysis,
+      type: 'multiple', title: q.stem, score, analysis, knowledgePoint,
       options: q.options.map((text, i) => ({ text, correct: ansArr.includes(i) })),
     };
   }
   const ansIdx = Number(ans);
   return {
-    type: 'single', title: q.stem, score, analysis,
+    type: 'single', title: q.stem, score, analysis, knowledgePoint,
     options: q.options.map((text, i) => ({ text, correct: i === ansIdx })),
   };
 }
@@ -2146,6 +2167,29 @@ function wrongBookTime(v) {
   return Number.isFinite(t) ? t : 0;
 }
 
+// ---- v0.0.21 错题本知识点归类与已掌握标记 ----
+const WRONG_BOOK_UNCLASSIFIED = '未分类';
+function questionKpSignature(type, stem, options) {
+  return [type, String(stem || '').trim(), (Array.isArray(options) ? options : []).map((o) => String(typeof o === 'string' ? o : (o && (o.title ?? o.text)) || '')).join('\u0001')].join('\u0002');
+}
+function buildQuestionKpLookup(questions) {
+  const map = new Map();
+  for (const q of questions || []) {
+    const kp = String(q.knowledgePoint || '').trim().slice(0, 40);
+    if (!kp) continue;
+    const key = questionKpSignature(q.type, q.stem || q.title, q.options || []);
+    if (!map.has(key)) map.set(key, kp);
+  }
+  return map;
+}
+function resolveQuestionKp(qq, lookup) {
+  const own = String(qq && qq.knowledgePoint || '').trim().slice(0, 40);
+  if (own) return own;
+  if (!lookup) return '';
+  const opts = qq.options || [];
+  return lookup.get(questionKpSignature(qq.type, qq.stem || qq.title, opts)) || '';
+}
+
 async function buildStudentWrongBook(uid) {
   const items = new Map();
   const lockedQuizzes = [];
@@ -2153,13 +2197,21 @@ async function buildStudentWrongBook(uid) {
   let reviewedQuizCount = 0;
   let reviewedExamCount = 0;
 
-  const addOccurrence = ({ type, stem, options, correctIndexes, myIndexes, analysis, source, wrongAt }) => {
+  // 旧快照没有 knowledgePoint 时，按题型 + 题干 + 选项回查当前班级题库补上知识点
+  const bankRows = await q(
+    `SELECT qb.* FROM integration_question qb
+       JOIN integration_class_member m ON m.class_id=qb.class_id AND m.user_id=?`, [uid]);
+  const kpLookup = buildQuestionKpLookup(bankRows.map(mapQuestionBankRow));
+
+  const addOccurrence = ({ type, stem, options, correctIndexes, myIndexes, analysis, knowledgePoint, source, wrongAt }) => {
     const key = [type, stem, options.join('\u0001'), correctIndexes.join(',')].join('\u0002');
     const ts = wrongBookTime(wrongAt);
+    const kp = String(knowledgePoint || '').trim().slice(0, 40);
     let entry = items.get(key);
     if (!entry) {
       entry = {
         key, type, stem, options, correctIndexes, myIndexes, analysis: analysis || '',
+        knowledgePoint: kp,
         occurrences: 0, sources: [], latestSource: null, lastWrongAt: wrongAt, _ts: 0,
       };
       items.set(key, entry);
@@ -2171,6 +2223,7 @@ async function buildStudentWrongBook(uid) {
       entry.myIndexes = myIndexes;
       entry.correctIndexes = correctIndexes;
       entry.analysis = analysis || '';
+      if (kp) entry.knowledgePoint = kp;
       entry.lastWrongAt = wrongAt;
       entry.latestSource = source;
     }
@@ -2203,6 +2256,7 @@ async function buildStudentWrongBook(uid) {
       addOccurrence({
         type: qq.type, stem: qq.stem, options: qq.options.slice(),
         correctIndexes, myIndexes, analysis: qq.analysis || '',
+        knowledgePoint: resolveQuestionKp(qq, kpLookup),
         source: {
           kind: 'quiz', id: quiz.id, title: quiz.title, classId: quiz.classId, className: row.class_name || '',
           attemptNo: latest.attemptNo, score: latest.score, submittedAt: latest.submittedAt,
@@ -2254,6 +2308,7 @@ async function buildStudentWrongBook(uid) {
       addOccurrence({
         type: r.type, stem: r.title, options: opts.map((o) => o.title),
         correctIndexes, myIndexes, analysis: r.analysis || '',
+        knowledgePoint: resolveQuestionKp({ type: r.type, stem: r.title, options: r.options.map((o) => o.title), knowledgePoint: r.knowledgePoint || '' }, kpLookup),
         source: {
           kind: 'exam', id: exam.id, title: exam.title, classId: exam.classId, className: row.class_name || '',
           attemptNo: best.attemptNo, score: best.score, totalScore: best.totalScore || exam.totalScore,
@@ -2264,23 +2319,53 @@ async function buildStudentWrongBook(uid) {
     });
   }
 
-  const out = [...items.values()].sort((a, b) => b._ts - a._ts || a.key.localeCompare(b.key));
-  const quizWrong = out.filter((x) => x.latestSource && x.latestSource.kind === 'quiz').length;
-  const examWrong = out.filter((x) => x.latestSource && x.latestSource.kind === 'exam').length;
-  const itemsOut = out.map(({ _ts, key, ...rest }) => {
+  const masteryRows = await q(
+    'SELECT question_hash, mastered, mastered_at FROM integration_wrong_mastery WHERE user_id=?', [uid]);
+  const masteryMap = new Map(masteryRows.map((m) => [String(m.question_hash), m]));
+
+  const decorated = [...items.values()].map(({ _ts, key, ...rest }) => {
+    const id = crypto.createHash('sha1').update(key).digest('hex');
+    const mark = masteryMap.get(id);
+    // 掌握后又在更晚的测验 / 考试里做错，会自动回到「待攻克」
+    const mastered = !!(mark && Number(mark.mastered) === 1 && mark.mastered_at && wrongBookTime(mark.mastered_at) >= _ts);
     rest.sources = rest.sources.slice().sort((a, b) => wrongBookTime(b.submittedAt) - wrongBookTime(a.submittedAt));
     // 同一秒内跨测验、考试出错时，最近来源仍要排在首位，保证 sources[0] 与 latestSource 一致
     if (rest.latestSource) {
       const li = rest.sources.indexOf(rest.latestSource);
       if (li > 0) rest.sources.unshift(...rest.sources.splice(li, 1));
     }
-    return rest;
+    return {
+      ...rest, id,
+      knowledgePoint: rest.knowledgePoint || WRONG_BOOK_UNCLASSIFIED,
+      mastered, masteredAt: mastered ? mark.mastered_at : null,
+      _ts, _key: key,
+    };
+  });
+  // 待攻克排在前面，已掌握收在后面；同组内按最近出错时间倒序
+  decorated.sort((a, b) => (a.mastered ? 1 : 0) - (b.mastered ? 1 : 0) || b._ts - a._ts || a._key.localeCompare(b._key));
+  const itemsOut = decorated.map(({ _ts, _key, ...it }) => it);
+  const quizWrong = itemsOut.filter((x) => x.latestSource && x.latestSource.kind === 'quiz').length;
+  const examWrong = itemsOut.filter((x) => x.latestSource && x.latestSource.kind === 'exam').length;
+  const masteredCount = itemsOut.filter((x) => x.mastered).length;
+  const pending = itemsOut.length - masteredCount;
+  const kpMap = new Map();
+  for (const it of itemsOut) {
+    const name = it.knowledgePoint;
+    if (!kpMap.has(name)) kpMap.set(name, { name, total: 0, pending: 0, mastered: 0 });
+    const row = kpMap.get(name);
+    row.total += 1;
+    if (it.mastered) row.mastered += 1; else row.pending += 1;
+  }
+  const knowledgePoints = [...kpMap.values()].sort((a, b) => {
+    const au = a.name === WRONG_BOOK_UNCLASSIFIED ? 1 : 0;
+    const bu = b.name === WRONG_BOOK_UNCLASSIFIED ? 1 : 0;
+    return au - bu || b.pending - a.pending || b.total - a.total || a.name.localeCompare(b.name, 'zh-CN');
   });
   return {
     summary: {
-      totalWrong: itemsOut.length, quizWrong, examWrong,
+      totalWrong: itemsOut.length, pending, mastered: masteredCount, quizWrong, examWrong,
       lockedWrongCount, lockedQuizCount: lockedQuizzes.length,
-      reviewedQuizCount, reviewedExamCount,
+      reviewedQuizCount, reviewedExamCount, knowledgePoints,
     },
     lockedQuizzes,
     items: itemsOut,
@@ -2289,6 +2374,27 @@ async function buildStudentWrongBook(uid) {
 
 app.get('/api/student/wrong-book', auth('student'), asyncH(async (req, res) => {
   res.json(await buildStudentWrongBook(req.user.uid));
+}));
+
+// v0.0.21 学员标记 / 取消「已掌握」；只允许操作自己错题本中已解锁的题，返回更新后的完整错题本
+app.patch('/api/student/wrong-book/:id/mastery', auth('student'), asyncH(async (req, res) => {
+  const uid = req.user.uid;
+  const id = String(req.params.id || '').trim().toLowerCase();
+  if (!/^[0-9a-f]{40}$/.test(id)) return res.status(400).json({ error: '错题编号不正确' });
+  const mastered = req.body?.mastered;
+  if (typeof mastered !== 'boolean') return res.status(400).json({ error: '请明确标记为已掌握或待攻克' });
+  const before = await buildStudentWrongBook(uid);
+  if (!before.items.some((x) => x.id === id)) return res.status(404).json({ error: '错题不存在或尚未解锁' });
+  if (mastered) {
+    await q(
+      `INSERT INTO integration_wrong_mastery (user_id, question_hash, mastered, mastered_at) VALUES (?,?,1,NOW(3))
+       ON DUPLICATE KEY UPDATE mastered=1, mastered_at=NOW(3)`, [uid, id]);
+  } else {
+    await q(
+      `INSERT INTO integration_wrong_mastery (user_id, question_hash, mastered, mastered_at) VALUES (?,?,0,NULL)
+       ON DUPLICATE KEY UPDATE mastered=0, mastered_at=NULL`, [uid, id]);
+  }
+  res.json({ ok: true, ...(await buildStudentWrongBook(uid)) });
 }));
 
 app.get('/api/student/quizzes/:id', auth('student'), asyncH(async (req, res) => {
@@ -3266,8 +3372,8 @@ app.post('/api/teacher/classes/:id/questions', auth('teacher'), asyncH(async (re
   if (norm.error) return res.status(400).json({ error: norm.error });
   const qq = norm.question;
   const r = await q(
-    'INSERT INTO integration_question (class_id, teacher_id, type, stem, options, answer, analysis) VALUES (?,?,?,?,?,?,?)',
-    [classId, req.user.uid, qq.type, qq.stem, JSON.stringify(qq.options), JSON.stringify(qq.answer), qq.analysis]);
+    'INSERT INTO integration_question (class_id, teacher_id, type, stem, options, answer, analysis, knowledge_point) VALUES (?,?,?,?,?,?,?,?)',
+    [classId, req.user.uid, qq.type, qq.stem, JSON.stringify(qq.options), JSON.stringify(qq.answer), qq.analysis, qq.knowledgePoint || '']);
   await addEvent({
     userId: req.user.uid, role: 'teacher', classId, eventType: 'question_create',
     payload: { questionId: r.insertId, type: qq.type, stem: qq.stem.slice(0, 60) },
@@ -3286,8 +3392,8 @@ app.put('/api/teacher/questions/:id', auth('teacher'), asyncH(async (req, res) =
   if (norm.error) return res.status(400).json({ error: norm.error });
   const qq = norm.question;
   await q(
-    'UPDATE integration_question SET type=?, stem=?, options=?, answer=?, analysis=? WHERE id=?',
-    [qq.type, qq.stem, JSON.stringify(qq.options), JSON.stringify(qq.answer), qq.analysis, qid]);
+    'UPDATE integration_question SET type=?, stem=?, options=?, answer=?, analysis=?, knowledge_point=? WHERE id=?',
+    [qq.type, qq.stem, JSON.stringify(qq.options), JSON.stringify(qq.answer), qq.analysis, qq.knowledgePoint || '', qid]);
   await addEvent({
     userId: req.user.uid, role: 'teacher', classId: row.class_id, eventType: 'question_update',
     payload: { questionId: qid, type: qq.type, stem: qq.stem.slice(0, 60) },
@@ -3345,7 +3451,7 @@ app.post('/api/teacher/classes/:id/quizzes', auth('teacher'), asyncH(async (req,
       [pool[i], pool[j]] = [pool[j], pool[i]];
     }
     drawn = pool.slice(0, drawRaw).map((it) => ({
-      type: it.type, stem: it.stem, options: it.options, answer: it.answer, analysis: it.analysis || '',
+      type: it.type, stem: it.stem, options: it.options, answer: it.answer, analysis: it.analysis || '', knowledgePoint: it.knowledgePoint || '',
     }));
   }
   const questions = [...manual, ...drawn];
@@ -3383,6 +3489,8 @@ app.get('/api/teacher/quizzes/:id/analysis', auth('teacher'), asyncH(async (req,
   const own = await classOwnedBy(row.class_id, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
   const quiz = mapQuiz(row);
+  const bankRows = await q('SELECT * FROM integration_question WHERE class_id=?', [quiz.classId]);
+  const kpLookup = buildQuestionKpLookup(bankRows.map(mapQuestionBankRow));
   const memberRow = await q1('SELECT COUNT(*) AS n FROM integration_class_member WHERE class_id=?', [quiz.classId]);
   const memberCount = Number(memberRow?.n || 0);
   const subRows = await q(
@@ -3413,6 +3521,7 @@ app.get('/api/teacher/quizzes/:id/analysis', auth('teacher'), asyncH(async (req,
     return {
       index: i, type: qq.type, stem: qq.stem, options: qq.options.slice(),
       answer: qq.answer, correctIndexes: quizCorrectIndexes(qq), analysis: qq.analysis || '',
+      knowledgePoint: resolveQuestionKp(qq, kpLookup),
       correctCount, wrongCount: submittedCount - correctCount,
       accuracy: submittedCount ? Math.round((correctCount / submittedCount) * 100) : 0,
       optionCounts, wrongStudents,

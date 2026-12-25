@@ -1818,3 +1818,34 @@ textarea.input { line-height: 1.8; }
   .quiz-analysis-count { margin-left: 36px; padding-top: 2px; }
   .quiz-analysis-note { flex-direction: column; gap: 8px; }
 }
+
+/* v0.0.21 错题本知识点归类、筛选与已掌握标记 */
+.kp-chip { display: inline-flex; align-items: center; max-width: 100%; padding: 3px 10px; border-radius: 999px; background: #eef6f3; border: 1px solid #cfe3da; color: #2e6b58; font-size: 13.5px; font-weight: 600; line-height: 1.5; font-family: var(--sans); word-break: break-word; }
+.bank-meta .kp-chip { margin-right: 4px; vertical-align: 1px; }
+.wrongbook-stat.good { background: #f6fbf4; border-color: #cfe3c5; }
+.wrongbook-stat.good b { color: #39713a; }
+.wrongbook-sub { margin: -10px 2px 22px; font-size: 14px; line-height: 1.7; }
+.wb-filter-card { padding: 18px 22px; margin-bottom: 22px; }
+.wb-filter-row { display: flex; align-items: flex-start; gap: 14px; }
+.wb-filter-row + .wb-filter-row { margin-top: 14px; padding-top: 14px; border-top: 1px dashed var(--line); }
+.wb-filter-label { flex: none; width: 74px; padding-top: 8px; font-size: 14.5px; color: var(--ink-2); font-weight: 600; }
+.wb-chips { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.wb-chip { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 7px 14px; border: 1px solid var(--line); border-radius: 999px; background: #fff; color: var(--ink-2); font: inherit; font-size: 14.5px; line-height: 1.4; cursor: pointer; transition: background .12s, border-color .12s, color .12s; }
+.wb-chip:hover { border-color: var(--primary); color: var(--primary-strong); }
+.wb-chip span { min-width: 22px; padding: 1px 7px; border-radius: 999px; background: var(--paper); color: var(--muted); font-size: 13px; text-align: center; }
+.wb-chip.active { background: var(--primary-soft); border-color: var(--primary); color: var(--primary-strong); font-weight: 700; }
+.wb-chip.active span { background: #fff; color: var(--primary-strong); }
+.wrong-card.is-mastered { background: #fcfefb; border-color: #d5e6cf; }
+.wrong-actions { display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex-wrap: wrap; }
+.wb-master-btn.wb-master-on { border-color: #8ebf85; color: #2f6a37; background: #f4fbf1; }
+.wb-master-btn.wb-master-on:hover { background: #e9f6e4; border-color: #6da862; }
+
+@media (max-width: 640px) {
+  .wrongbook-sub { margin: -8px 0 18px; }
+  .wb-filter-card { padding: 16px; margin-bottom: 18px; }
+  .wb-filter-row { flex-direction: column; align-items: stretch; gap: 8px; }
+  .wb-filter-label { width: auto; padding-top: 0; }
+  .wb-chip { min-height: 42px; padding: 8px 14px; }
+  .wrong-actions { width: 100%; flex-direction: column; align-items: stretch; }
+  .wrong-actions .btn { width: 100%; justify-content: center; }
+}

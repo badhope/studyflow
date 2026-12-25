@@ -1020,12 +1020,26 @@
   }
 
   // v0.0.20 学员错题本：跨随堂测验与正式考试汇总客观错题，仍可重答的测验只提示不解锁
+  // v0.0.21 错题本支持按知识点归类、按状态 / 知识点筛选与「已掌握」标记
   async function renderWrongBook() {
     const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
     const TYPE_LABEL = { single: '单选题', multiple: '多选题', judge: '判断题' };
+    let d;
     try {
-      const d = await api('/api/student/wrong-book');
+      d = await api('/api/student/wrong-book');
+    } catch (e) {
+      if (state.me) appEl.innerHTML = `${topbar()}<main class="page"><button class="back-link" id="back-home">← 返回学员工作台</button><div class="card"><div class="empty">${esc(e.message)}</div></div></main>`;
+      bindTopbar();
+      const b = $('#back-home'); if (b) b.addEventListener('click', () => { location.hash = '#/student'; });
+      return;
+    }
+    let statusFilter = 'all';
+    let kpFilter = 'all';
+
+    const paint = () => {
       const { summary, lockedQuizzes = [], items = [] } = d;
+      const kps = summary.knowledgePoints || [];
+      if (kpFilter !== 'all' && !kps.some((k) => k.name === kpFilter)) kpFilter = 'all';
       const lockedHtml = lockedQuizzes.length ? `
         <div class="card wrong-locked">
           <div class="flex items-center gap8 wrap"><span class="tag amber">待解锁</span><b style="font-size:16.5px">还有 ${summary.lockedWrongCount} 道错题来自仍可重答的测验</b></div>
@@ -1037,7 +1051,36 @@
             </a>`).join('')}</div>
         </div>` : '';
 
-      const cards = items.map((it, idx) => {
+      const statusDefs = [
+        { key: 'all', label: '全部', count: summary.totalWrong },
+        { key: 'pending', label: '待攻克', count: summary.pending },
+        { key: 'mastered', label: '已掌握', count: summary.mastered },
+      ];
+      const filtersHtml = items.length ? `
+        <section class="card wb-filter-card" aria-label="错题筛选">
+          <div class="wb-filter-row">
+            <span class="wb-filter-label">学习状态</span>
+            <div class="wb-chips">
+              ${statusDefs.map((s) => `<button class="wb-chip ${statusFilter === s.key ? 'active' : ''}" type="button" data-wb-status="${s.key}" aria-pressed="${statusFilter === s.key}">${s.label}<span>${s.count}</span></button>`).join('')}
+            </div>
+          </div>
+          ${kps.length > 1 ? `<div class="wb-filter-row">
+            <span class="wb-filter-label">知识点</span>
+            <div class="wb-chips">
+              <button class="wb-chip ${kpFilter === 'all' ? 'active' : ''}" type="button" data-wb-kp="all" aria-pressed="${kpFilter === 'all'}">全部知识点<span>${summary.totalWrong}</span></button>
+              ${kps.map((k) => `<button class="wb-chip ${kpFilter === k.name ? 'active' : ''}" type="button" data-wb-kp="${esc(k.name)}" aria-pressed="${kpFilter === k.name}" title="待攻克 ${k.pending} 道 · 已掌握 ${k.mastered} 道">${esc(k.name)}<span>${k.total}</span></button>`).join('')}
+            </div>
+          </div>` : ''}
+        </section>` : '';
+
+      const visible = items.filter((it) => {
+        if (statusFilter === 'pending' && it.mastered) return false;
+        if (statusFilter === 'mastered' && !it.mastered) return false;
+        if (kpFilter !== 'all' && it.knowledgePoint !== kpFilter) return false;
+        return true;
+      });
+
+      const cards = visible.map((it, idx) => {
         const src = it.latestSource || {};
         const mineIndexes = it.myIndexes || [];
         const correctIndexes = it.correctIndexes || [];
@@ -1055,11 +1098,13 @@
           </div>`;
         }).join('');
         const kindText = src.kind === 'exam' ? '正式考试' : '随堂测验';
-        return `<article class="card wrong-card">
+        return `<article class="card wrong-card ${it.mastered ? 'is-mastered' : ''}" data-wrong-id="${esc(it.id || '')}">
           <div class="wrong-card-head">
             <span class="wrong-no">${idx + 1}</span>
             <span class="q-type-tag">${TYPE_LABEL[it.type] || '题目'}</span>
+            ${it.knowledgePoint ? `<span class="kp-chip">${esc(it.knowledgePoint)}</span>` : ''}
             <span class="tag grey">共错 ${it.occurrences} 次</span>
+            ${it.mastered ? '<span class="tag green">已掌握</span>' : ''}
           </div>
           <h2 class="wrong-stem">${esc(it.stem)}</h2>
           <div class="wrong-meta">${fmtDateTime(src.submittedAt)} · ${esc(src.className || '')} · 最近来自${kindText}「${esc(src.title || '')}」</div>
@@ -1067,11 +1112,22 @@
           <div class="q-opts wrong-opts">${opts}</div>
           <div class="wrong-analysis"><span>解析</span><div>${it.analysis ? esc(it.analysis) : '这道题暂无解析，可以回到原卷复盘，或到 AI 助手那里把思路问清楚。'}</div></div>
           <div class="wrong-foot">
-            <span class="small muted">${src.kind === 'exam' ? '回到考试可看成绩单与逐题答案' : '回到测验可看逐题复盘与标准答案'}</span>
-            <a class="btn small primary" href="${esc(src.href || '#/student')}">回到原卷复盘 →</a>
+            <span class="small muted">${it.mastered ? '已掌握，仍可以随时回来复盘' : (src.kind === 'exam' ? '回到考试可看成绩单与逐题答案' : '回到测验可看逐题复盘与标准答案')}</span>
+            <div class="wrong-actions">
+              <button class="btn small wb-master-btn ${it.mastered ? '' : 'wb-master-on'}" type="button" data-wb-mastery="${esc(it.id || '')}" data-wb-next="${it.mastered ? '0' : '1'}">${it.mastered ? '重新标为待攻克' : '✓ 标记已掌握'}</button>
+              <a class="btn small primary" href="${esc(src.href || '#/student')}">回到原卷复盘 →</a>
+            </div>
           </div>
         </article>`;
       }).join('');
+
+      let listHtml = '';
+      if (visible.length) listHtml = `<div class="wrong-list">${cards}</div>`;
+      else if (items.length) {
+        listHtml = `<div class="card"><div class="empty"><div class="big">◌</div>当前筛选下没有错题<br/><span class="small">换个学习状态或知识点看看，也可以清除筛选</span><div style="margin-top:14px"><button class="btn small" type="button" id="wb-clear-filter">清除筛选</button></div></div></div>`;
+      } else if (!lockedQuizzes.length) {
+        listHtml = `<div class="card"><div class="empty"><div class="big">✓</div>暂时没有错题<br/><span class="small">完成随堂测验或正式考试后，做错的客观题会自动收进这里</span></div></div>`;
+      }
 
       appEl.innerHTML = `${topbar()}
         <main class="page wrongbook-page">
@@ -1080,26 +1136,40 @@
             <div>
               <div class="eyebrow">学员 · 错题本</div>
               <h1>错题本</h1>
-              <p class="sub">把做错的题收在一起，弄清一道少一道。这里汇总随堂测验与正式考试的客观错题，同一道题会自动合并。</p>
+              <p class="sub">把做错的题收在一起，弄清一道少一道。按知识点归归类，掌握一道就标记一道；同一道题会自动合并，仍可重答的测验不会提前泄题。</p>
             </div>
           </div>
           <div class="wrongbook-summary">
-            <div class="wrongbook-stat"><span>待攻克错题</span><b>${summary.totalWrong}<small>道</small></b></div>
-            <div class="wrongbook-stat"><span>来自随堂测验</span><b>${summary.quizWrong}<small>道</small></b></div>
-            <div class="wrongbook-stat"><span>来自正式考试</span><b>${summary.examWrong}<small>道</small></b></div>
+            <div class="wrongbook-stat"><span>待攻克</span><b>${summary.pending}<small>道</small></b></div>
+            <div class="wrongbook-stat good"><span>已掌握</span><b>${summary.mastered}<small>道</small></b></div>
+            <div class="wrongbook-stat"><span>累计错题</span><b>${summary.totalWrong}<small>道</small></b></div>
             <div class="wrongbook-stat warm"><span>待解锁</span><b>${summary.lockedWrongCount}<small>道</small></b></div>
           </div>
+          <div class="small muted wrongbook-sub">${summary.quizWrong} 道来自随堂测验 · ${summary.examWrong} 道来自正式考试${(summary.reviewedQuizCount || summary.reviewedExamCount) ? ` · 已复盘 ${summary.reviewedQuizCount} 场测验 / ${summary.reviewedExamCount} 场考试` : ''}</div>
           ${lockedHtml}
-          ${items.length ? `<div class="wrong-list">${cards}</div>` : (lockedQuizzes.length ? '' : `
-            <div class="card"><div class="empty"><div class="big">✓</div>暂时没有错题<br/><span class="small">完成随堂测验或正式考试后，做错的客观题会自动收进这里</span></div></div>`)}
+          ${filtersHtml}
+          ${listHtml}
         </main>`;
       bindTopbar();
-      $('#back-home').addEventListener('click', () => { location.hash = '#/student'; });
-    } catch (e) {
-      if (state.me) appEl.innerHTML = `${topbar()}<main class="page"><button class="back-link" id="back-home">← 返回学员工作台</button><div class="card"><div class="empty">${esc(e.message)}</div></div></main>`;
-      bindTopbar();
-      const b = $('#back-home'); if (b) b.addEventListener('click', () => { location.hash = '#/student'; });
-    }
+      const back = $('#back-home');
+      if (back) back.addEventListener('click', () => { location.hash = '#/student'; });
+      const clear = $('#wb-clear-filter');
+      if (clear) clear.addEventListener('click', () => { statusFilter = 'all'; kpFilter = 'all'; paint(); });
+      $$('[data-wb-status]').forEach((btn) => btn.addEventListener('click', () => { statusFilter = btn.dataset.wbStatus || 'all'; paint(); }));
+      $$('[data-wb-kp]').forEach((btn) => btn.addEventListener('click', () => { kpFilter = btn.dataset.wbKp || 'all'; paint(); }));
+      $$('[data-wb-mastery]').forEach((btn) => btn.addEventListener('click', async () => {
+        const id = btn.dataset.wbMastery;
+        const next = btn.dataset.wbNext === '1';
+        btn.disabled = true;
+        try {
+          const r = await api(`/api/student/wrong-book/${encodeURIComponent(id)}/mastery`, { method: 'PATCH', body: { mastered: next } });
+          d = { summary: r.summary, lockedQuizzes: r.lockedQuizzes || [], items: r.items || [] };
+          toast(next ? '已标记为已掌握，之后仍可回来复盘' : '已重新加入待攻克', 'ok');
+          paint();
+        } catch (e) { toast(e.message, 'error'); btn.disabled = false; }
+      }));
+    };
+    paint();
   }
 
   async function renderStudentHomework(id) {
@@ -1998,6 +2068,7 @@
           <button class="link-btn small" type="button" data-del-q style="color:var(--red)">删除</button>
         </div>
         <input class="input small" data-stem placeholder="题干，例如：Python 中定义函数使用的关键字是？" maxlength="300" style="width:100%" />
+        <input class="input small" data-kp placeholder="知识点（选填），例如：函数" maxlength="40" style="width:100%;margin-top:8px" />
         <div data-q-body></div>
         <input class="input small" data-analysis placeholder="答案解析（选填），停止作答后随答卷展示" maxlength="500" style="width:100%;margin-top:8px" />
       `;
@@ -2053,17 +2124,18 @@
           const type = block.querySelector('[data-q-type]').value;
           const stem = block.querySelector('[data-stem]').value.trim();
           const analysis = (block.querySelector('[data-analysis]')?.value || '').trim();
+          const knowledgePoint = (block.querySelector('[data-kp]')?.value || '').trim();
           if (type === 'judge') {
             const checked = block.querySelector(`input[name="qans-${block.dataset.q}"]:checked`);
-            return { type, stem, answer: checked ? Number(checked.value) : -1, analysis };
+            return { type, stem, answer: checked ? Number(checked.value) : -1, analysis, knowledgePoint };
           }
           const options = $$('[data-opt]', block).map((el) => el.value.trim());
           if (type === 'multiple') {
             const answer = $$('[data-opt-correct]', block).map((cb, i) => (cb.checked ? i : -1)).filter((i) => i >= 0);
-            return { type, stem, options, answer, analysis };
+            return { type, stem, options, answer, analysis, knowledgePoint };
           }
           const checked = block.querySelector(`input[name="qans-${block.dataset.q}"]:checked`);
-          return { type, stem, options, answer: checked ? Number(checked.value) : -1, analysis };
+          return { type, stem, options, answer: checked ? Number(checked.value) : -1, analysis, knowledgePoint };
         });
       }
       const btn = $('#quiz-create-confirm', mask);
@@ -2097,6 +2169,7 @@
             <span class="small muted">题目进入班级题库后，可被随堂测验随机抽题反复使用</span>
           </div>
           <input class="input small" id="bank-q-stem" value="${esc(existing ? existing.stem : '')}" placeholder="题干，例如：以下哪些是 Python 的内置数据类型？" maxlength="300" style="width:100%" />
+          <input class="input small" id="bank-q-kp" value="${esc(existing ? (existing.knowledgePoint || '') : '')}" placeholder="知识点（选填），例如：循环与函数" maxlength="40" style="width:100%;margin-top:8px" />
           <div id="bank-q-body" style="margin-top:8px"></div>
           <textarea class="input hw-input" id="bank-q-analysis" rows="2" maxlength="500" placeholder="答案解析（选填），停止作答后随答卷展示" style="margin-top:8px">${esc(existing ? (existing.analysis || '') : '')}</textarea>
         </div>
@@ -2156,7 +2229,8 @@
       const stem = $('#bank-q-stem', mask).value.trim();
       if (!stem) { toast('请输入题干', 'error'); return; }
       const analysis = $('#bank-q-analysis', mask).value.trim();
-      let payload = { type, stem, analysis };
+      const knowledgePoint = $('#bank-q-kp', mask).value.trim();
+      let payload = { type, stem, analysis, knowledgePoint };
       if (type === 'judge') {
         const checked = body.querySelector('input[name="bank-ans"]:checked');
         payload.answer = checked ? Number(checked.value) : -1;
@@ -2250,7 +2324,7 @@
               </div>
             </div>
             <div class="bank-pick-list">
-              ${bank.map((q, i) => `<label class="bank-pick-item"><input type="checkbox" data-bank-pick="${i}" /><span class="q-type-tag">${typeLabel[q.type] || '题目'}</span><span class="grow"><b class="bank-stem">${esc(q.stem || '')}</b><span class="small muted">${q.options.map((o, j) => `${letters[j] || j + 1}. ${esc(o)}`).join('　')} · 答案 ${esc(questionAnswerText(q))}</span></span></label>`).join('')}
+              ${bank.map((q, i) => `<label class="bank-pick-item"><input type="checkbox" data-bank-pick="${i}" /><span class="q-type-tag">${typeLabel[q.type] || '题目'}</span><span class="grow"><b class="bank-stem">${esc(q.stem || '')}</b><span class="small muted">${q.knowledgePoint ? `知识点 ${esc(q.knowledgePoint)} · ` : ''}${q.options.map((o, j) => `${letters[j] || j + 1}. ${esc(o)}`).join('　')} · 答案 ${esc(questionAnswerText(q))}</span></span></label>`).join('')}
             </div>
             <div class="flex justify-between items-center gap8 wrap" style="margin-top:10px">
               <span class="small muted" id="exam-bank-picked-hint">已选 0 道</span>
@@ -2376,6 +2450,7 @@
           </div>
         </div>
         <input class="input small" data-stem placeholder="题干，例如：下列哪一项是 Python 的不可变类型？" maxlength="300" style="width:100%" value="${esc(prefill?.stem || '')}" />
+        <input class="input small" data-kp placeholder="知识点（选填），例如：数据类型" maxlength="40" style="width:100%;margin-top:8px" value="${esc(prefill?.knowledgePoint || '')}" />
         <div data-q-body></div>
         <input class="input small" data-analysis placeholder="解析（选填，学员订正时可见）" maxlength="500" style="width:100%;margin-top:8px" value="${esc(prefill?.analysis || '')}" />`;
       const typeSel = block.querySelector('[data-q-type]');
@@ -2437,6 +2512,7 @@
             options: Array.isArray(qq.options) ? qq.options.slice(0, 6) : [],
             answer: qq.answer,
             analysis: qq.analysis || '',
+            knowledgePoint: qq.knowledgePoint || '',
           });
         });
         $$('[data-bank-pick]', bankPanel).forEach((el) => { el.checked = false; });
@@ -2461,24 +2537,25 @@
       const title = block.querySelector('[data-stem]').value.trim();
       const score = Number(block.querySelector('[data-score]').value);
       const analysis = (block.querySelector('[data-analysis]')?.value || '').trim();
+      const knowledgePoint = (block.querySelector('[data-kp]')?.value || '').trim();
       if (type === 'subjective') {
-        return { type, title, score, analysis, referenceAnswer: (block.querySelector('[data-ref-answer]')?.value || '').trim() };
+        return { type, title, score, analysis, knowledgePoint, referenceAnswer: (block.querySelector('[data-ref-answer]')?.value || '').trim() };
       }
       if (type === 'judge') {
         const checked = block.querySelector(`input[name="exans-${block.dataset.q}"]:checked`);
-        return { type, title, score, analysis, answer: checked ? Number(checked.value) : -1 };
+        return { type, title, score, analysis, knowledgePoint, answer: checked ? Number(checked.value) : -1 };
       }
       if (type === 'single') {
         const options = $$('[data-opt]', block).map((el) => el.value.trim());
         while (options.length && !options[options.length - 1]) options.pop();
         const checked = block.querySelector(`input[name="exans-${block.dataset.q}"]:checked`);
-        return { type, title, score, analysis, options, answer: checked ? Number(checked.value) : -1 };
+        return { type, title, score, analysis, knowledgePoint, options, answer: checked ? Number(checked.value) : -1 };
       }
       const options = $$('.q-opt-edit', block).map((row) => ({
         text: row.querySelector('[data-opt]').value.trim(),
         correct: !!row.querySelector('[data-opt-correct]')?.checked,
       })).filter((o) => o.text);
-      return { type, title, score, analysis, options };
+      return { type, title, score, analysis, knowledgePoint, options };
     });
 
     const submitCreate = async (publish, btn) => {
@@ -2801,7 +2878,7 @@
           }).join('');
           return `<section class="quiz-analysis-q">
             <div class="flex items-center justify-between gap8 wrap">
-              <div class="flex items-center gap8 wrap"><span class="quiz-analysis-no">${i + 1}</span><span class="q-type-tag">${TYPE_LABEL[qq.type] || '题目'}</span></div>
+              <div class="flex items-center gap8 wrap"><span class="quiz-analysis-no">${i + 1}</span><span class="q-type-tag">${TYPE_LABEL[qq.type] || '题目'}</span>${qq.knowledgePoint ? `<span class="kp-chip">${esc(qq.knowledgePoint)}</span>` : ''}</div>
               <span class="tag ${empty ? 'grey' : level}">${empty ? '暂无作答' : `正确率 ${qq.accuracy}%`}</span>
             </div>
             <div class="quiz-analysis-stem">${esc(qq.stem)}</div>
@@ -3326,7 +3403,7 @@
                 <span class="q-type-tag">${BANK_TYPE_LABEL[qq.type] || '单选题'}</span>
                 <div class="grow">
                   <div class="bank-stem">${esc(qq.stem)}</div>
-                  <div class="small muted bank-meta">${qq.options.map((o, i) => `${BANK_LETTERS[i] || i + 1}. ${esc(o)}`).join('　')} · <b>答案 ${esc(questionAnswerText(qq))}</b>${qq.analysis ? ` · 解析：${esc(qq.analysis)}` : ''}</div>
+                  <div class="small muted bank-meta">${qq.knowledgePoint ? `<span class="kp-chip">${esc(qq.knowledgePoint)}</span> ` : ''}${qq.options.map((o, i) => `${BANK_LETTERS[i] || i + 1}. ${esc(o)}`).join('　')} · <b>答案 ${esc(questionAnswerText(qq))}</b>${qq.analysis ? ` · 解析：${esc(qq.analysis)}` : ''}</div>
                 </div>
                 <div class="flex gap8 wrap">
                   <button class="btn small" data-action="edit-question" data-id="${qq.id}">编辑</button>
