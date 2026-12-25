@@ -49,7 +49,7 @@ def main():
     check('Strict-Transport-Security' in tpl, '模板包含 HSTS 响应头')
     for sub in ['portal', 'study', 'h5', 'admin', 'exam', 'preview', 'livekit', 'srs']:
         check(f'{sub}.${{SITE_DOMAIN}}' in tpl, f'模板包含 {sub}.${{SITE_DOMAIN}} 站点')
-    check('return 301 https://portal.${SITE_DOMAIN}' in tpl, 'HTTP 80 自动跳转 HTTPS')
+    check('default portal.${SITE_DOMAIN};' in tpl and 'return 301 https://$https_redirect_host$request_uri;' in tpl and all(f'{sub}.${{SITE_DOMAIN}}' in tpl for sub in ['portal', 'study', 'h5', 'admin', 'exam', 'preview', 'livekit', 'srs']), 'HTTP 80 按子域跳转自身 HTTPS（未知域名回 portal）')
     env_txt = ENV_EXAMPLE.read_text()
     check('SITE_DOMAIN=' in env_txt and 'TLS_CERT_DIR=' in env_txt, '.env.example 含 SITE_DOMAIN / TLS_CERT_DIR')
     check(CERT_README.exists(), 'deploy/nginx/certs/README.md 存在')

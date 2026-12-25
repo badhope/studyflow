@@ -9,10 +9,23 @@ map $http_upgrade $connection_upgrade {
     ''      close;
 }
 
+# HTTP 80：已知子域跳回自己的 HTTPS 域名，未知域名 / IP 回 portal
+map $host $https_redirect_host {
+    default portal.${SITE_DOMAIN};
+    portal.${SITE_DOMAIN}  portal.${SITE_DOMAIN};
+    study.${SITE_DOMAIN}   study.${SITE_DOMAIN};
+    h5.${SITE_DOMAIN}      h5.${SITE_DOMAIN};
+    admin.${SITE_DOMAIN}   admin.${SITE_DOMAIN};
+    exam.${SITE_DOMAIN}    exam.${SITE_DOMAIN};
+    preview.${SITE_DOMAIN} preview.${SITE_DOMAIN};
+    livekit.${SITE_DOMAIN} livekit.${SITE_DOMAIN};
+    srs.${SITE_DOMAIN}     srs.${SITE_DOMAIN};
+}
+
 server {
     listen 80 default_server;
     server_name _;
-    return 301 https://portal.${SITE_DOMAIN}$request_uri;
+    return 301 https://$https_redirect_host$request_uri;
 }
 
 server {

@@ -52,4 +52,4 @@ docker compose --profile core --profile tls up -d --build
 docker compose --profile core --profile gateway up -d --build
 ```
 
-DNS：给 `SITE_DOMAIN`（如 `study.example.com`）及其 `portal / study / h5 / admin / exam / preview / livekit / srs` 子域配置 A/AAAA 记录（或一条 `*.study.example.com` 泛解析）；HTTP 80 由网关自动跳转 HTTPS。SurveyKing 数据存 MySQL（`surveyking` 库），由 `mysql/init/20-surveyking.sql` 首次初始化。备份见 `scripts/backup-local.sh` 与 `docs/runbook.md`。
+DNS：给 `SITE_DOMAIN`（如 `study.example.com`）及其 `portal / study / h5 / admin / exam / preview / livekit / srs` 子域配置 A/AAAA 记录（或一条 `*.study.example.com` 泛解析）；HTTP 80 按访问子域跳到自身 HTTPS（未知域名 / IP 回 portal）。SurveyKing 数据存 MySQL（`surveyking` 库），由 `mysql/init/20-surveyking.sql` 首次初始化；本地用 `scripts/init-surveyking-mysql.py` 时同样幂等，重复执行不会清空已有数据（仅 `--force` 重建）。备份见 `scripts/backup-local.sh` 与 `docs/runbook.md`。

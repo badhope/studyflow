@@ -854,6 +854,25 @@ function normalizeAcceptedAnswers(raw) {
   else arr = String(raw).split(/\|/);
   return [...new Set(arr.map((x) => String(x == null ? '' : x).trim()).filter(Boolean))];
 }
+function validateFillAnswers(raw, label) {
+  const acceptedAnswers = normalizeAcceptedAnswers(raw);
+  if (!acceptedAnswers.length) return { error: `${label}至少填写 1 个可接受答案` };
+  if (acceptedAnswers.length > 5) return { error: `${label}最多填写 5 个可接受答案` };
+  if (acceptedAnswers.some((x) => x.length > 120)) return { error: `${label}单个可接受答案最多 120 字` };
+  return { acceptedAnswers };
+}
+function validateCalcSpec(src, label) {
+  const rawAns = String(src.answer == null ? '' : src.answer).trim();
+  const answer = Number(rawAns);
+  if (rawAns === '' || !Number.isFinite(answer)) return { error: `${label}请填写正确的数值答案` };
+  const rawTol = src.tolerance == null || src.tolerance === '' ? CALC_DEFAULT_TOLERANCE : Number(src.tolerance);
+  if (!Number.isFinite(rawTol) || rawTol < 0 || rawTol > 1000000) return { error: `${label}允许误差需为 0–1000000 的数值` };
+  return { answer, tolerance: Math.round(rawTol * 1e6) / 1e6 };
+}
+function codeReferenceOf(src, maxLen = 2000) {
+  return String(src.referenceAnswer || src.answerText || '').trim().slice(0, maxLen);
+}
+
 function examLocalAutoCorrect(qq, raw) {
   if (qq.type === 'fill') {
     const mine = normalizeTextAnswer(raw);
@@ -926,23 +945,17 @@ function normalizeQuestionItem(it, label = '题目') {
   const analysis = String(src.analysis || '').trim().slice(0, 500);
   const knowledgePoint = String(src.knowledgePoint || '').trim().slice(0, 40);
   if (type === 'fill') {
-    const acceptedAnswers = normalizeAcceptedAnswers(src.acceptedAnswers && src.acceptedAnswers.length ? src.acceptedAnswers : src.answer);
-    if (!acceptedAnswers.length) return { error: `${label}至少填写 1 个可接受答案` };
-    if (acceptedAnswers.length > 5) return { error: `${label}最多填写 5 个可接受答案` };
-    if (acceptedAnswers.some((x) => x.length > 120)) return { error: `${label}单个可接受答案最多 120 字` };
-    return { question: { type, stem, options: [], answer: acceptedAnswers, acceptedAnswers, tolerance: CALC_DEFAULT_TOLERANCE, referenceAnswer: acceptedAnswers[0], analysis, knowledgePoint } };
+    const v = validateFillAnswers(src.acceptedAnswers && src.acceptedAnswers.length ? src.acceptedAnswers : src.answer, label);
+    if (v.error) return v;
+    return { question: { type, stem, options: [], answer: v.acceptedAnswers, acceptedAnswers: v.acceptedAnswers, tolerance: CALC_DEFAULT_TOLERANCE, referenceAnswer: v.acceptedAnswers[0], analysis, knowledgePoint } };
   }
   if (type === 'calc') {
-    const rawAns = String(src.answer == null ? '' : src.answer).trim();
-    const answer = Number(rawAns);
-    if (rawAns === '' || !Number.isFinite(answer)) return { error: `${label}请填写正确的数值答案` };
-    const rawTol = src.tolerance == null || src.tolerance === '' ? CALC_DEFAULT_TOLERANCE : Number(src.tolerance);
-    if (!Number.isFinite(rawTol) || rawTol < 0 || rawTol > 1000000) return { error: `${label}允许误差需为 0–1000000 的数值` };
-    const tolR = Math.round(rawTol * 1e6) / 1e6;
-    return { question: { type, stem, options: [], answer: { value: answer, tolerance: tolR }, acceptedAnswers: [], tolerance: tolR, referenceAnswer: '', analysis, knowledgePoint } };
+    const v = validateCalcSpec(src, label);
+    if (v.error) return v;
+    return { question: { type, stem, options: [], answer: { value: v.answer, tolerance: v.tolerance }, acceptedAnswers: [], tolerance: v.tolerance, referenceAnswer: '', analysis, knowledgePoint } };
   }
   if (type === 'code') {
-    const referenceAnswer = String(src.referenceAnswer || src.answerText || '').trim().slice(0, 2000);
+    const referenceAnswer = codeReferenceOf(src, 2000);
     return { question: { type, stem, options: [], answer: referenceAnswer, acceptedAnswers: [], tolerance: CALC_DEFAULT_TOLERANCE, referenceAnswer, analysis, knowledgePoint } };
   }
   if (type === 'judge') {
@@ -1613,25 +1626,19 @@ function normalizeExamQuestions(raw) {
       continue;
     }
     if (type === 'code') {
-      const referenceAnswer = String(it.referenceAnswer || it.answerText || '').trim().slice(0, 2000);
-      out.push({ id: `q_${prefix}_${no}`, type, title, score, analysis, knowledgePoint, options: [], referenceAnswer });
+      out.push({ id: `q_${prefix}_${no}`, type, title, score, analysis, knowledgePoint, options: [], referenceAnswer: codeReferenceOf(it, 2000) });
       continue;
     }
     if (type === 'fill') {
-      const acceptedAnswers = normalizeAcceptedAnswers(it.acceptedAnswers && it.acceptedAnswers.length ? it.acceptedAnswers : it.answer);
-      if (!acceptedAnswers.length) return { error: `第 ${no} 题至少填写 1 个可接受答案` };
-      if (acceptedAnswers.length > 5) return { error: `第 ${no} 题最多填写 5 个可接受答案` };
-      if (acceptedAnswers.some((x) => x.length > 120)) return { error: `第 ${no} 题单个可接受答案最多 120 字` };
-      out.push({ id: `q_${prefix}_${no}`, type, title, score, analysis, knowledgePoint, options: [], acceptedAnswers, referenceAnswer: acceptedAnswers[0] });
+      const v = validateFillAnswers(it.acceptedAnswers && it.acceptedAnswers.length ? it.acceptedAnswers : it.answer, `第 ${no} 题`);
+      if (v.error) return v;
+      out.push({ id: `q_${prefix}_${no}`, type, title, score, analysis, knowledgePoint, options: [], acceptedAnswers: v.acceptedAnswers, referenceAnswer: v.acceptedAnswers[0] });
       continue;
     }
     if (type === 'calc') {
-      const rawAns = String(it.answer == null ? '' : it.answer).trim();
-      const answer = Number(rawAns);
-      if (rawAns === '' || !Number.isFinite(answer)) return { error: `第 ${no} 题请填写正确的数值答案` };
-      const rawTol = it.tolerance == null || it.tolerance === '' ? CALC_DEFAULT_TOLERANCE : Number(it.tolerance);
-      if (!Number.isFinite(rawTol) || rawTol < 0 || rawTol > 1000000) return { error: `第 ${no} 题允许误差需为 0–1000000 的数值` };
-      out.push({ id: `q_${prefix}_${no}`, type, title, score, analysis, knowledgePoint, options: [], answer, tolerance: Math.round(rawTol * 1e6) / 1e6, referenceAnswer: '' });
+      const v = validateCalcSpec(it, `第 ${no} 题`);
+      if (v.error) return v;
+      out.push({ id: `q_${prefix}_${no}`, type, title, score, analysis, knowledgePoint, options: [], answer: v.answer, tolerance: v.tolerance, referenceAnswer: '' });
       continue;
     }
 
@@ -1715,33 +1722,37 @@ function bankQuestionToExamInput(q, score) {
   };
 }
 
-const mapExam = (row, extra = {}) => ({
-  id: row.id,
-  classId: row.class_id,
-  courseId: row.course_id,
-  courseTitle: row.course_title || '',
-  title: row.title,
-  description: row.description || '',
-  projectId: row.project_id,
-  questionCount: Number(row.question_count || 0),
-  subjectiveCount: parseExamQuestions(row).filter((qq) => qq.type === 'subjective').length,
-  codeCount: parseExamQuestions(row).filter((qq) => qq.type === 'code').length,
-  manualCount: parseExamQuestions(row).filter((qq) => EXAM_MANUAL_TYPES.has(qq.type)).length,
-  fillCount: parseExamQuestions(row).filter((qq) => qq.type === 'fill').length,
-  calcCount: parseExamQuestions(row).filter((qq) => qq.type === 'calc').length,
-  totalScore: Number(row.total_score || 0),
-  passScore: Number(row.pass_score || 0),
-  maxAttempts: row.max_attempts == null ? 1 : Number(row.max_attempts),
-  shuffleOptions: !!(Number(row.shuffle_options || 0)),
-  bankDrawCount: Number(row.bank_draw_count || 0),
-  durationMin: Number(row.duration_min || 0),
-  startAt: row.start_at || null,
-  endAt: row.end_at || null,
-  status: row.status,
-  createdAt: row.created_at,
-  updatedAt: row.updated_at || null,
-  ...extra,
-});
+const mapExam = (row, extra = {}) => {
+  const questions = parseExamQuestions(row);
+  const countType = (fn) => questions.filter((qq) => fn(qq.type)).length;
+  return {
+    id: row.id,
+    classId: row.class_id,
+    courseId: row.course_id,
+    courseTitle: row.course_title || '',
+    title: row.title,
+    description: row.description || '',
+    projectId: row.project_id,
+    questionCount: Number(row.question_count || 0),
+    subjectiveCount: countType((t) => t === 'subjective'),
+    codeCount: countType((t) => t === 'code'),
+    manualCount: countType((t) => EXAM_MANUAL_TYPES.has(t)),
+    fillCount: countType((t) => t === 'fill'),
+    calcCount: countType((t) => t === 'calc'),
+    totalScore: Number(row.total_score || 0),
+    passScore: Number(row.pass_score || 0),
+    maxAttempts: row.max_attempts == null ? 1 : Number(row.max_attempts),
+    shuffleOptions: !!(Number(row.shuffle_options || 0)),
+    bankDrawCount: Number(row.bank_draw_count || 0),
+    durationMin: Number(row.duration_min || 0),
+    startAt: row.start_at || null,
+    endAt: row.end_at || null,
+    status: row.status,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at || null,
+    ...extra,
+  };
+};
 
 function parseExamQuestions(row) {
   const raw = typeof row.questions === 'string' ? safeJson(row.questions) : row.questions;
@@ -5457,17 +5468,17 @@ async function buildTeacherActionProposal(user, conversationId, message, builtCl
       `SELECT co.id, co.title FROM integration_class_course cc JOIN courses co ON co.id=cc.course_id
         WHERE cc.class_id=? AND co.deleted_at IS NULL ORDER BY cc.created_at, co.id LIMIT 1`, [cls.id]);
     if (!courseRow) return { notice: '这个班级还没有绑定课程，先在班级页绑定课程后再让我生成小测草稿。' };
+    const viaCustom = custom.questions.length > 0;
+    // 自定义题目：标题 / 作答次数 / 乱序 / 及格线都只从「题目：」之前的指令里解析，避免把题干里的文字当成标题或规则。
+    const ruleText = viaCustom ? String(message || '').split(/题目\s*[：:]/)[0] : text;
     let title = '';
-    const tm = text.match(/标题[：:是为]?\s*[「“"《]?([^」”"》。\n]{1,60})/);
-    if (tm) title = tm[1].trim();
+    const tm = ruleText.match(/标题[：:是为]?\s*[「“"《]?([^」”"》。\n]{1,60})/);
+    if (tm) title = tm[1].split(/题目\s*[：:]/)[0].trim();
     if (!title) {
       const d = new Date();
       title = `AI 小测草稿 · ${d.getMonth() + 1}月${d.getDate()}日`;
     }
     title = title.slice(0, 60);
-    const viaCustom = custom.questions.length > 0;
-    // 自定义题目时，作答次数 / 乱序 / 及格线只从「题目：」之前的指令里解析，避免把选项里的「3 次」当成作答次数
-    const ruleText = viaCustom ? String(message || '').split(/题目\s*[：:]/)[0] : text;
     let maxAttempts = 3;
     if (/不限(次数)?/.test(ruleText)) maxAttempts = 0;
     else {
@@ -5494,7 +5505,7 @@ async function buildTeacherActionProposal(user, conversationId, message, builtCl
     return createTeacherActionProposal(user, conversationId, cls, {
       type: 'create_quiz_draft', summary, details,
       payload: {
-        title, courseId: Number(courseRow.id), passScore, maxAttempts, shuffleOptions, questions: picked,
+        title, courseId: Number(courseRow.id), passScore, maxAttempts, shuffleOptions, questions: picked, custom: viaCustom,
       },
     });
   }
@@ -5586,7 +5597,7 @@ async function executeTeacherAiAction(row, user) {
     const typeCounts = questionTypeCounts(questions);
     await addEvent({
       userId: user.uid, role: 'teacher', classId: cls.id, courseId, eventType: 'quiz_create',
-      payload: { quizId, title, questionCount: questions.length, passScore, maxAttempts, shuffleOptions: !!shuffleOptions, drawnFromBank: questions.length, typeCounts, draft: true, viaAssistant: true, actionId: Number(row.id) },
+      payload: { quizId, title, questionCount: questions.length, passScore, maxAttempts, shuffleOptions: !!shuffleOptions, drawnFromBank: payload.custom ? 0 : questions.length, customQuestions: !!payload.custom, typeCounts, draft: true, viaAssistant: true, actionId: Number(row.id) },
     });
     return {
       message: `小测草稿「${title}」已创建（共 ${questions.length} 题，未开放）。到班级页「随堂测验」里点「重新开放」即可发给学员。`,

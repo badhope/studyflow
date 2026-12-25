@@ -49,8 +49,9 @@ xuexitong-platform/
 │   ├── wrong-practice-export-acceptance.md # v0.0.22 错题重练组卷与导出验收记录
 │   ├── wrongbook-closure-weak-kp-acceptance.md # v0.0.23 错题移除 / 重练分页删除 / 薄弱知识点趋势验收记录
 │   ├── v24-exam-types-ai-production-acceptance.md # v0.0.24 新题型 / 教师 AI 动作扩展 / 生产化配置验收记录
+│   ├── v25-audit-hardening.md # v0.0.25 跨模块审计与可靠性收口验收记录
 │   └── screenshots/          # 验收截图（网关 / 管理后台 / PC / H5 / SurveyKing / 工作台 / AI 助手）
-├── integration/              # 自研教学薄层（v0.0.24 正式考试填空 / 计算 / 编程新题型与教师 AI 评语模板 / 自定义出题，含 v0.0.23 错题移除 / 重练分页删除 / 薄弱知识点趋势）：统一登录 / 班级 / 任务点 / 签到 / 随机分组 / 随堂测验 2.0（含逐题正确率分析）/ 作业（含附件、批量评分、成绩汇总 CSV）/ 投票（含匿名）/ 讨论 / 抢答 / 正式考试（SurveyKing + 简答人工阅卷 + 题库选题与随机抽题 + 多次作答取最高 + 选项按次乱序 + 跨考试成绩汇总 CSV）/ 切屏监测 / 学情预警与站内提醒 / 学员错题本（知识点归类 + 已掌握标记 + 重练组卷 / 在线判分 / CSV 导出 + 手动移除 + 薄弱知识点趋势）/ 课堂投屏 / 学习不通 AI 助手（会话 + 学情上下文 + SSE 代理 + 提醒 / 批量评分（含评语模板）/ 题库或自定义出题小测草稿动作提案，教师确认后执行）
+├── integration/              # 自研教学薄层（v0.0.25 审计收口：SurveyKing MySQL 初始化幂等、校验复用、AI 出题事件与标题修正；含 v0.0.24 新题型与 v0.0.23 错题闭环）：统一登录 / 班级 / 任务点 / 签到 / 随机分组 / 随堂测验 2.0（含逐题正确率分析）/ 作业（含附件、批量评分、成绩汇总 CSV）/ 投票（含匿名）/ 讨论 / 抢答 / 正式考试（SurveyKing + 简答人工阅卷 + 题库选题与随机抽题 + 多次作答取最高 + 选项按次乱序 + 跨考试成绩汇总 CSV）/ 切屏监测 / 学情预警与站内提醒 / 学员错题本（知识点归类 + 已掌握标记 + 重练组卷 / 在线判分 / CSV 导出 + 手动移除 + 薄弱知识点趋势）/ 课堂投屏 / 学习不通 AI 助手（会话 + 学情上下文 + SSE 代理 + 提醒 / 批量评分（含评语模板）/ 题库或自定义出题小测草稿动作提案，教师确认后执行）
 │   ├── server/               # Node 22 + Express + MySQL 服务（端口 9705，含 Dockerfile）
 │   └── web/                  # 无构建单页前端「学习不通 · AI 学习工作台」
 ├── scripts/
@@ -235,6 +236,12 @@ AI 助手默认以**本地演示模式**（`AI_MOCK=1`）启动，无需模型 K
   - [x] 教师 AI 动作扩展：批量评语模板支持 `{name}` / `{score}` / `{title}` 变量并逐人渲染写入；自定义出题按行解析单选 / 多选 / 判断题生成小测草稿（规则只从「题目：」前的指令解析）；两类动作仍先生成提案、确认后才写库
   - [x] 生产化配置与脚本：SurveyKing 改 MySQL（本地 21 表、管理员登录、建卷 / 删卷实测通过；compose 自动建库 + MySQL 环境变量）；新增 `gateway-tls` 生产 HTTPS 网关（`SITE_DOMAIN` 模板、80→443、HSTS、证书目录说明，本地 8443 自签 HTTPS 实测）；新增 AES-256 加密备份 / 校验 / 临时库恢复实测通过的 `scripts/backup-local.sh`；新增 `scripts/verify-docker-deploy.py` 静态预检
   - [x] 验收：专项 API 42 / 42、Playwright 桌面 + 手机 E2E 20 / 20、引擎单测 12 / 12（版本对齐 `0.0.24`，免费池 62 / 62）；11 张 `hub-v24-*.png` 截图入库；演示数据恢复基线（31 张集成表，测验 2、考试 1、题库 4、任务点 6、AI 会话 / 动作 0）
+- [x] **v0.0.25 跨模块审计与可靠性收口**（2026-12-25，见 `docs/v25-audit-hardening.md`）：
+  - [x] 修复 `scripts/init-surveyking-mysql.py` 重复初始化会 `DROP` 重建 SurveyKing 表的数据丢失风险：默认库内已有表就跳过，只有首次或 `--force` 才导入；本地实测已有 21 张表 / 1 个项目时重复执行不丢数据
+  - [x] 后端复用：`normalizeQuestionItem` 与 `normalizeExamQuestions` 的填空 / 计算 / 编程校验抽成 `validateFillAnswers` / `validateCalcSpec` / `codeReferenceOf`；`mapExam` 只解析一次 `parseExamQuestions`
+  - [x] 修复 AI 自定义出题标题吞题干（标题解析限定在「题目：」前）与 `quiz_create` 事件把自定义题记成题库抽题的语义错误（`drawnFromBank=0`、`customQuestions=true`）
+  - [x] 前端 8 处重复题型标签合并为顶层冻结 `TYPE_LABEL`；待批改分数统一称「自动判分」；生产 nginx 80 端口按访问子域跳回自身 HTTPS（未知域名 / IP 仍回 portal）；`.gitignore` 补 Python 缓存
+  - [x] 验收：审计 API 26 / 26、前端桌面 + 390px 冒烟通过、引擎单测 12 / 12（版本对齐 `0.0.25`）、部署静态预检通过；演示数据恢复基线
 - [ ] 部署主机运行时实测：在安装 Docker 的部署主机执行 compose（含 RustFS、kkFileView / SRS / LiveKit / RAGFlow / ruoyi-vue-pro），绑定真实公网域名并签发 HTTPS 证书上线（本机无 Docker 与公网域名；静态预检、本地 MySQL SurveyKing、本地 HTTPS、备份恢复均已实测）
 - [ ] 后续功能增强：随堂测验扩展到填空 / 计算；编程题代码沙箱自动评测；自定义出题扩展到填空 / 计算 / 编程；评语模板条件分段
 

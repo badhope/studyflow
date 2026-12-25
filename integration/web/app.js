@@ -13,6 +13,7 @@
     history.replaceState(null, '', location.pathname + (qs ? `?${qs}` : '') + location.hash);
   }
   const state = { me: null, links: null, timer: null, rushTimer: null, pickResult: null, modal: null, gestureDraft: [], pendingSignin: scannedSignin };
+  const TYPE_LABEL = Object.freeze({ single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', calc: '计算题', code: '编程题', subjective: '简答题' });
 
   // ------------------------------------------------------------------ 工具
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -873,10 +874,10 @@
                 <div class="exam-ic">考</div>
                 <div class="grow">
                   <div class="flex items-center gap8 wrap"><b>${esc(e.title)}</b>
-                    ${my.submitted ? (myPending ? `<span class="tag amber">待批改 · 客观题 ${my.objectiveScore} 分</span>` : (my.passed ? `<span class="tag green">已及格 · 最高 ${my.score} 分</span>` : `<span class="tag red">未及格 · 最高 ${my.score} 分</span>`)) : open ? '<span class="tag amber">待完成</span>' : e.state === 'not_started' ? '<span class="tag grey">未开考</span>' : e.state === 'closed' ? '<span class="tag grey">已结束</span>' : '<span class="tag grey">已截止</span>'}
+                    ${my.submitted ? (myPending ? `<span class="tag amber">待批改 · 自动判分 ${my.objectiveScore} 分</span>` : (my.passed ? `<span class="tag green">已及格 · 最高 ${my.score} 分</span>` : `<span class="tag red">未及格 · 最高 ${my.score} 分</span>`)) : open ? '<span class="tag amber">待完成</span>' : e.state === 'not_started' ? '<span class="tag grey">未开考</span>' : e.state === 'closed' ? '<span class="tag grey">已结束</span>' : '<span class="tag grey">已截止</span>'}
                     ${canRetake ? `<span class="tag teal">可再考${my.attemptsLeft == null ? ' · 不限次' : ` · 还剩 ${my.attemptsLeft} 次`}</span>` : ''}
                   </div>
-                  <div class="small muted">${esc(e.courseTitle || '未关联课程')} · ${e.questionCount} 题${e.manualCount ? `（含 ${e.manualCount} 道主观题${e.codeCount ? `，其中编程 ${e.codeCount} 道` : ''}）` : ''} · 总分 ${e.totalScore} 分 · 及格线 ${e.passScore} 分 · ${ruleText} · ${e.durationMin ? `限时 ${e.durationMin} 分钟` : '不限时'}${e.startAt ? ` · 开考 ${fmtDateTime(e.startAt)}` : ''}${e.endAt ? ` · 截止 ${fmtDateTime(e.endAt)}` : ''}${my.submitted ? ` · 已作答 ${my.attemptsUsed} 次${myPending ? ` · 客观题 <b>${my.objectiveScore}</b> 分，主观题待教师批改` : ` · 最高分 <b>${my.score}</b> / ${my.totalScore} 分`}${my.pendingCount ? ` · 另有 ${my.pendingCount} 次待批改` : ''}` : ''}</div>
+                  <div class="small muted">${esc(e.courseTitle || '未关联课程')} · ${e.questionCount} 题${e.manualCount ? `（含 ${e.manualCount} 道主观题${e.codeCount ? `，其中编程 ${e.codeCount} 道` : ''}）` : ''} · 总分 ${e.totalScore} 分 · 及格线 ${e.passScore} 分 · ${ruleText} · ${e.durationMin ? `限时 ${e.durationMin} 分钟` : '不限时'}${e.startAt ? ` · 开考 ${fmtDateTime(e.startAt)}` : ''}${e.endAt ? ` · 截止 ${fmtDateTime(e.endAt)}` : ''}${my.submitted ? ` · 已作答 ${my.attemptsUsed} 次${myPending ? ` · 自动判分 <b>${my.objectiveScore}</b> 分，主观题待教师批改` : ` · 最高分 <b>${my.score}</b> / ${my.totalScore} 分`}${my.pendingCount ? ` · 另有 ${my.pendingCount} 次待批改` : ''}` : ''}</div>
                 </div>
                 ${my.submitted ? `<button class="btn small${canRetake ? ' primary' : ''}" data-exam-id="${e.id}">${canRetake ? '查看成绩 / 再考 →' : (myPending ? '查看进度' : '查看成绩')}</button>` : open ? `<button class="btn small primary" data-exam-id="${e.id}">进入考试 →</button>` : e.state === 'not_started' ? '<span class="small muted">未到开考时间</span>' : `<button class="btn small" data-exam-id="${e.id}">查看</button>`}
               </div>`;
@@ -1027,7 +1028,6 @@
   // v0.0.22 错题本支持组错题重练卷、最近重练记录与 CSV 导出
   async function renderWrongBook() {
     const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
-    const TYPE_LABEL = { single: '单选题', multiple: '多选题', judge: '判断题' };
     let d;
     let practices = [];
     let practiceMeta = { page: 1, pageSize: 5, total: 0, totalPages: 1 };
@@ -1382,7 +1382,6 @@
   async function renderWrongPractice(id) {
     clearTimer();
     const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
-    const TYPE_LABEL = { single: '单选题', multiple: '多选题', judge: '判断题' };
     let d;
     try {
       d = (await api(`/api/student/wrong-book/practice/${id}`)).practice;
@@ -1667,7 +1666,6 @@
   async function renderStudentQuiz(id) {
     clearTimer();
     const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
-    const TYPE_LABEL = { single: '单选题', multiple: '多选题', judge: '判断题' };
     let d;
     try {
       d = await api(`/api/student/quizzes/${id}`);
@@ -1812,7 +1810,6 @@
   async function renderStudentExam(id) {
     clearTimer();
     const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
-    const TYPE_LABEL = { single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', calc: '计算题', code: '编程题', subjective: '简答题' };
     const isManualType = (t) => t === 'subjective' || t === 'code';
     let d;
     try {
@@ -1910,7 +1907,7 @@
             <b style="font-size:16px">作答记录</b>
             <span class="small muted">共作答 ${my.attemptsUsed} 次${maxAttempts === 0 ? '（不限次数）' : ` / 最多 ${maxAttempts} 次`} · 取最高分</span>
           </div>
-          <div class="quiz-attempts">${attempts.map((a) => `<span class="attempt-chip ${a.isBest ? 'best' : ''}">第 ${a.attemptNo} 次 <b>${a.pendingGrade ? `客观题 ${a.objectiveScore}` : a.score}</b> 分${a.pendingGrade ? ' · 待批改' : ''}${a.isBest ? ' · 最高' : ''}</span>`).join('')}</div>
+          <div class="quiz-attempts">${attempts.map((a) => `<span class="attempt-chip ${a.isBest ? 'best' : ''}">第 ${a.attemptNo} 次 <b>${a.pendingGrade ? `自动判分 ${a.objectiveScore}` : a.score}</b> 分${a.pendingGrade ? ' · 待批改' : ''}${a.isBest ? ' · 最高' : ''}</span>`).join('')}</div>
           ${(my.pendingCount && !pending) ? `<div class="small muted" style="margin-top:10px">另有 ${my.pendingCount} 次作答的主观题待教师批改，批改后自动重新比较最高分。</div>` : ''}
           <div class="small muted" style="margin-top:10px">下方为最高分答卷的逐题复盘；其他作答的分数可在上方记录中查看。</div>
         </div>` : '';
@@ -1919,9 +1916,9 @@
       ${topbar()}
       <main class="page quiz-page exam-page">
         <button class="back-link" id="back-class">← 返回班级空间</button>
-        ${heroHead('正式考试 · 成绩单', `<div class="hero-actions"><span class="tag ${pending ? 'amber' : my.passed ? 'green' : 'red'}" style="padding:8px 16px;font-size:14px">${pending ? `待批改 · 客观题 ${my.objectiveScore} 分` : `${my.passed ? '已及格' : '未及格'} · 最高 ${my.score} 分`}</span></div>`)}
+        ${heroHead('正式考试 · 成绩单', `<div class="hero-actions"><span class="tag ${pending ? 'amber' : my.passed ? 'green' : 'red'}" style="padding:8px 16px;font-size:14px">${pending ? `待批改 · 自动判分 ${my.objectiveScore} 分` : `${my.passed ? '已及格' : '未及格'} · 最高 ${my.score} 分`}</span></div>`)}
         <div class="quiz-result ${pending ? 'pending' : my.passed ? 'pass' : 'fail'}">
-          ${pending ? `<div class="big-score pending-score">待批改<small>客观题 ${my.objectiveScore} / ${objectiveTotal} 分</small></div>` : `<div class="big-score">${my.score}<small>/ ${my.totalScore} 分 · 最高分</small></div>`}
+          ${pending ? `<div class="big-score pending-score">待批改<small>自动判分 ${my.objectiveScore} / ${objectiveTotal} 分</small></div>` : `<div class="big-score">${my.score}<small>/ ${my.totalScore} 分 · 最高分</small></div>`}
           <div>
             <div class="verdict">${pending ? '主观题等待教师批改' : my.passed ? '考试及格通过（取最高分）' : '未达及格线'}</div>
             <div class="small muted">${pending
@@ -2718,7 +2715,7 @@
     if (!courses.length) { toast('请先为班级绑定课程', 'error'); return; }
     const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
     const bank = (questionBank || []).filter((q) => q && ['single', 'multiple', 'judge', 'fill', 'calc', 'code'].includes(q.type));
-    const typeLabel = { single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', calc: '计算题', code: '编程题' };
+    const typeLabel = TYPE_LABEL;
     const bankCounts = bank.reduce((acc, q) => { acc[q.type] = (acc[q.type] || 0) + 1; return acc; }, {});
     const bankSummary = `单选 ${bankCounts.single || 0} · 多选 ${bankCounts.multiple || 0} · 判断 ${bankCounts.judge || 0} · 填空 ${bankCounts.fill || 0} · 计算 ${bankCounts.calc || 0} · 编程 ${bankCounts.code || 0}`;
     const drawTotal = (bankCounts.single || 0) + (bankCounts.multiple || 0) + (bankCounts.judge || 0);
@@ -3098,7 +3095,6 @@
 
   function openExamGrader(classId, examId, onDone) {
     const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
-    const TYPE_LABEL = { single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', calc: '计算题', code: '编程题', subjective: '简答题' };
     const mask = document.createElement('div');
     mask.className = 'modal-mask';
     document.body.appendChild(mask);
@@ -3149,7 +3145,7 @@
           .map((list) => list.slice().sort((a, b) => Number(a.attemptNo) - Number(b.attemptNo)))
           .sort((a, b) => Number(a[0].userId) - Number(b[0].userId));
         const scoreTag = (s) => (s.pendingGrade
-          ? `<span class="tag amber">待批改 · 客观题 ${s.objectiveScore} 分</span>`
+          ? `<span class="tag amber">待批改 · 自动判分 ${s.objectiveScore} 分</span>`
           : `<span class="tag ${s.passed ? 'green' : 'red'}">${s.passed ? '及格' : '未及格'} · ${s.score} / ${s.totalScore} 分</span>`);
         const renderAttempt = (s) => {
           const breakdown = hasSub
@@ -3196,7 +3192,7 @@
               <div class="flex items-center justify-between gap8 wrap">
                 <div class="person"><span class="av">${esc(initial(first.name))}</span><div><b>${esc(first.name)}</b><span>${esc(first.email || '')} · 共作答 ${list.length} 次</span></div></div>
                 <div class="flex items-center gap8 wrap">
-                  ${best ? `<span class="tag teal">最高 ${best.pendingGrade ? `客观题 ${best.objectiveScore}` : best.score} 分</span>` : ''}
+                  ${best ? `<span class="tag teal">最高 ${best.pendingGrade ? `自动判分 ${best.objectiveScore}` : best.score} 分</span>` : ''}
                   <button class="link-btn small" data-reset-user="${first.userId}" data-name="${esc(first.name)}" style="color:var(--red)">重置全部作答</button>
                 </div>
               </div>
@@ -3335,7 +3331,6 @@
   // v0.0.20 教师测验逐题分析弹窗：按最高分答卷统计每题正确率、选项分布与答错学员
   function openQuizAnalysis(quizId) {
     const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
-    const TYPE_LABEL = { single: '单选题', multiple: '多选题', judge: '判断题' };
     const mask = document.createElement('div');
     mask.className = 'modal-mask';
     document.body.appendChild(mask);
@@ -3748,7 +3743,7 @@
     const questionBank = d.questionBank || [];
     const bankCounts = d.questionBankCounts || {};
     const bankCountText = `单选 ${bankCounts.single || 0} · 多选 ${bankCounts.multiple || 0} · 判断 ${bankCounts.judge || 0} · 填空 ${bankCounts.fill || 0} · 计算 ${bankCounts.calc || 0} · 编程 ${bankCounts.code || 0}`;
-    const BANK_TYPE_LABEL = { single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', calc: '计算题', code: '编程题' };
+    const BANK_TYPE_LABEL = TYPE_LABEL;
     const BANK_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F'];
     const anWeights = d.analytics.weights || { task: 40, signin: 30, progress: 30 };
     const weightHint = anWeights.exam
