@@ -445,6 +445,14 @@ async function ensureSchema() {
       KEY idx_wp_user (user_id, created_at),
       KEY idx_wp_user_status (user_id, status)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·学员错题重练卷（v0.0.22）'`,
+    `CREATE TABLE IF NOT EXISTS integration_wrong_removal (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      user_id INT NOT NULL,
+      question_hash CHAR(40) NOT NULL COMMENT '错题去重键的 SHA-1',
+      removed_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+      UNIQUE KEY uk_wrong_removal_user_hash (user_id, question_hash),
+      KEY idx_wrong_removal_user (user_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·学员手动移出错题本记录（v0.0.23）'`,
   ];
   for (const sql of tables) await pool.query(sql);
   // v0.0.7 迁移：project_id 允许为空（全主观题考试不建 SurveyKing 项目）；补主观题阅卷与切屏监测字段
@@ -2337,6 +2345,9 @@ async function buildStudentWrongBook(uid) {
   const masteryRows = await q(
     'SELECT question_hash, mastered, mastered_at FROM integration_wrong_mastery WHERE user_id=?', [uid]);
   const masteryMap = new Map(masteryRows.map((m) => [String(m.question_hash), m]));
+  const removalRows = await q(
+    'SELECT question_hash, removed_at FROM integration_wrong_removal WHERE user_id=?', [uid]);
+  const removalMap = new Map(removalRows.map((m) => [String(m.question_hash), m]));
 
   const decorated = [...items.values()].map(({ _ts, key, ...rest }) => {
     const id = crypto.createHash('sha1').update(key).digest('hex');
@@ -2356,9 +2367,16 @@ async function buildStudentWrongBook(uid) {
       _ts, _key: key,
     };
   });
+  // v0.0.23 手动移出错题本：移除时间不早于最近出错时间时隐藏；之后再次做错会自动回到错题本
+  let removedCount = 0;
+  const visibleDecorated = decorated.filter((it) => {
+    const rm = removalMap.get(it.id);
+    if (rm && rm.removed_at && wrongBookTime(rm.removed_at) >= it._ts) { removedCount += 1; return false; }
+    return true;
+  });
   // 待攻克排在前面，已掌握收在后面；同组内按最近出错时间倒序
-  decorated.sort((a, b) => (a.mastered ? 1 : 0) - (b.mastered ? 1 : 0) || b._ts - a._ts || a._key.localeCompare(b._key));
-  const itemsOut = decorated.map(({ _ts, _key, ...it }) => it);
+  visibleDecorated.sort((a, b) => (a.mastered ? 1 : 0) - (b.mastered ? 1 : 0) || b._ts - a._ts || a._key.localeCompare(b._key));
+  const itemsOut = visibleDecorated.map(({ _ts, _key, ...it }) => it);
   const quizWrong = itemsOut.filter((x) => x.latestSource && x.latestSource.kind === 'quiz').length;
   const examWrong = itemsOut.filter((x) => x.latestSource && x.latestSource.kind === 'exam').length;
   const masteredCount = itemsOut.filter((x) => x.mastered).length;
@@ -2380,7 +2398,7 @@ async function buildStudentWrongBook(uid) {
     summary: {
       totalWrong: itemsOut.length, pending, mastered: masteredCount, quizWrong, examWrong,
       lockedWrongCount, lockedQuizCount: lockedQuizzes.length,
-      reviewedQuizCount, reviewedExamCount, knowledgePoints,
+      reviewedQuizCount, reviewedExamCount, removed: removedCount, knowledgePoints,
     },
     lockedQuizzes,
     items: itemsOut,
@@ -2533,10 +2551,27 @@ app.get('/api/student/wrong-book/export.csv', auth('student'), asyncH(async (req
 }));
 
 app.get('/api/student/wrong-book/practices', auth('student'), asyncH(async (req, res) => {
+  let page = req.query.page == null || req.query.page === '' ? 1 : Number(req.query.page);
+  let pageSize = req.query.pageSize == null || req.query.pageSize === '' ? 20 : Number(req.query.pageSize);
+  if (!Number.isInteger(page) || page < 1) return res.status(400).json({ error: '页码不正确' });
+  if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 20) return res.status(400).json({ error: '每页数量需在 1–20 之间' });
+  const total = Number((await q1('SELECT COUNT(*) AS n FROM integration_wrong_practice WHERE user_id=?', [req.user.uid]))?.n || 0);
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  if (page > totalPages) page = totalPages;
   const rows = await q(
     `SELECT id, title, question_count, status, score, correct_count, submitted_at, created_at
-       FROM integration_wrong_practice WHERE user_id=? ORDER BY id DESC LIMIT 20`, [req.user.uid]);
-  res.json({ practices: rows.map(wrongPracticeListItem) });
+       FROM integration_wrong_practice WHERE user_id=? ORDER BY id DESC LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
+    [req.user.uid]);
+  res.json({ practices: rows.map(wrongPracticeListItem), total, page, pageSize, totalPages });
+}));
+
+// v0.0.23 删除本人一套重练记录（未交卷 / 已交卷均可删除，不影响错题本与掌握状态）
+app.delete('/api/student/wrong-book/practice/:id', auth('student'), asyncH(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(404).json({ error: '重练卷不存在' });
+  const r = await pool.query('DELETE FROM integration_wrong_practice WHERE id=? AND user_id=?', [id, req.user.uid]);
+  if (!r[0].affectedRows) return res.status(404).json({ error: '重练卷不存在' });
+  res.json({ ok: true, id });
 }));
 
 app.post('/api/student/wrong-book/practice', auth('student'), asyncH(async (req, res) => {
@@ -2671,6 +2706,167 @@ app.get('/api/student/wrong-book/practice/:id/export.csv', auth('student'), asyn
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="wrong-practice-${p.id}.csv"; filename*=UTF-8''${encodeURIComponent(fn)}`);
   res.send(csv);
+}));
+
+// ---- v0.0.23 错题手动移除与薄弱知识点趋势 ----
+app.delete('/api/student/wrong-book/:id', auth('student'), asyncH(async (req, res) => {
+  const uid = req.user.uid;
+  const id = String(req.params.id || '').trim().toLowerCase();
+  if (!/^[0-9a-f]{40}$/.test(id)) return res.status(400).json({ error: '错题编号不正确' });
+  const before = await buildStudentWrongBook(uid);
+  if (!before.items.some((x) => x.id === id)) return res.status(404).json({ error: '错题不存在或已经移除' });
+  await q(
+    `INSERT INTO integration_wrong_removal (user_id, question_hash, removed_at) VALUES (?,?,NOW(3))
+     ON DUPLICATE KEY UPDATE removed_at=NOW(3)`, [uid, id]);
+  res.json({ ok: true, ...(await buildStudentWrongBook(uid)) });
+}));
+
+function pickBestQuizAttempt(attempts) {
+  if (!attempts.length) return null;
+  return attempts.slice().sort((a, b) => Number(b.score) - Number(a.score) || Number(b.attemptNo) - Number(a.attemptNo))[0];
+}
+
+// 把一次答题记录拆成「知识点 × 对错」样本；随堂测验取每人最高分一次，正式考试取最高已批改一次，口径与学情一致
+async function collectKpSamples({ classId = null, studentUid = null } = {}) {
+  const classes = classId
+    ? await q('SELECT id, name FROM integration_class WHERE id=?', [classId])
+    : await q(
+      `SELECT DISTINCT c.id, c.name FROM integration_class c
+         JOIN integration_class_member m ON m.class_id=c.id WHERE m.user_id=? ORDER BY c.id`, [studentUid]);
+  const samples = [];
+  let ord = 0;
+  const pushSample = ({ name, correct, ts, studentId, studentName, eventKey }) => {
+    samples.push({
+      name: String(name || WRONG_BOOK_UNCLASSIFIED).trim() || WRONG_BOOK_UNCLASSIFIED,
+      correct: !!correct, ts: Number(ts) || 0, eventKey: String(eventKey || `ev:${ord}`),
+      studentId: studentId == null ? null : Number(studentId), studentName: studentName || '', _ord: ord++,
+    });
+  };
+  for (const cls of classes) {
+    const members = studentUid
+      ? [{ id: studentUid, name: '' }]
+      : await q(
+        `SELECT u.id, u.name FROM integration_class_member m JOIN users u ON u.id=m.user_id
+          WHERE m.class_id=? ORDER BY u.id`, [cls.id]);
+    const bankRows = await q('SELECT * FROM integration_question WHERE class_id=?', [cls.id]);
+    const kpLookup = buildQuestionKpLookup(bankRows.map(mapQuestionBankRow));
+    const quizRows = await q('SELECT * FROM integration_quiz WHERE class_id=? ORDER BY id', [cls.id]);
+    const examRows = await q("SELECT * FROM integration_exam WHERE class_id=? AND status <> 'draft' ORDER BY id", [cls.id]);
+    for (const m of members) {
+      for (const qrow of quizRows) {
+        const quiz = mapQuiz(qrow);
+        const best = pickBestQuizAttempt(await loadQuizAttempts(quiz.id, m.id));
+        if (!best) continue;
+        const answers = Array.isArray(best.answers) ? best.answers : [];
+        quiz.questions.forEach((qq, i) => {
+          const kp = resolveQuestionKp(qq, kpLookup) || WRONG_BOOK_UNCLASSIFIED;
+          pushSample({
+            name: kp, correct: quizAnswerIsCorrect(qq, answers[i]), ts: wrongBookTime(best.submittedAt),
+            studentId: m.id, studentName: m.name || '', eventKey: `quiz:${quiz.id}:${m.id}`,
+          });
+        });
+      }
+      for (const erow of examRows) {
+        const best = pickBestExamAttempt(await loadExamAttempts(erow.id, m.id));
+        if (!best) continue;
+        const questions = parseExamQuestions(erow);
+        const review = buildExamReview(questions, best);
+        for (const r of review) {
+          if (r.type === 'subjective' || r.pending) continue;
+          const opts = Array.isArray(r.options) ? r.options : [];
+          if (!opts.length) continue;
+          const kp = resolveQuestionKp({
+            type: r.type, stem: r.title || '', options: opts.map((o) => o.title), knowledgePoint: r.knowledgePoint || '',
+          }, kpLookup) || WRONG_BOOK_UNCLASSIFIED;
+          pushSample({
+            name: kp, correct: !!r.correct, ts: wrongBookTime(best.submittedAt),
+            studentId: m.id, studentName: m.name || '', eventKey: `exam:${erow.id}:${m.id}`,
+          });
+        }
+      }
+    }
+  }
+  return samples;
+}
+
+function summarizeKpSamples(samples) {
+  const grouped = new Map();
+  for (const smp of samples) {
+    if (!grouped.has(smp.name)) grouped.set(smp.name, []);
+    grouped.get(smp.name).push(smp);
+  }
+  const rows = [...grouped.entries()].map(([name, list]) => {
+    list.sort((a, b) => a.ts - b.ts || a._ord - b._ord);
+    const total = list.length;
+    const correct = list.filter((x) => x.correct).length;
+    // 趋势按「测评事件」而不是单道题计算：一次测验 / 考试里同一知识点的多道题合成一个事件，避免同卷题序被当成走势
+    const eventMap = new Map();
+    for (const x of list) {
+      if (!eventMap.has(x.eventKey)) eventMap.set(x.eventKey, { ts: x.ts, ord: x._ord, correct: 0, total: 0 });
+      const ev = eventMap.get(x.eventKey);
+      ev.correct += x.correct ? 1 : 0;
+      ev.total += 1;
+    }
+    const events = [...eventMap.values()].sort((a, b) => a.ts - b.ts || a.ord - b.ord);
+    const eventAccs = events.map((ev) => Math.round((ev.correct / Math.max(1, ev.total)) * 100));
+    const avgOf = (arr) => arr.length ? Math.round(arr.reduce((a, b) => a + b, 0) / arr.length) : null;
+    const recentAccuracy = avgOf(eventAccs.slice(-5));
+    const previousAccuracy = avgOf(eventAccs.slice(-10, -5));
+    const delta = previousAccuracy == null ? null : recentAccuracy - previousAccuracy;
+    const trend = previousAccuracy == null ? 'new' : (delta >= 10 ? 'up' : (delta <= -10 ? 'down' : 'flat'));
+    const ids = new Set(list.map((x) => x.studentId).filter((v) => v != null));
+    const wrongStudents = [...new Set(list.filter((x) => !x.correct && x.studentName).map((x) => x.studentName))];
+    return {
+      name, total, correct, wrong: total - correct, accuracy: total ? Math.round((correct / total) * 100) : 0,
+      recentAccuracy, previousAccuracy, delta, trend, assessmentCount: events.length,
+      studentCount: ids.size, wrongStudents, wrongStudentCount: wrongStudents.length,
+    };
+  });
+  // 最容易出错的排在最前；「未分类」放最后，提示优先补齐题库知识点
+  rows.sort((a, b) => {
+    const au = a.name === WRONG_BOOK_UNCLASSIFIED ? 1 : 0;
+    const bu = b.name === WRONG_BOOK_UNCLASSIFIED ? 1 : 0;
+    return au - bu || a.accuracy - b.accuracy || b.wrong - a.wrong || b.total - a.total || a.name.localeCompare(b.name, 'zh-CN');
+  });
+  return rows;
+}
+
+app.get('/api/student/wrong-book/weak-kps', auth('student'), asyncH(async (req, res) => {
+  const uid = req.user.uid;
+  const samples = await collectKpSamples({ studentUid: uid });
+  const knowledgePoints = summarizeKpSamples(samples);
+  const wb = await buildStudentWrongBook(uid);
+  const statMap = new Map((wb.summary.knowledgePoints || []).map((k) => [k.name, k]));
+  for (const k of knowledgePoints) {
+    const st = statMap.get(k.name);
+    k.pending = st ? st.pending : 0;
+    k.mastered = st ? st.mastered : 0;
+  }
+  // 学员视角：当前还有待攻克错题的知识点排前面，再按答对率从低到高；「未分类」放最后
+  knowledgePoints.sort((a, b) => {
+    const ap = a.pending > 0 ? 0 : 1;
+    const bp = b.pending > 0 ? 0 : 1;
+    const au = a.name === WRONG_BOOK_UNCLASSIFIED ? 1 : 0;
+    const bu = b.name === WRONG_BOOK_UNCLASSIFIED ? 1 : 0;
+    return ap - bp || au - bu || a.accuracy - b.accuracy || b.pending - a.pending || b.wrong - a.wrong || a.name.localeCompare(b.name, 'zh-CN');
+  });
+  res.json({
+    summary: { sampleCount: samples.length, knowledgePointCount: knowledgePoints.length },
+    knowledgePoints,
+  });
+}));
+
+app.get('/api/teacher/classes/:id/weak-kps', auth('teacher'), asyncH(async (req, res) => {
+  const classId = Number(req.params.id);
+  const own = await classOwnedBy(classId, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  const samples = await collectKpSamples({ classId });
+  const knowledgePoints = summarizeKpSamples(samples);
+  const studentCount = new Set(samples.map((x) => x.studentId).filter((v) => v != null)).size;
+  res.json({
+    summary: { sampleCount: samples.length, knowledgePointCount: knowledgePoints.length, studentCount },
+    knowledgePoints,
+  });
 }));
 
 app.get('/api/student/quizzes/:id', auth('student'), asyncH(async (req, res) => {

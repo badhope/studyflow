@@ -1027,13 +1027,22 @@
     const TYPE_LABEL = { single: '单选题', multiple: '多选题', judge: '判断题' };
     let d;
     let practices = [];
+    let practiceMeta = { page: 1, pageSize: 5, total: 0, totalPages: 1 };
+    let weakKps = [];
     try {
-      const [wb, pr] = await Promise.all([
+      const [wb, pr, wk] = await Promise.all([
         api('/api/student/wrong-book'),
-        api('/api/student/wrong-book/practices').catch(() => ({ practices: [] })),
+        api('/api/student/wrong-book/practices?page=1&pageSize=5').catch(() => ({ practices: [], total: 0, page: 1, pageSize: 5, totalPages: 1 })),
+        api('/api/student/wrong-book/weak-kps').catch(() => ({ knowledgePoints: [] })),
       ]);
       d = wb;
       practices = pr.practices || [];
+      practiceMeta = {
+        page: pr.page || 1, pageSize: pr.pageSize || 5,
+        total: pr.total == null ? practices.length : Number(pr.total),
+        totalPages: pr.totalPages || 1,
+      };
+      weakKps = wk.knowledgePoints || [];
     } catch (e) {
       if (state.me) appEl.innerHTML = `${topbar()}<main class="page"><button class="back-link" id="back-home">← 返回学员工作台</button><div class="card"><div class="empty">${esc(e.message)}</div></div></main>`;
       bindTopbar();
@@ -1042,6 +1051,27 @@
     }
     let statusFilter = 'all';
     let kpFilter = 'all';
+
+    const trendTag = (k) => {
+      const delta = Number(k.delta || 0);
+      if (k.trend === 'up') return `<span class="tag green">↑ 进步 +${delta}%</span>`;
+      if (k.trend === 'down') return `<span class="tag amber">↓ 需加强 ${delta}%</span>`;
+      if (k.trend === 'flat') return '<span class="tag grey">→ 持平</span>';
+      return '<span class="tag grey">首次统计</span>';
+    };
+    const loadPracticePage = async (page) => {
+      try {
+        const pr = await api(`/api/student/wrong-book/practices?page=${page}&pageSize=${practiceMeta.pageSize || 5}`);
+        const totalPages = pr.totalPages || 1;
+        if (page > totalPages) return loadPracticePage(totalPages);
+        practices = pr.practices || [];
+        practiceMeta = {
+          page: pr.page || page, pageSize: pr.pageSize || 5,
+          total: pr.total == null ? practices.length : Number(pr.total), totalPages,
+        };
+        paint();
+      } catch (e) { toast(e.message, 'error'); }
+    };
 
     const paint = () => {
       const { summary, lockedQuizzes = [], items = [] } = d;
@@ -1087,6 +1117,26 @@
         return true;
       });
 
+      const kpStatMap = new Map(kps.map((k) => [k.name, k]));
+      const trendRows = (weakKps || []).map((k) => {
+        const st = kpStatMap.get(k.name);
+        return { ...k, pending: st ? st.pending : (k.pending || 0), mastered: st ? st.mastered : (k.mastered || 0) };
+      });
+      const trendItem = (k) => `<div class="weak-kp-item">
+        <div class="weak-kp-row"><b>${esc(k.name)}</b>${trendTag(k)}</div>
+        <div class="weak-kp-barline"><div class="bar"><i class="weak-kp-fill ${k.accuracy < 60 ? 'low' : k.accuracy < 80 ? 'mid' : 'high'}" style="width:${k.accuracy}%"></i></div><b>${k.accuracy}%</b></div>
+        <div class="small muted">近 5 次测评答对率 ${k.recentAccuracy}%${k.previousAccuracy == null ? '' : ` · 之前 ${k.previousAccuracy}%`} · 累计错 ${k.wrong} 道${k.pending ? ` · 待攻克 ${k.pending} 道` : ''}</div>
+      </div>`;
+      const weakHtml = trendRows.length ? `
+        <section class="card weak-kp-card" aria-label="知识点掌握趋势">
+          <div class="weak-kp-head">
+            <div><div class="eyebrow">学情趋势</div><h2>知识点掌握进度</h2><p class="small muted">按最近 10 次测评比较近 5 次走势，答对率越低越要先补。</p></div>
+            <span class="tag grey">${trendRows.length} 个知识点</span>
+          </div>
+          <div class="weak-kp-list">${trendRows.slice(0, 4).map(trendItem).join('')}</div>
+          ${trendRows.length > 4 ? `<details class="weak-kp-more"><summary>查看另外 ${trendRows.length - 4} 个知识点</summary><div class="weak-kp-list">${trendRows.slice(4).map(trendItem).join('')}</div></details>` : ''}
+        </section>` : '';
+
       const cards = visible.map((it, idx) => {
         const src = it.latestSource || {};
         const mineIndexes = it.myIndexes || [];
@@ -1121,6 +1171,7 @@
           <div class="wrong-foot">
             <span class="small muted">${it.mastered ? '已掌握，仍可以随时回来复盘' : (src.kind === 'exam' ? '回到考试可看成绩单与逐题答案' : '回到测验可看逐题复盘与标准答案')}</span>
             <div class="wrong-actions">
+              <button class="link-btn wrong-remove-btn" type="button" data-wb-remove="${esc(it.id || '')}">移除这道题</button>
               <button class="btn small wb-master-btn ${it.mastered ? '' : 'wb-master-on'}" type="button" data-wb-mastery="${esc(it.id || '')}" data-wb-next="${it.mastered ? '0' : '1'}">${it.mastered ? '重新标为待攻克' : '✓ 标记已掌握'}</button>
               <a class="btn small primary" href="${esc(src.href || '#/student')}">回到原卷复盘 →</a>
             </div>
@@ -1152,19 +1203,27 @@
         </section>` : '';
       const recentHtml = practices.length ? `
         <section class="card wb-recent-card" aria-label="最近重练">
-          <div class="wb-recent-head"><h2>最近重练</h2><span class="small muted">最近 ${practices.length >= 5 ? 5 : practices.length} 套</span></div>
+          <div class="wb-recent-head"><h2>最近重练</h2><span class="small muted">共 ${practiceMeta.total} 套</span></div>
           <div class="wb-recent-list">
-            ${practices.slice(0, 5).map((p) => `
-              <a class="wb-recent-item" href="#/student/wrong-practice/${p.id}">
-                <span class="wb-recent-main">
-                  <b>${esc(p.title)}</b>
-                  <small>${p.questionCount} 道 · ${p.status === 'submitted' ? `${fmtDateTime(p.submittedAt)} 交卷` : `${fmtDateTime(p.createdAt)} 组卷`}</small>
-                </span>
-                <span class="wb-recent-side">
-                  ${p.status === 'submitted' ? `<span class="tag green">${p.score} 分</span><span class="small muted">答对 ${p.correctCount}/${p.questionCount}</span><span class="small wb-recent-go">查看结果 →</span>` : '<span class="tag amber">进行中</span><span class="small wb-recent-go">继续作答 →</span>'}
-                </span>
-              </a>`).join('')}
+            ${practices.map((p) => `
+              <div class="wb-recent-row">
+                <a class="wb-recent-item" href="#/student/wrong-practice/${p.id}">
+                  <span class="wb-recent-main">
+                    <b>${esc(p.title)}</b>
+                    <small>${p.questionCount} 道 · ${p.status === 'submitted' ? `${fmtDateTime(p.submittedAt)} 交卷` : `${fmtDateTime(p.createdAt)} 组卷`}</small>
+                  </span>
+                  <span class="wb-recent-side">
+                    ${p.status === 'submitted' ? `<span class="tag green">${p.score} 分</span><span class="small muted">答对 ${p.correctCount}/${p.questionCount}</span><span class="small wb-recent-go">查看结果 →</span>` : '<span class="tag amber">进行中</span><span class="small wb-recent-go">继续作答 →</span>'}
+                  </span>
+                </a>
+                <button class="btn small wb-recent-del" type="button" data-wp-del="${p.id}" data-wp-title="${esc(p.title)}">删除</button>
+              </div>`).join('')}
           </div>
+          ${practiceMeta.totalPages > 1 ? `<div class="wb-pager">
+            <button class="btn small" type="button" id="wb-page-prev" ${practiceMeta.page <= 1 ? 'disabled' : ''}>← 上一页</button>
+            <span class="wb-pager-info">第 ${practiceMeta.page} / ${practiceMeta.totalPages} 页</span>
+            <button class="btn small" type="button" id="wb-page-next" ${practiceMeta.page >= practiceMeta.totalPages ? 'disabled' : ''}>下一页 →</button>
+          </div>` : ''}
         </section>` : '';
 
       appEl.innerHTML = `${topbar()}
@@ -1185,6 +1244,7 @@
           </div>
           <div class="small muted wrongbook-sub">${summary.quizWrong} 道来自随堂测验 · ${summary.examWrong} 道来自正式考试${(summary.reviewedQuizCount || summary.reviewedExamCount) ? ` · 已复盘 ${summary.reviewedQuizCount} 场测验 / ${summary.reviewedExamCount} 场考试` : ''}</div>
           ${lockedHtml}
+          ${weakHtml}
           ${filtersHtml}
           ${practiceHtml}
           ${recentHtml}
@@ -1206,6 +1266,32 @@
           d = { summary: r.summary, lockedQuizzes: r.lockedQuizzes || [], items: r.items || [] };
           toast(next ? '已标记为已掌握，之后仍可回来复盘' : '已重新加入待攻克', 'ok');
           paint();
+        } catch (e) { toast(e.message, 'error'); btn.disabled = false; }
+      }));
+      $$('[data-wb-remove]').forEach((btn) => btn.addEventListener('click', async () => {
+        const id = btn.dataset.wbRemove;
+        if (!window.confirm('把这道题从错题本移除吗？以后在测验或考试里再错，它还会自动回来。')) return;
+        btn.disabled = true;
+        try {
+          const r = await api(`/api/student/wrong-book/${encodeURIComponent(id)}`, { method: 'DELETE' });
+          d = { summary: r.summary, lockedQuizzes: r.lockedQuizzes || [], items: r.items || [] };
+          toast('已从错题本移除，之后再做错会重新收进来', 'ok');
+          paint();
+        } catch (e) { toast(e.message, 'error'); btn.disabled = false; }
+      }));
+      const pagePrev = $('#wb-page-prev');
+      if (pagePrev) pagePrev.addEventListener('click', () => loadPracticePage(practiceMeta.page - 1));
+      const pageNext = $('#wb-page-next');
+      if (pageNext) pageNext.addEventListener('click', () => loadPracticePage(practiceMeta.page + 1));
+      $$('[data-wp-del]').forEach((btn) => btn.addEventListener('click', async () => {
+        const id = Number(btn.dataset.wpDel);
+        const title = btn.dataset.wpTitle || '这套重练记录';
+        if (!window.confirm(`删除「${title}」吗？删除后不能再查看这套重练卷，错题本不会受影响。`)) return;
+        btn.disabled = true;
+        try {
+          await api(`/api/student/wrong-book/practice/${id}`, { method: 'DELETE' });
+          toast('已删除这套重练记录', 'ok');
+          await loadPracticePage(practiceMeta.page);
         } catch (e) { toast(e.message, 'error'); btn.disabled = false; }
       }));
       const openPractice = $('#wb-open-practice');
@@ -3509,8 +3595,15 @@
   async function renderTeacherClass(id) {
     clearTimer();
     let d;
+    let weakKps = [];
     try {
-      [d] = await Promise.all([api(`/api/teacher/classes/${id}`), api('/api/teacher/courses').then((r) => { state.allCourses = r.courses; })]);
+      const [classData, , weakData] = await Promise.all([
+        api(`/api/teacher/classes/${id}`),
+        api('/api/teacher/courses').then((r) => { state.allCourses = r.courses; }),
+        api(`/api/teacher/classes/${id}/weak-kps`).catch(() => ({ knowledgePoints: [] })),
+      ]);
+      d = classData;
+      weakKps = weakData.knowledgePoints || [];
     } catch (e) {
       if (state.me) appEl.innerHTML = `${topbar()}<main class="page"><button class="back-link" id="back-home">← 返回工作台</button><div class="card"><div class="empty">${esc(e.message)}</div></div></main>`;
       const b = $('#back-home'); if (b) b.addEventListener('click', () => { location.hash = '#/teacher'; });
@@ -3548,6 +3641,28 @@
     const pendingExam = exams.reduce((a, z) => a + Number(z.pendingGradeCount || 0), 0);
     const pendingTotal = pendingHw + pendingExam;
     const highRiskCount = d.members.filter((m) => m.risk === 'high').length;
+    const kpTrendTag = (k) => {
+      const delta = Number(k.delta || 0);
+      if (k.trend === 'up') return `<span class="tag green">↑ 进步 +${delta}%</span>`;
+      if (k.trend === 'down') return `<span class="tag amber">↓ 需加强 ${delta}%</span>`;
+      if (k.trend === 'flat') return '<span class="tag grey">→ 持平</span>';
+      return '<span class="tag grey">首次统计</span>';
+    };
+    const weakKpItem = (k) => `<div class="weak-kp-item">
+      <div class="weak-kp-row"><b>${esc(k.name)}</b>${kpTrendTag(k)}</div>
+      <div class="weak-kp-barline"><div class="bar"><i class="weak-kp-fill ${k.accuracy < 60 ? 'low' : k.accuracy < 80 ? 'mid' : 'high'}" style="width:${k.accuracy}%"></i></div><b>${k.accuracy}%</b></div>
+      <div class="small muted">全班答对率 ${k.accuracy}% · 答错 ${k.wrong}/${k.total} 次 · ${k.wrongStudentCount} 人出错${(k.wrongStudents || []).length ? `（${(k.wrongStudents || []).slice(0, 3).map(esc).join('、')}${(k.wrongStudents || []).length > 3 ? ' 等' : ''}）` : ''}</div>
+    </div>`;
+    const weakCardHtml = `
+      <div class="card weak-kp-card" data-panel-card="learn" data-panel-order="2">
+        <div class="weak-kp-head">
+          <div><div class="eyebrow">学情趋势</div><h2>薄弱知识点</h2><p class="small muted">按全班每人最高分答卷统计，答对率越低越优先补；按最近 10 次测评比较近 5 次走势。</p></div>
+          ${weakKps.length ? `<span class="tag grey">${weakKps.length} 个知识点</span>` : ''}
+        </div>
+        ${weakKps.length ? `<div class="weak-kp-list">${weakKps.slice(0, 4).map(weakKpItem).join('')}</div>
+          ${weakKps.length > 4 ? `<details class="weak-kp-more"><summary>查看另外 ${weakKps.length - 4} 个知识点</summary><div class="weak-kp-list">${weakKps.slice(4).map(weakKpItem).join('')}</div></details>` : ''}`
+          : '<div class="empty weak-kp-empty"><div class="big">◌</div>完成随堂测验或正式考试后，这里会按知识点显示班级的薄弱项与走势</div>'}
+      </div>`;
 
     appEl.innerHTML = `
     ${topbar()}
@@ -3601,7 +3716,9 @@
             <div class="small muted mt8">预警规则：任务点 &lt; 50%、签到 &lt; 50%（至少 2 次签到）、课程进度 &lt; 30% 或零学习时长、已批改考试平均 &lt; 40 分为「重点关注」；任务点 &lt; 80%、签到 &lt; 70%、进度 &lt; 60%、考试平均 &lt; 60 分为「需要关注」。考试平均分按百分制折算，待批改考试暂不计入。<br/>${weightHint}</div>
           </div>
 
-          <div class="card" data-panel-card="learn" data-panel-order="2">
+          ${weakCardHtml}
+
+          <div class="card" data-panel-card="learn" data-panel-order="3">
             <div class="card-head">
               <h2>班级学员 <span class="muted small" style="font-family:var(--sans)">${memberTotal}</span></h2>
               <button class="btn small primary" id="add-member-btn">＋ 添加学员</button>
@@ -3912,7 +4029,7 @@
             </div>` : ''}
           </div>
 
-          <div class="card" data-panel-card="learn" data-panel-order="3">
+          <div class="card" data-panel-card="learn" data-panel-order="4">
             <div class="card-head"><h2>学情动态</h2><span class="hint">最近 12 条</span></div>
             ${feedHtml(d.events.slice(0, 12))}
           </div>

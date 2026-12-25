@@ -1928,3 +1928,51 @@ textarea.input { line-height: 1.8; }
   .wp-score { min-width: 100px; }
   .wp-score b { font-size: 36px; }
 }
+
+/* v0.0.23 错题手动移除、重练记录分页与删除、薄弱知识点趋势 */
+.weak-kp-card { padding: 22px 24px; margin-bottom: 22px; }
+.weak-kp-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; margin-bottom: 14px; }
+.weak-kp-head .eyebrow { margin-bottom: 4px; }
+.weak-kp-head h2 { font-family: var(--serif); font-size: 22px; margin: 0 0 6px; line-height: 1.4; }
+.weak-kp-head p { margin: 0; line-height: 1.75; }
+.weak-kp-head > .tag { flex: none; margin-top: 2px; }
+.weak-kp-list { display: flex; flex-direction: column; gap: 14px; }
+.weak-kp-item { padding-top: 14px; border-top: 1px dashed var(--line); }
+.weak-kp-item:first-child { padding-top: 0; border-top: 0; }
+.weak-kp-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.weak-kp-row b { font-size: 17px; line-height: 1.55; }
+.weak-kp-barline { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; }
+.weak-kp-barline .bar { flex: 1; height: 12px; border-radius: 999px; background: #edf1ec; overflow: hidden; }
+.weak-kp-barline .bar i { display: block; height: 100%; border-radius: 999px; background: var(--primary); }
+.weak-kp-barline .bar i.low { background: #d97757; }
+.weak-kp-barline .bar i.mid { background: #d8a53c; }
+.weak-kp-barline .bar i.high { background: #5c9b66; }
+.weak-kp-barline > b { flex: none; min-width: 48px; text-align: right; font-family: var(--serif); font-size: 18px; }
+.weak-kp-item .small { line-height: 1.7; }
+.weak-kp-more { margin-top: 14px; }
+.weak-kp-more summary { cursor: pointer; font-size: 14.5px; font-weight: 600; color: var(--primary-strong); padding: 8px 0; }
+.weak-kp-more .weak-kp-list { margin-top: 6px; }
+.weak-kp-empty { padding: 20px 10px; }
+.wrong-remove-btn { color: var(--muted); font-size: 13.5px; padding: 8px 4px; }
+.wrong-remove-btn:hover { color: var(--red); }
+.wb-recent-row { display: flex; align-items: center; gap: 10px; border-top: 1px dashed var(--line); padding: 12px 0; }
+.wb-recent-row:first-child { border-top: 0; padding-top: 4px; }
+.wb-recent-row .wb-recent-item { flex: 1; min-width: 0; border-top: 0; padding: 0; }
+.wb-recent-del { flex: none; color: var(--muted); min-height: 38px; }
+.wb-recent-del:hover { color: var(--red); border-color: #e6b8b2; background: #fdf5f4; }
+.wb-pager { display: flex; justify-content: center; align-items: center; gap: 14px; margin-top: 14px; padding-top: 14px; border-top: 1px dashed var(--line); }
+.wb-pager .btn { min-height: 40px; }
+.wb-pager-info { font-size: 14.5px; color: var(--muted); white-space: nowrap; }
+
+@media (max-width: 640px) {
+  .weak-kp-card { padding: 18px 16px; margin-bottom: 18px; }
+  .weak-kp-head { flex-direction: column; gap: 8px; }
+  .weak-kp-head h2 { font-size: 20px; }
+  .weak-kp-row b { font-size: 16px; }
+  .weak-kp-barline > b { font-size: 17px; }
+  .wrong-actions .wrong-remove-btn { width: 100%; text-align: center; }
+  .wb-recent-row { flex-direction: column; align-items: stretch; gap: 6px; }
+  .wb-recent-del { align-self: flex-end; min-height: 40px; }
+  .wb-pager { gap: 8px; flex-wrap: wrap; }
+  .wb-pager .btn { min-height: 42px; }
+}
