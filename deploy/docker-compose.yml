@@ -34,6 +34,7 @@ services:
       MYSQL_DATABASE: playedu
     volumes:
       - mysql-data:/var/lib/mysql
+      - ./mysql/init:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
       interval: 10s
@@ -194,9 +195,17 @@ services:
     profiles: ["core"]
     image: surveyking/surveyking:${SURVEYKING_TAG:-v1.13.2}
     restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
     environment:
       TZ: ${TZ:-Asia/Shanghai}
       JAVA_OPTS: ${SURVEYKING_JAVA_OPTS:--Xms256m -Xmx768m}
+      # v0.0.24 生产化：SurveyKing 改用 MySQL（不再依赖内置 H2 文件库）
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/surveyking?rewriteBatchedStatements=true&useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+      SPRING_DATASOURCE_USERNAME: root
+      SPRING_DATASOURCE_PASSWORD: ${MYSQL_ROOT_PASSWORD:?请在 deploy/.env 中设置 MYSQL_ROOT_PASSWORD}
+      SPRING_DATASOURCE_DRIVER_CLASS_NAME: com.mysql.cj.jdbc.Driver
     ports:
       - "${SURVEYKING_PORT:-1991}:1991"
     volumes:
@@ -251,6 +260,29 @@ services:
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
       - ./nginx/index.html:/usr/share/nginx/html/index.html:ro
+    logging: *default-logging
+
+  # 生产 HTTPS 网关（v0.0.24）：把 SITE_DOMAIN 与 *.SITE_DOMAIN 收口到 HTTPS，HTTP 自动跳转
+  # 用法：docker compose --profile core --profile tls up -d（证书放 deploy/nginx/certs 或 TLS_CERT_DIR）
+  gateway-tls:
+    profiles: ["tls"]
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      SITE_DOMAIN: ${SITE_DOMAIN:-study.example.com}
+    ports:
+      - "${TLS_HTTP_PORT:-80}:80"
+      - "${TLS_HTTPS_PORT:-443}:443"
+    volumes:
+      - ./nginx/prod.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ${TLS_CERT_DIR:-./nginx/certs}:/etc/nginx/certs:ro
+      - ./nginx/index.html:/usr/share/nginx/html/index.html:ro
+    depends_on:
+      - integration
+      - playedu
+      - surveyking
+      - kkfileview
     logging: *default-logging
 
 volumes:

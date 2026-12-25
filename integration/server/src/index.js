@@ -836,12 +836,55 @@ async function computeClassAnalytics(classId) {
 // ---- v0.0.10 随堂测验 2.0：多题型 / 题库 / 选项乱序 / 多次作答取最高分 ----
 const QUIZ_TYPES = new Set(['single', 'multiple', 'judge']);
 const QUIZ_TYPE_LABEL = { single: '单选题', multiple: '多选题', judge: '判断题' };
+// v0.0.24 正式考试与班级题库新增：填空 / 计算（本地自动判分）、编程（教师人工阅卷）
+const QUESTION_TYPES = new Set(['single', 'multiple', 'judge', 'fill', 'calc', 'code']);
+const QUESTION_TYPE_LABEL = { single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', calc: '计算题', code: '编程题', subjective: '简答题' };
+const EXAM_SK_TYPES = new Set(['single', 'multiple', 'judge']);
+const EXAM_LOCAL_AUTO_TYPES = new Set(['fill', 'calc']);
+const EXAM_MANUAL_TYPES = new Set(['subjective', 'code']);
+const CALC_DEFAULT_TOLERANCE = 0.01;
+
+function normalizeTextAnswer(v) {
+  return String(v == null ? '' : v).trim().replace(/\s+/g, ' ').toLowerCase();
+}
+function normalizeAcceptedAnswers(raw) {
+  let arr;
+  if (Array.isArray(raw)) arr = raw;
+  else if (raw == null) arr = [];
+  else arr = String(raw).split(/\|/);
+  return [...new Set(arr.map((x) => String(x == null ? '' : x).trim()).filter(Boolean))];
+}
+function examLocalAutoCorrect(qq, raw) {
+  if (qq.type === 'fill') {
+    const mine = normalizeTextAnswer(raw);
+    if (!mine) return false;
+    const accepted = normalizeAcceptedAnswers(qq.acceptedAnswers && qq.acceptedAnswers.length ? qq.acceptedAnswers : qq.answer);
+    return accepted.some((a) => normalizeTextAnswer(a) === mine);
+  }
+  if (qq.type === 'calc') {
+    const text = String(raw == null ? '' : raw).trim();
+    if (!text || !/^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i.test(text)) return false;
+    const mine = Number(text);
+    const ans = Number(qq.answer);
+    const tol = Math.max(0, Number(qq.tolerance == null ? CALC_DEFAULT_TOLERANCE : qq.tolerance));
+    return Number.isFinite(mine) && Number.isFinite(ans) && Math.abs(mine - ans) <= tol + 1e-9;
+  }
+  return false;
+}
+function examReferenceText(qq) {
+  if (qq.type === 'fill') return (qq.acceptedAnswers && qq.acceptedAnswers.length ? qq.acceptedAnswers : normalizeAcceptedAnswers(qq.answer)).join(' / ');
+  if (qq.type === 'calc') return `${qq.answer}（允许误差 ±${qq.tolerance == null ? CALC_DEFAULT_TOLERANCE : qq.tolerance}）`;
+  return qq.referenceAnswer || '';
+}
 
 function normalizeStoredQuestion(raw) {
   const q = raw && typeof raw === 'object' ? raw : {};
-  const type = QUIZ_TYPES.has(q.type) ? q.type : 'single';
+  const type = QUESTION_TYPES.has(q.type) ? q.type : 'single';
   let options = Array.isArray(q.options) ? q.options.map((o) => String(o == null ? '' : o)) : [];
   let answer = q.answer;
+  let acceptedAnswers = [];
+  let tolerance = CALC_DEFAULT_TOLERANCE;
+  let referenceAnswer = String(q.referenceAnswer || q.answerText || (type === 'code' && typeof answer === 'string' ? answer : ''));
   if (type === 'judge') {
     options = ['正确', '错误'];
     const n = Array.isArray(answer) ? Number(answer[0]) : Number(answer);
@@ -849,11 +892,26 @@ function normalizeStoredQuestion(raw) {
   } else if (type === 'multiple') {
     const arr = Array.isArray(answer) ? answer : (answer == null ? [] : [answer]);
     answer = [...new Set(arr.map(Number).filter((n) => Number.isInteger(n)))].sort((a, b) => a - b);
+  } else if (type === 'fill') {
+    options = [];
+    acceptedAnswers = normalizeAcceptedAnswers(q.acceptedAnswers && q.acceptedAnswers.length ? q.acceptedAnswers : answer);
+    answer = acceptedAnswers[0] || '';
+  } else if (type === 'calc') {
+    options = [];
+    const obj = answer && typeof answer === 'object' && !Array.isArray(answer) ? answer : null;
+    const n = Number(obj ? obj.value : answer);
+    answer = Number.isFinite(n) ? n : 0;
+    const rawT = q.tolerance != null ? q.tolerance : (obj ? obj.tolerance : undefined);
+    const t = Number(rawT == null ? CALC_DEFAULT_TOLERANCE : rawT);
+    tolerance = Number.isFinite(t) && t >= 0 ? t : CALC_DEFAULT_TOLERANCE;
+  } else if (type === 'code') {
+    options = [];
+    answer = null;
   } else {
     answer = Number(answer);
   }
   return {
-    ...q, type, stem: String(q.stem || ''), options, answer,
+    ...q, type, stem: String(q.stem || ''), options, answer, acceptedAnswers, tolerance, referenceAnswer,
     analysis: String(q.analysis || ''),
     knowledgePoint: String(q.knowledgePoint || '').trim().slice(0, 40),
   };
@@ -862,11 +920,31 @@ function normalizeStoredQuestion(raw) {
 function normalizeQuestionItem(it, label = '题目') {
   const src = it && typeof it === 'object' ? it : {};
   const type = String(src.type || 'single').trim();
-  if (!QUIZ_TYPES.has(type)) return { error: `${label}题型不支持` };
+  if (!QUESTION_TYPES.has(type)) return { error: `${label}题型不支持` };
   const stem = String(src.stem || '').trim().slice(0, 300);
   if (!stem) return { error: `${label}缺少题干` };
   const analysis = String(src.analysis || '').trim().slice(0, 500);
   const knowledgePoint = String(src.knowledgePoint || '').trim().slice(0, 40);
+  if (type === 'fill') {
+    const acceptedAnswers = normalizeAcceptedAnswers(src.acceptedAnswers && src.acceptedAnswers.length ? src.acceptedAnswers : src.answer);
+    if (!acceptedAnswers.length) return { error: `${label}至少填写 1 个可接受答案` };
+    if (acceptedAnswers.length > 5) return { error: `${label}最多填写 5 个可接受答案` };
+    if (acceptedAnswers.some((x) => x.length > 120)) return { error: `${label}单个可接受答案最多 120 字` };
+    return { question: { type, stem, options: [], answer: acceptedAnswers, acceptedAnswers, tolerance: CALC_DEFAULT_TOLERANCE, referenceAnswer: acceptedAnswers[0], analysis, knowledgePoint } };
+  }
+  if (type === 'calc') {
+    const rawAns = String(src.answer == null ? '' : src.answer).trim();
+    const answer = Number(rawAns);
+    if (rawAns === '' || !Number.isFinite(answer)) return { error: `${label}请填写正确的数值答案` };
+    const rawTol = src.tolerance == null || src.tolerance === '' ? CALC_DEFAULT_TOLERANCE : Number(src.tolerance);
+    if (!Number.isFinite(rawTol) || rawTol < 0 || rawTol > 1000000) return { error: `${label}允许误差需为 0–1000000 的数值` };
+    const tolR = Math.round(rawTol * 1e6) / 1e6;
+    return { question: { type, stem, options: [], answer: { value: answer, tolerance: tolR }, acceptedAnswers: [], tolerance: tolR, referenceAnswer: '', analysis, knowledgePoint } };
+  }
+  if (type === 'code') {
+    const referenceAnswer = String(src.referenceAnswer || src.answerText || '').trim().slice(0, 2000);
+    return { question: { type, stem, options: [], answer: referenceAnswer, acceptedAnswers: [], tolerance: CALC_DEFAULT_TOLERANCE, referenceAnswer, analysis, knowledgePoint } };
+  }
   if (type === 'judge') {
     let answer;
     const raw = src.answer;
@@ -896,8 +974,8 @@ function normalizeQuestionItem(it, label = '题目') {
 }
 
 function questionTypeCounts(questions) {
-  const out = { single: 0, multiple: 0, judge: 0 };
-  for (const q of questions || []) out[QUIZ_TYPES.has(q.type) ? q.type : 'single'] += 1;
+  const out = { single: 0, multiple: 0, judge: 0, fill: 0, calc: 0, code: 0 };
+  for (const q of questions || []) out[QUESTION_TYPES.has(q.type) ? q.type : 'single'] += 1;
   return out;
 }
 
@@ -905,7 +983,9 @@ function mapQuestionBankRow(row) {
   let options = row.options;
   if (typeof options === 'string') options = safeJson(options) || [];
   let answer = row.answer;
-  if (typeof answer === 'string' && /^[\[0-9]/.test(answer.trim())) answer = safeJson(answer);
+  if (typeof answer === 'string' && /^[\[{"]/.test(answer.trim())) {
+    try { answer = JSON.parse(answer); } catch { /* 保持原字符串 */ }
+  }
   const q = normalizeStoredQuestion({ type: row.type, stem: row.stem, options, answer, analysis: row.analysis, knowledgePoint: row.knowledge_point || '' });
   return {
     id: row.id, classId: row.class_id, ...q,
@@ -994,15 +1074,25 @@ function buildExamReview(questions, attempt) {
   const detail = attempt.questionScore || {};
   const pendingGrade = !!attempt.pendingGrade;
   return questions.map((qq) => {
-    if (qq.type === 'subjective') {
+    if (EXAM_MANUAL_TYPES.has(qq.type)) {
       const rawText = typeof answers[qq.id] === 'string' ? answers[qq.id] : '';
       const graded = !pendingGrade && detail[qq.id] != null && Number.isFinite(Number(detail[qq.id]));
       const got = graded ? Math.round(Number(detail[qq.id]) * 100) / 100 : null;
       return {
-        id: qq.id, type: 'subjective', title: qq.title, score: qq.score, analysis: graded ? (qq.analysis || '') : '',
+        id: qq.id, type: qq.type, title: qq.title, score: qq.score, analysis: graded ? (qq.analysis || '') : '',
         knowledgePoint: qq.knowledgePoint || '',
         options: [], myOptionIds: [], myText: rawText, referenceAnswer: graded ? (qq.referenceAnswer || '') : '',
         gotScore: got, pending: pendingGrade && !graded, graded, correct: graded && got >= qq.score,
+      };
+    }
+    if (EXAM_LOCAL_AUTO_TYPES.has(qq.type)) {
+      const rawText = typeof answers[qq.id] === 'string' ? answers[qq.id] : (answers[qq.id] == null ? '' : String(answers[qq.id]));
+      const ok = examLocalAutoCorrect(qq, rawText);
+      return {
+        id: qq.id, type: qq.type, title: qq.title, score: qq.score, analysis: qq.analysis || '',
+        knowledgePoint: qq.knowledgePoint || '',
+        options: [], myOptionIds: [], myText: rawText, referenceAnswer: examReferenceText(qq),
+        gotScore: ok ? Number(qq.score) : 0, pending: false, graded: true, correct: ok,
       };
     }
     const myIds = Array.isArray(answers[qq.id]) ? answers[qq.id] : [];
@@ -1426,7 +1516,7 @@ async function skPublic(path, body) {
 
 function buildSkExamSchema({ title, description, questions }) {
   const attr = (o) => o;
-  const objective = questions.filter((qq) => qq.type !== 'subjective');
+  const objective = questions.filter((qq) => EXAM_SK_TYPES.has(qq.type));
   return {
     id: 'root',
     title,
@@ -1479,7 +1569,7 @@ function buildSkExamSetting(status) {
 
 async function skCreateExamProject({ title, description, questions, publish }) {
   // 全主观题考试不依赖 SurveyKing：本地托管、教师人工阅卷
-  if (!questions.some((qq) => qq.type !== 'subjective')) return null;
+  if (!questions.some((qq) => EXAM_SK_TYPES.has(qq.type))) return null;
   const schema = buildSkExamSchema({ title, description, questions });
   const setting = buildSkExamSetting(publish);
   const data = await skRequest('/api/project/create', {
@@ -1510,7 +1600,7 @@ function normalizeExamQuestions(raw) {
     const it = raw[i] || {};
     const no = i + 1;
     const type = String(it.type || 'single');
-    if (!['single', 'multiple', 'judge', 'subjective'].includes(type)) return { error: `第 ${no} 题题型不支持（仅支持单选、多选、判断、简答）` };
+    if (!['single', 'multiple', 'judge', 'subjective', 'fill', 'calc', 'code'].includes(type)) return { error: `第 ${no} 题题型不支持（支持单选、多选、判断、填空、计算、简答、编程）` };
     const title = String(it.title || it.stem || '').trim().slice(0, 300);
     if (!title) return { error: `第 ${no} 题缺少题干` };
     const score = Number(it.score);
@@ -1520,6 +1610,28 @@ function normalizeExamQuestions(raw) {
     if (type === 'subjective') {
       const referenceAnswer = String(it.referenceAnswer || it.answerText || '').trim().slice(0, 1000);
       out.push({ id: `q_${prefix}_${no}`, type, title, score, analysis, knowledgePoint, options: [], referenceAnswer });
+      continue;
+    }
+    if (type === 'code') {
+      const referenceAnswer = String(it.referenceAnswer || it.answerText || '').trim().slice(0, 2000);
+      out.push({ id: `q_${prefix}_${no}`, type, title, score, analysis, knowledgePoint, options: [], referenceAnswer });
+      continue;
+    }
+    if (type === 'fill') {
+      const acceptedAnswers = normalizeAcceptedAnswers(it.acceptedAnswers && it.acceptedAnswers.length ? it.acceptedAnswers : it.answer);
+      if (!acceptedAnswers.length) return { error: `第 ${no} 题至少填写 1 个可接受答案` };
+      if (acceptedAnswers.length > 5) return { error: `第 ${no} 题最多填写 5 个可接受答案` };
+      if (acceptedAnswers.some((x) => x.length > 120)) return { error: `第 ${no} 题单个可接受答案最多 120 字` };
+      out.push({ id: `q_${prefix}_${no}`, type, title, score, analysis, knowledgePoint, options: [], acceptedAnswers, referenceAnswer: acceptedAnswers[0] });
+      continue;
+    }
+    if (type === 'calc') {
+      const rawAns = String(it.answer == null ? '' : it.answer).trim();
+      const answer = Number(rawAns);
+      if (rawAns === '' || !Number.isFinite(answer)) return { error: `第 ${no} 题请填写正确的数值答案` };
+      const rawTol = it.tolerance == null || it.tolerance === '' ? CALC_DEFAULT_TOLERANCE : Number(it.tolerance);
+      if (!Number.isFinite(rawTol) || rawTol < 0 || rawTol > 1000000) return { error: `第 ${no} 题允许误差需为 0–1000000 的数值` };
+      out.push({ id: `q_${prefix}_${no}`, type, title, score, analysis, knowledgePoint, options: [], answer, tolerance: Math.round(rawTol * 1e6) / 1e6, referenceAnswer: '' });
       continue;
     }
 
@@ -1582,6 +1694,9 @@ function normalizeExamDrawRules(raw) {
 function bankQuestionToExamInput(q, score) {
   const analysis = q.analysis || '';
   const knowledgePoint = q.knowledgePoint || '';
+  if (q.type === 'fill') return { type: 'fill', title: q.stem, score, analysis, knowledgePoint, acceptedAnswers: q.acceptedAnswers || normalizeAcceptedAnswers(q.answer) };
+  if (q.type === 'calc') return { type: 'calc', title: q.stem, score, analysis, knowledgePoint, answer: Number(q.answer), tolerance: q.tolerance == null ? CALC_DEFAULT_TOLERANCE : Number(q.tolerance) };
+  if (q.type === 'code') return { type: 'code', title: q.stem, score, analysis, knowledgePoint, referenceAnswer: q.referenceAnswer || '' };
   if (q.type === 'judge') {
     return { type: 'judge', title: q.stem, score, analysis, knowledgePoint, answer: Number(q.answer) };
   }
@@ -1610,6 +1725,10 @@ const mapExam = (row, extra = {}) => ({
   projectId: row.project_id,
   questionCount: Number(row.question_count || 0),
   subjectiveCount: parseExamQuestions(row).filter((qq) => qq.type === 'subjective').length,
+  codeCount: parseExamQuestions(row).filter((qq) => qq.type === 'code').length,
+  manualCount: parseExamQuestions(row).filter((qq) => EXAM_MANUAL_TYPES.has(qq.type)).length,
+  fillCount: parseExamQuestions(row).filter((qq) => qq.type === 'fill').length,
+  calcCount: parseExamQuestions(row).filter((qq) => qq.type === 'calc').length,
   totalScore: Number(row.total_score || 0),
   passScore: Number(row.pass_score || 0),
   maxAttempts: row.max_attempts == null ? 1 : Number(row.max_attempts),
@@ -2320,7 +2439,7 @@ async function buildStudentWrongBook(uid) {
     const questions = parseExamQuestions(row);
     const review = buildExamReview(questions, best);
     review.forEach((r) => {
-      if (r.type === 'subjective' || r.correct || r.pending) return;
+      if (!EXAM_SK_TYPES.has(r.type) || r.correct || r.pending) return;
       const opts = Array.isArray(r.options) ? r.options : [];
       const correctIndexes = opts.map((o, i) => (o.correct ? i : -1)).filter((i) => i >= 0);
       const myIndexes = (r.myOptionIds || [])
@@ -2772,9 +2891,8 @@ async function collectKpSamples({ classId = null, studentUid = null } = {}) {
         const questions = parseExamQuestions(erow);
         const review = buildExamReview(questions, best);
         for (const r of review) {
-          if (r.type === 'subjective' || r.pending) continue;
+          if (r.pending) continue;
           const opts = Array.isArray(r.options) ? r.options : [];
-          if (!opts.length) continue;
           const kp = resolveQuestionKp({
             type: r.type, stem: r.title || '', options: opts.map((o) => o.title), knowledgePoint: r.knowledgePoint || '',
           }, kpLookup) || WRONG_BOOK_UNCLASSIFIED;
@@ -3010,7 +3128,10 @@ function publicExamQuestions(questions, shuffleCtx = null) {
       options = examOptionDisplayOrder(shuffleCtx.examId, shuffleCtx.userId, shuffleCtx.attemptNo, i, options.length)
         .map((idx) => options[idx]);
     }
-    return { id: qq.id, type: qq.type, title: qq.title, score: qq.score, options };
+    return {
+      id: qq.id, type: qq.type, title: qq.title, score: qq.score, options,
+      ...(qq.type === 'calc' ? { tolerance: Number(qq.tolerance == null ? CALC_DEFAULT_TOLERANCE : qq.tolerance) } : {}),
+    };
   });
 }
 
@@ -3191,9 +3312,16 @@ app.post('/api/student/exams/:id/submit', auth('student'), asyncH(async (req, re
   for (let i = 0; i < questions.length; i++) {
     const qq = questions[i];
     const raw = rawAns[qq.id];
-    if (qq.type === 'subjective') {
+    if (qq.type === 'subjective' || qq.type === 'code') {
       const text = typeof raw === 'string' ? raw.trim() : '';
-      if (text.length > 2000) return res.status(400).json({ error: `第 ${i + 1} 题作答过长（最多 2000 字）` });
+      const limit = qq.type === 'code' ? 5000 : 2000;
+      if (text.length > limit) return res.status(400).json({ error: `第 ${i + 1} 题作答过长（最多 ${limit} 字）` });
+      if (text) normalized[qq.id] = text;
+      continue;
+    }
+    if (qq.type === 'fill' || qq.type === 'calc') {
+      const text = typeof raw === 'string' ? raw.trim() : (raw == null ? '' : String(raw).trim());
+      if (text.length > 200) return res.status(400).json({ error: `第 ${i + 1} 题作答过长（最多 200 字）` });
       if (text) normalized[qq.id] = text;
       continue;
     }
@@ -3220,13 +3348,15 @@ app.post('/api/student/exams/:id/submit', auth('student'), asyncH(async (req, re
     }
   }
 
-  const objectiveQuestions = questions.filter((qq) => qq.type !== 'subjective');
-  const subjectiveQuestions = questions.filter((qq) => qq.type === 'subjective');
-  const hasSubjective = subjectiveQuestions.length > 0;
-  let objectiveScore = 0;
+  const skQuestions = questions.filter((qq) => EXAM_SK_TYPES.has(qq.type));
+  const localAutoQuestions = questions.filter((qq) => EXAM_LOCAL_AUTO_TYPES.has(qq.type));
+  const manualQuestions = questions.filter((qq) => EXAM_MANUAL_TYPES.has(qq.type));
+  const hasManual = manualQuestions.length > 0;
+  let skScore = 0;
+  let localAutoScore = 0;
   let answerId = null;
   let questionScore = {};
-  if (objectiveQuestions.length) {
+  if (skQuestions.length) {
     if (!row.project_id) return res.status(502).json({ error: '交卷失败：本场考试未绑定考试引擎项目' });
     let skRes;
     try {
@@ -3236,16 +3366,24 @@ app.post('/api/student/exams/:id/submit', auth('student'), asyncH(async (req, re
     }
     if (!skRes || skRes.examScore == null) return res.status(502).json({ error: '交卷失败：考试引擎未返回成绩' });
     const objRaw = Number(skRes.examScore);
-    objectiveScore = Number.isFinite(objRaw) ? Math.round(objRaw * 100) / 100 : 0;
+    skScore = Number.isFinite(objRaw) ? Math.round(objRaw * 100) / 100 : 0;
     answerId = skRes.answerId || null;
     questionScore = skRes.questionScore && typeof skRes.questionScore === 'object' ? { ...skRes.questionScore } : {};
   } else {
-    // 全主观题：不经过 SurveyKing，由教师在工作台人工阅卷
+    // 没有 SurveyKing 客观题：填空 / 计算在本地判分，简答 / 编程由教师人工阅卷
     answerId = 'local_' + crypto.randomBytes(8).toString('hex');
   }
+  for (const qq of localAutoQuestions) {
+    const ok = examLocalAutoCorrect(qq, normalized[qq.id]);
+    const got = ok ? Number(qq.score) : 0;
+    questionScore[qq.id] = got;
+    localAutoScore += got;
+  }
+  localAutoScore = Math.round(localAutoScore * 100) / 100;
+  const objectiveScore = Math.round((skScore + localAutoScore) * 100) / 100;
   const detail = { ...questionScore };
-  for (const qq of subjectiveQuestions) detail[qq.id] = null;
-  const pendingGrade = hasSubjective;
+  for (const qq of manualQuestions) detail[qq.id] = null;
+  const pendingGrade = hasManual;
   const totalScore = Number(row.total_score || 0);
   const passScore = Number(row.pass_score || 0);
   const score = objectiveScore; // 主观题未批改前只记客观题得分；批改后回写总分
@@ -3277,7 +3415,7 @@ app.post('/api/student/exams/:id/submit', auth('student'), asyncH(async (req, re
   const canRetake = maxAttempts === 0 || attemptsUsed < maxAttempts;
   await addEvent({
     userId: uid, role: 'student', classId: row.class_id, courseId: row.course_id || null, eventType: 'exam_submit',
-    payload: { examId: row.id, title: row.title, attemptNo, score, objectiveScore, totalScore, passed, pendingGrade, answerId, switchCount, isBest, bestScore, attemptsUsed },
+    payload: { examId: row.id, title: row.title, attemptNo, score, objectiveScore, localAutoScore, totalScore, passed, pendingGrade, answerId, switchCount, isBest, bestScore, attemptsUsed },
   });
   res.json({
     ok: true, id: insertId, attemptNo, score, objectiveScore, subjectiveScore: 0, totalScore, passScore,
@@ -3821,6 +3959,7 @@ function normalizeQuestions(raw) {
   for (let i = 0; i < raw.length; i++) {
     const r = normalizeQuestionItem(raw[i], `第 ${i + 1} 题`);
     if (r.error) return r;
+    if (!QUIZ_TYPES.has(r.question.type)) return { error: `第 ${i + 1} 题：随堂测验目前支持单选、多选、判断题；填空 / 计算 / 编程题可在正式考试中使用` };
     out.push(r.question);
   }
   return { questions: out };
@@ -3916,8 +4055,8 @@ app.post('/api/teacher/classes/:id/quizzes', auth('teacher'), asyncH(async (req,
   let drawn = [];
   if (drawRaw > 0) {
     const bankRows = await q('SELECT * FROM integration_question WHERE class_id=?', [classId]);
-    if (bankRows.length < drawRaw) return res.status(400).json({ error: `题库当前只有 ${bankRows.length} 道题，无法抽取 ${drawRaw} 道` });
-    const pool = bankRows.map(mapQuestionBankRow);
+    const pool = bankRows.map(mapQuestionBankRow).filter((it) => QUIZ_TYPES.has(it.type));
+    if (pool.length < drawRaw) return res.status(400).json({ error: `题库当前可用于随堂测验的选择题只有 ${pool.length} 道，无法抽取 ${drawRaw} 道` });
     for (let i = pool.length - 1; i > 0; i--) {
       const j = crypto.randomInt(i + 1);
       [pool[i], pool[j]] = [pool[j], pool[i]];
@@ -4135,7 +4274,7 @@ app.post('/api/teacher/classes/:id/exams', auth('teacher'), asyncH(async (req, r
   }
   await addEvent({
     userId: req.user.uid, role: 'teacher', classId, courseId, eventType: 'exam_create',
-    payload: { examId, title, questionCount: norm.questions.length, subjectiveCount: norm.questions.filter((qq) => qq.type === 'subjective').length, totalScore, passScore: passScoreR, maxAttempts, shuffleOptions: !!shuffleOptions, bankDrawCount: drawnRaw.length, bankDrawRules: drawRules, projectId, publish },
+    payload: { examId, title, questionCount: norm.questions.length, subjectiveCount: norm.questions.filter((qq) => qq.type === 'subjective').length, codeCount: norm.questions.filter((qq) => qq.type === 'code').length, fillCount: norm.questions.filter((qq) => qq.type === 'fill').length, calcCount: norm.questions.filter((qq) => qq.type === 'calc').length, totalScore, passScore: passScoreR, maxAttempts, shuffleOptions: !!shuffleOptions, bankDrawCount: drawnRaw.length, bankDrawRules: drawRules, projectId, publish },
   });
   const row = await getExamRow(examId);
   const tp = await q1("SELECT id FROM integration_task_point WHERE class_id=? AND source='integration_exam' AND source_id=? LIMIT 1", [classId, examId]);
@@ -4187,8 +4326,8 @@ app.post('/api/teacher/exams/:id/grade', auth('teacher'), asyncH(async (req, res
   const own = await classOwnedBy(row.class_id, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
   const questions = parseExamQuestions(row);
-  const subjectiveQs = questions.filter((qq) => qq.type === 'subjective');
-  if (!subjectiveQs.length) return res.status(400).json({ error: '本场考试没有需要人工阅卷的简答题' });
+  const subjectiveQs = questions.filter((qq) => EXAM_MANUAL_TYPES.has(qq.type));
+  if (!subjectiveQs.length) return res.status(400).json({ error: '本场考试没有需要人工阅卷的题目' });
   const attemptId = Number(req.body?.attemptId || 0);
   const userId = Number(req.body?.userId || 0);
   if (!attemptId && !userId) return res.status(400).json({ error: '缺少作答记录' });
@@ -4209,7 +4348,7 @@ app.post('/api/teacher/exams/:id/grade', auth('teacher'), asyncH(async (req, res
   for (const qq of subjectiveQs) {
     const no = questions.findIndex((x) => x.id === qq.id) + 1;
     const raw = scores[qq.id];
-    if (raw === undefined || raw === null || raw === '') return res.status(400).json({ error: `请给第 ${no} 题（简答题）打分` });
+    if (raw === undefined || raw === null || raw === '') return res.status(400).json({ error: `请给第 ${no} 题（${QUESTION_TYPE_LABEL[qq.type] || '主观题'}）打分` });
     const sc = Number(raw);
     if (!Number.isFinite(sc) || sc < 0 || sc > qq.score) return res.status(400).json({ error: `第 ${no} 题得分需在 0–${qq.score} 分之间` });
     const scR = Math.round(sc * 100) / 100;
@@ -5077,10 +5216,71 @@ function parseHomeworkBatchIntent(text) {
 function parseQuizIntent(text) {
   const t = String(text || '').replace(/\s+/g, ' ').trim();
   if (!/(随堂测验|随堂小测|小测|测验)/.test(t)) return null;
-  if (!/(拟|出|生成|组|建|做|准备)/.test(t)) return null;
-  if (!/(草稿|班级题库|题库)/.test(t)) return null;
-  if (/(哪些|什么|怎么|如何|为什么|有没有|是否|成绩|平均分|提交|答卷)/.test(t)) return null;
+  if (!/(拟|出|生成|组|建|做|准备|自定义)/.test(t)) return null;
+  const custom = /题目\s*[：:]|自定义题目|自定义出题/.test(t);
+  if (!custom && !/(草稿|班级题库|题库)/.test(t)) return null;
+  if (custom) {
+    if (/(成绩|平均分|提交|答卷)/.test(t)) return null;
+  } else if (/(哪些|什么|怎么|如何|为什么|有没有|是否|成绩|平均分|提交|答卷)/.test(t)) return null;
   return { kind: 'quiz' };
+}
+
+// v0.0.24 自定义出题：教师按行写明题型、题干、选项、答案，平台确定性解析为小测草稿题目
+function parseCustomQuizQuestions(text) {
+  const raw = String(text || '').replace(/\r/g, '').replace(/\u3000/g, ' ');
+  const attempted = /题目\s*[：:]|自定义题目|自定义出题/.test(raw);
+  if (!attempted) return { attempted: false, questions: [] };
+  const lines = raw.split('\n').map((l) => l.trim()).filter(Boolean);
+  const candidates = lines.filter((l) => /^\d+\s*[.、)）]\s*\S/.test(l));
+  if (!candidates.length) {
+    return { attempted: true, questions: [], error: '没有识别到题目行。请按「1. 单选：题干 A. 选项一 B. 选项二 答案：A 解析：…」逐行书写，每题以数字开头。' };
+  }
+  const questions = [];
+  const errors = [];
+  for (const line of candidates) {
+    const body = line.replace(/^\d+\s*[.、)）]\s*/, '').trim();
+    const head = body.match(/^(单选题?|多选题?|判断题?|填空题?|计算题?|编程题?|简答题?)[：:\s]+(.*)$/);
+    if (!head) { errors.push('有一行缺少题型前缀，请写成「1. 单选：…」'); continue; }
+    const word = head[1];
+    let rest = head[2].trim();
+    const type = word.startsWith('多选') ? 'multiple' : word.startsWith('判断') ? 'judge' : word.startsWith('单选') ? 'single' : null;
+    if (!type) { errors.push(`第 ${questions.length + 1} 题：自定义小测草稿目前支持单选、多选、判断题；填空 / 计算 / 编程 / 简答请在正式考试里出题。`); continue; }
+    const analysisM = rest.match(/\s*解析\s*[：:]\s*(.+)$/);
+    const analysis = analysisM ? analysisM[1].trim() : '';
+    if (analysisM) rest = rest.slice(0, analysisM.index).trim();
+    const ansM = rest.match(/\s*答案\s*[：:]\s*(.+)$/);
+    const ansRaw = ansM ? ansM[1].trim() : '';
+    if (ansM) rest = rest.slice(0, ansM.index).trim();
+    let item;
+    if (type === 'judge') {
+      const ans = /^(正确|对|true|√|是)$/i.test(ansRaw) ? 0 : (/^(错误|错|false|×|否)$/i.test(ansRaw) ? 1 : -1);
+      item = { type, stem: rest, answer: ans, analysis, knowledgePoint: '' };
+    } else {
+      const optRe = /(?:^|\s)([A-F])[.．、)]\s*/g;
+      const ms = [...rest.matchAll(optRe)];
+      if (!ms.length) { errors.push(`第 ${questions.length + 1} 题没有找到 A. / B. 选项，请用「A. 选项一 B. 选项二」格式书写。`); continue; }
+      const stem = rest.slice(0, ms[0].index).trim();
+      const options = ms.map((m, k) => rest.slice(m.index + m[0].length, k + 1 < ms.length ? ms[k + 1].index : rest.length).trim());
+      const letters = [...new Set(ansRaw.toUpperCase().replace(/[^A-F]/g, '').split(''))];
+      const ansIdx = letters.map((L) => L.charCodeAt(0) - 65).filter((n) => n >= 0 && n < options.length).sort((a, b) => a - b);
+      if (type === 'single') item = { type, stem, options, answer: ansIdx.length === 1 ? ansIdx[0] : -1, analysis, knowledgePoint: '' };
+      else item = { type, stem, options, answer: ansIdx, analysis, knowledgePoint: '' };
+    }
+    const norm = normalizeQuestionItem(item, `第 ${questions.length + 1} 题`);
+    if (norm.error) { errors.push(norm.error); continue; }
+    questions.push(norm.question);
+  }
+  if (errors.length) return { attempted: true, questions, error: errors[0] };
+  if (!questions.length) return { attempted: true, questions, error: '没有解析出有效题目，请检查题目格式。' };
+  if (questions.length > 20) return { attempted: true, questions, error: '一次最多 20 道题。' };
+  return { attempted: true, questions };
+}
+
+function renderCommentTemplate(template, vars) {
+  let out = String(template || '');
+  const map = { name: vars.name || '同学', score: String(vars.score ?? ''), title: vars.title || '', '姓名': vars.name || '同学', '分数': String(vars.score ?? ''), '作业': vars.title || '' };
+  out = out.replace(/\{(name|score|title|姓名|分数|作业)\}/g, (_, k) => map[k] ?? '');
+  return out.trim().slice(0, 500);
 }
 function extractRemindBody(text, targetNames) {
   const quotes = aiQuotedParts(text);
@@ -5198,43 +5398,60 @@ async function buildTeacherActionProposal(user, conversationId, message, builtCl
          JOIN users u ON u.id=s.user_id
         WHERE s.homework_id=? ${scopeAll ? '' : 'AND s.score IS NULL'} ORDER BY u.id`, [hw.id]);
     if (!subs.length) return { notice: `作业「${hw.title}」目前没有${scopeAll ? '学员提交' : '待批改的提交'}，没有生成批改方案。` };
-    const cm = text.match(/评语[：:是为]?\s*(.+)$/);
+    const tm = text.match(/评语模板[：:是为]?\s*(.+)$/);
+    const cm = tm ? null : text.match(/评语[：:是为]?\s*(.+)$/);
     let comment = cm ? cm[1].trim().replace(/^[「“"']|[」”"']$/g, '') : '';
     comment = comment.slice(0, 500);
+    let commentTemplate = tm ? tm[1].trim().replace(/^[「“"']|[」”"']$/g, '').slice(0, 500) : '';
     const passed = plan.score >= Number(hw.pass_score || 0);
     const names = subs.map((s) => s.name).join('、');
-    const summary = `给作业「${hw.title}」的 ${subs.length} 份${scopeAll ? '提交' : '待批改提交'}统一打 ${plan.score} 分${comment ? `，评语「${comment}」` : ''}`;
+    const summary = `给作业「${hw.title}」的 ${subs.length} 份${scopeAll ? '提交' : '待批改提交'}统一打 ${plan.score} 分${commentTemplate ? `，按评语模板逐人写评语「${commentTemplate}」` : (comment ? `，评语「${comment}」` : '')}`;
     const details = [
       { label: '班级', value: cls.name },
       { label: '作业', value: hw.title },
       { label: '批改对象', value: `${names}（${subs.length} 份）` },
       { label: '分数', value: `${plan.score} 分（及格线 ${hw.pass_score}，${passed ? '及格' : '未及格'}）` },
-      { label: '评语', value: comment || '不填写评语' },
+      commentTemplate
+        ? { label: '评语模板', value: `${commentTemplate}\n（执行时把 {name} / {score} / {title} 替换为每位学员的姓名、分数与作业名）` }
+        : { label: '评语', value: comment || '不填写评语' },
     ];
     return createTeacherActionProposal(user, conversationId, cls, {
       type: 'grade_homework_batch', summary, details,
       payload: {
-        homeworkId: Number(hw.id), title: hw.title, score: plan.score, comment,
+        homeworkId: Number(hw.id), title: hw.title, score: plan.score, comment, commentTemplate,
         passScore: Number(hw.pass_score || 0), passed, scopeAll, userIds: subs.map((s) => Number(s.user_id)),
       },
     });
   }
 
   if (plan.kind === 'quiz') {
-    const bankRows = await q('SELECT * FROM integration_question WHERE class_id=? ORDER BY id DESC', [cls.id]);
-    if (!bankRows.length) return { notice: '这个班级的题库还是空的，所以没有生成小测方案。可以先到班级页的「班级题库」添加题目，再让我组卷。' };
-    const bank = bankRows.map(mapQuestionBankRow);
-    const nMatch = text.match(/(\d{1,2})\s*道/);
-    const want = nMatch ? Math.max(1, Math.min(20, Number(nMatch[1]))) : Math.min(5, bank.length);
-    const count = Math.min(want, bank.length);
-    const pool = [...bank];
-    for (let i = pool.length - 1; i > 0; i--) {
-      const j = crypto.randomInt(i + 1);
-      [pool[i], pool[j]] = [pool[j], pool[i]];
+    const custom = parseCustomQuizQuestions(message);
+    if (custom.attempted && custom.error) return { notice: custom.error };
+    let picked = [];
+    let bankTotal = 0;
+    let want = 0;
+    if (custom.questions.length) {
+      picked = custom.questions.map((it) => ({
+        type: it.type, stem: it.stem, options: it.options, answer: it.answer, analysis: it.analysis || '', knowledgePoint: it.knowledgePoint || '',
+      }));
+    } else {
+      const bankRows = await q('SELECT * FROM integration_question WHERE class_id=? ORDER BY id DESC', [cls.id]);
+      if (!bankRows.length) return { notice: '这个班级的题库还是空的，所以没有生成小测方案。可以先到班级页的「班级题库」添加题目，再让我组卷；也可以把题目按行写给我，让我按自定义题目生成草稿。' };
+      const bank = bankRows.map(mapQuestionBankRow).filter((it) => QUIZ_TYPES.has(it.type));
+      if (!bank.length) return { notice: '这个班级的题库里还没有可用于随堂测验的单选题、多选题或判断题；可以在题库补充，或把题目按行写给我。' };
+      bankTotal = bank.length;
+      const nMatch = text.match(/(\d{1,2})\s*道/);
+      want = nMatch ? Math.max(1, Math.min(20, Number(nMatch[1]))) : Math.min(5, bank.length);
+      const count = Math.min(want, bank.length);
+      const pool = [...bank];
+      for (let i = pool.length - 1; i > 0; i--) {
+        const j = crypto.randomInt(i + 1);
+        [pool[i], pool[j]] = [pool[j], pool[i]];
+      }
+      picked = pool.slice(0, count).map((it) => ({
+        type: it.type, stem: it.stem, options: it.options, answer: it.answer, analysis: it.analysis || '', knowledgePoint: it.knowledgePoint || '',
+      }));
     }
-    const picked = pool.slice(0, count).map((it) => ({
-      type: it.type, stem: it.stem, options: it.options, answer: it.answer, analysis: it.analysis || '',
-    }));
     const typeCounts = questionTypeCounts(picked);
     const courseRow = await q1(
       `SELECT co.id, co.title FROM integration_class_course cc JOIN courses co ON co.id=cc.course_id
@@ -5248,21 +5465,28 @@ async function buildTeacherActionProposal(user, conversationId, message, builtCl
       title = `AI 小测草稿 · ${d.getMonth() + 1}月${d.getDate()}日`;
     }
     title = title.slice(0, 60);
+    const viaCustom = custom.questions.length > 0;
+    // 自定义题目时，作答次数 / 乱序 / 及格线只从「题目：」之前的指令里解析，避免把选项里的「3 次」当成作答次数
+    const ruleText = viaCustom ? String(message || '').split(/题目\s*[：:]/)[0] : text;
     let maxAttempts = 3;
-    if (/不限(次数)?/.test(text)) maxAttempts = 0;
+    if (/不限(次数)?/.test(ruleText)) maxAttempts = 0;
     else {
-      const am = text.match(/(\d+)\s*次/);
+      const am = ruleText.match(/(\d+)\s*次/);
       if (am) maxAttempts = Math.max(0, Math.min(9, Number(am[1])));
     }
-    const shuffleOptions = /(不乱序|不打乱|保持原序)/.test(text) ? 0 : 1;
+    const shuffleOptions = /(不乱序|不打乱|保持原序)/.test(ruleText) ? 0 : 1;
     let passScore = 60;
-    const pm = text.match(/及格线\s*(\d{1,3})\s*分?/);
+    const pm = ruleText.match(/及格线\s*(\d{1,3})\s*分?/);
     if (pm) passScore = Math.max(0, Math.min(100, Number(pm[1])));
-    const summary = `从「${cls.name}」题库抽取 ${count} 道题，生成小测草稿「${title}」（未开放；选项${shuffleOptions ? '乱序' : '保持原序'}，${maxAttempts === 0 ? '不限作答次数' : `${maxAttempts} 次取最高`}）`;
+    const summary = viaCustom
+      ? `使用你提供的 ${picked.length} 道自定义题目，生成小测草稿「${title}」（未开放；选项${shuffleOptions ? '乱序' : '保持原序'}，${maxAttempts === 0 ? '不限作答次数' : `${maxAttempts} 次取最高`}）`
+      : `从「${cls.name}」题库抽取 ${picked.length} 道题，生成小测草稿「${title}」（未开放；选项${shuffleOptions ? '乱序' : '保持原序'}，${maxAttempts === 0 ? '不限作答次数' : `${maxAttempts} 次取最高`}）`;
     const details = [
       { label: '班级', value: cls.name },
       { label: '小测标题', value: title },
-      { label: '题目', value: `${count} 道（单选 ${typeCounts.single} / 多选 ${typeCounts.multiple} / 判断 ${typeCounts.judge}）${want > count ? `；题库共 ${bank.length} 题，已全部抽取` : ''}` },
+      { label: '题目', value: viaCustom
+        ? `${picked.length} 道（你提供的自定义题目：单选 ${typeCounts.single} / 多选 ${typeCounts.multiple} / 判断 ${typeCounts.judge}）`
+        : `${picked.length} 道（单选 ${typeCounts.single} / 多选 ${typeCounts.multiple} / 判断 ${typeCounts.judge}）${want > picked.length ? `；题库共 ${bankTotal} 题，已全部抽取` : ''}` },
       { label: '规则', value: `及格线 ${passScore} 分；选项${shuffleOptions ? '乱序' : '保持原序'}；${maxAttempts === 0 ? '不限次数取最高' : `${maxAttempts} 次取最高`}` },
       { label: '关联课程', value: courseRow.title },
       { label: '生成状态', value: '草稿（未开放）。确认后出现在教师班级页，点「重新开放」才会发给学员' },
@@ -5309,17 +5533,30 @@ async function executeTeacherAiAction(row, user) {
     const ids = [...new Set((payload.userIds || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
     if (!ids.length) throw new HttpError(400, '批改方案里没有提交');
     const ph = ids.map(() => '?').join(',');
-    const rows = await q(`SELECT user_id, score FROM integration_homework_submission WHERE homework_id=? AND user_id IN (${ph})`, [hw.id, ...ids]);
+    const rows = await q(
+      `SELECT s.user_id, s.score, u.name FROM integration_homework_submission s
+         JOIN users u ON u.id=s.user_id
+        WHERE s.homework_id=? AND s.user_id IN (${ph})`, [hw.id, ...ids]);
     const targets = rows.filter((r) => payload.scopeAll || r.score == null);
     if (!targets.length) throw new HttpError(409, '这些提交已经批改过或不存在，请重新生成批改方案');
     const tids = targets.map((r) => Number(r.user_id));
     const score = Number(payload.score);
     if (!Number.isInteger(score) || score < 0 || score > 100) throw new HttpError(400, '分数不合法');
     const comment = String(payload.comment || '').slice(0, 500);
-    const tph = tids.map(() => '?').join(',');
-    await pool.query(
-      `UPDATE integration_homework_submission SET score=?, comment=?, graded_at=NOW()
-        WHERE homework_id=? AND user_id IN (${tph})`, [score, comment, hw.id, ...tids]);
+    const commentTemplate = String(payload.commentTemplate || '').slice(0, 500);
+    if (commentTemplate) {
+      for (const t of targets) {
+        const personal = renderCommentTemplate(commentTemplate, { name: t.name || '', score, title: hw.title || '' });
+        await q(
+          'UPDATE integration_homework_submission SET score=?, comment=?, graded_at=NOW() WHERE homework_id=? AND user_id=?',
+          [score, personal, hw.id, Number(t.user_id)]);
+      }
+    } else {
+      const tph = tids.map(() => '?').join(',');
+      await pool.query(
+        `UPDATE integration_homework_submission SET score=?, comment=?, graded_at=NOW()
+          WHERE homework_id=? AND user_id IN (${tph})`, [score, comment, hw.id, ...tids]);
+    }
     const passed = score >= Number(hw.pass_score || 0);
     await addEvent({
       userId: user.uid, role: 'teacher', classId: cls.id, courseId: hw.course_id || null,
@@ -5327,7 +5564,7 @@ async function executeTeacherAiAction(row, user) {
       payload: { homeworkId: Number(hw.id), title: hw.title, count: tids.length, score, passed, userIds: tids, viaAssistant: true, actionId: Number(row.id) },
     });
     return {
-      message: `已把「${hw.title}」的 ${tids.length} 份提交评为 ${score} 分${comment ? '，评语已写入' : ''}`,
+      message: `已把「${hw.title}」的 ${tids.length} 份提交评为 ${score} 分${commentTemplate ? '，并按评语模板逐人写入评语' : (comment ? '，评语已写入' : '')}`,
       count: tids.length, score, passed, link: `#/teacher/class/${cls.id}`,
     };
   }

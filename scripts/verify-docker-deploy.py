@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""Docker 部署静态预检（无 Docker 也可运行；有 Docker 时追加 compose config 校验）。
+
+用法：python3 scripts/verify-docker-deploy.py
+通过条件：
+  1. deploy/docker-compose.yml 结构完整，mysql 挂载 SurveyKing 初始化 SQL；
+  2. surveyking 使用 MySQL 环境变量并依赖 healthy 的 mysql；
+  3. gateway-tls 使用 prod.conf.template，模板含 HTTPS / HSTS / SITE_DOMAIN；
+  4. deploy/.env.example 含 SITE_DOMAIN 与 TLS_CERT_DIR；
+  5. 本地 nginx 可对渲染后的模板做语法检查（如果本机有 nginx）。
+"""
+import os, re, shutil, subprocess, sys, tempfile
+from pathlib import Path
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+COMPOSE = ROOT / 'deploy/docker-compose.yml'
+TEMPLATE = ROOT / 'deploy/nginx/prod.conf.template'
+ENV_EXAMPLE = ROOT / 'deploy/.env.example'
+INIT_SQL = ROOT / 'deploy/mysql/init/20-surveyking.sql'
+CERT_README = ROOT / 'deploy/nginx/certs/README.md'
+
+def main():
+    errors = []
+    def check(cond, label):
+        print(('  PASS ' if cond else '  FAIL ') + label)
+        if not cond: errors.append(label)
+
+    print('== Compose 静态预检 ==')
+    data = yaml.safe_load(COMPOSE.read_text())
+    services = data.get('services', {})
+    for name in ['mysql', 's3', 'playedu', 'ai-engine', 'integration', 'surveyking', 'kkfileview', 'gateway', 'gateway-tls']:
+        check(name in services, f'包含服务 {name}')
+    mysql = services.get('mysql', {}); sk = services.get('surveyking', {}); gt = services.get('gateway-tls', {})
+    check(any('mysql/init' in str(v) and 'docker-entrypoint-initdb.d' in str(v) for v in mysql.get('volumes', [])), 'mysql 挂载 deploy/mysql/init 到初始化目录')
+    check(INIT_SQL.exists() and 'CREATE DATABASE IF NOT EXISTS `surveyking`' in INIT_SQL.read_text() and 'CREATE TABLE' in INIT_SQL.read_text(), '20-surveyking.sql 含建库建表内容')
+    sk_env = sk.get('environment', {})
+    check('mysql:3306/surveyking' in str(sk_env.get('SPRING_DATASOURCE_URL', '')), 'SurveyKing 数据源指向 mysql:3306/surveyking')
+    check(str(sk_env.get('SPRING_DATASOURCE_DRIVER_CLASS_NAME', '')) == 'com.mysql.cj.jdbc.Driver', 'SurveyKing 使用 MySQL 驱动')
+    check('mysql' in (sk.get('depends_on') or {}), 'SurveyKing 依赖 MySQL 健康检查')
+    check(gt.get('profiles') == ['tls'], 'gateway-tls 使用 tls profile')
+    check(any('prod.conf.template' in str(v) and '/etc/nginx/templates/' in str(v) for v in gt.get('volumes', [])), 'gateway-tls 挂载生产 HTTPS 模板')
+    check(any(':443' in str(p) for p in gt.get('ports', [])), 'gateway-tls 暴露 443 端口')
+
+    print('== HTTPS 模板与配置预检 ==')
+    tpl = TEMPLATE.read_text() if TEMPLATE.exists() else ''
+    check('${SITE_DOMAIN}' in tpl, '模板使用 ${SITE_DOMAIN}')
+    check('listen 443 ssl' in tpl and 'ssl_certificate /etc/nginx/certs/fullchain.pem' in tpl, '模板启用 443 SSL 与证书路径')
+    check('Strict-Transport-Security' in tpl, '模板包含 HSTS 响应头')
+    for sub in ['portal', 'study', 'h5', 'admin', 'exam', 'preview', 'livekit', 'srs']:
+        check(f'{sub}.${{SITE_DOMAIN}}' in tpl, f'模板包含 {sub}.${{SITE_DOMAIN}} 站点')
+    check('return 301 https://portal.${SITE_DOMAIN}' in tpl, 'HTTP 80 自动跳转 HTTPS')
+    env_txt = ENV_EXAMPLE.read_text()
+    check('SITE_DOMAIN=' in env_txt and 'TLS_CERT_DIR=' in env_txt, '.env.example 含 SITE_DOMAIN / TLS_CERT_DIR')
+    check(CERT_README.exists(), 'deploy/nginx/certs/README.md 存在')
+
+    print('== 本地 nginx 渲染模板语法检查 ==')
+    nginx = shutil.which('nginx')
+    if not nginx:
+        print('  SKIP 本机未安装 nginx，跳过模板语法检查')
+    elif not tpl:
+        print('  FAIL 模板不存在')
+        errors.append('template missing')
+    else:
+        with tempfile.TemporaryDirectory(prefix='studyflow-nginx-check-') as td:
+            td = Path(td); (td / 'logs').mkdir(); (td / 'tmp').mkdir()
+            cert = td / 'cert.pem'; key = td / 'key.pem'
+            subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=check.local','-keyout',str(key),'-out',str(cert)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            rendered = tpl.replace('${SITE_DOMAIN}', 'study.example.com').replace('/etc/nginx/certs/fullchain.pem', str(cert)).replace('/etc/nginx/certs/privkey.pem', str(key)).replace('listen 80 ', 'listen 18080 ').replace('listen 443 ssl http2;', 'listen 18443 ssl http2;')
+            (td / 'site.conf').write_text(rendered)
+            main = f'''worker_processes 1; pid {td}/nginx.pid; error_log {td}/logs/error.log; events {{ worker_connections 64; }}
+http {{ include /etc/nginx/mime.types; access_log off; client_body_temp_path {td}/tmp; proxy_temp_path {td}/tmp; fastcgi_temp_path {td}/tmp; uwsgi_temp_path {td}/tmp; scgi_temp_path {td}/tmp; include {td}/site.conf; }}
+'''
+            (td / 'main.conf').write_text(main)
+            r = subprocess.run([nginx, '-t', '-c', str(td / 'main.conf')], capture_output=True, text=True)
+            check(r.returncode == 0, '渲染后的 prod.conf.template 通过 nginx -t')
+            if r.returncode != 0: print((r.stderr or r.stdout)[-500:])
+
+    print('== Docker 运行时检查 ==')
+    if not shutil.which('docker'):
+        print('  SKIP 本机未安装 Docker，无法运行 docker compose config / 启动容器；请在部署主机执行：')
+        print('       docker compose -f deploy/docker-compose.yml --profile core --profile tls config -q')
+        print('       docker compose -f deploy/docker-compose.yml --profile core --profile tls up -d')
+    else:
+        r = subprocess.run(['docker','compose','-f',str(COMPOSE),'--profile','core','--profile','tls','config','-q'], capture_output=True, text=True)
+        check(r.returncode == 0, 'docker compose config -q 通过')
+        if r.returncode != 0: print((r.stderr or r.stdout)[-600:])
+
+    print('== 结果 ==')
+    if errors:
+        print(f'FAILED {len(errors)} 项：' + '；'.join(errors)); sys.exit(1)
+    print('全部静态预检通过')
+
+if __name__ == '__main__':
+    main()

@@ -1976,3 +1976,7 @@ textarea.input { line-height: 1.8; }
   .wb-pager { gap: 8px; flex-wrap: wrap; }
   .wb-pager .btn { min-height: 42px; }
 }
+
+/* v0.0.24 新题型作答与阅卷 */
+.exam-text-input { width: 100%; min-height: 50px; margin-top: 10px; font-size: 16px; }
+.exam-code-text { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14.5px; line-height: 1.7; }
