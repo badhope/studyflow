@@ -4920,7 +4920,7 @@
       <div class="ai-welcome-mark">问</div>
       <h2>${greeting()}，${esc(who)}。今天想先解决哪件事？</h2>
       <p class="ai-welcome-lead">${state.me.role === 'teacher'
-        ? '我会读你所带班级的实时学情：预警、待批改、测验掌握情况，再给出今天就能做的动作。需要代发提醒、批量评分（可用评语模板变量 {name} / {score} / {title}）、从题库组小测或按你写的题目生成小测草稿时，我会先列出方案，等你确认后再执行。'
+        ? '我会读你所带班级的实时学情：预警、待批改、测验掌握情况，再给出今天就能做的动作。需要代发提醒、批量评分（评语模板可用变量 {name} / {score} / {title}，也可按分数分段：[分数>=90]… [60<=分数<90]… [其他]…，从上到下命中第一段）、从题库组小测或按你写的题目生成小测草稿时，我会先列出方案，等你确认后再执行。'
         : '我会读你的课程进度、任务点、作业、测验与考试记录，帮你把下一步排清楚；讲题时只讲思路，不替你交答案。'}</p>
       <div class="ai-suggest-grid">
         ${prompts.map((p, i) => `<button type="button" class="ai-suggest" data-ai-prompt="${esc(p.prompt)}">

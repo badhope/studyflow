@@ -1998,3 +1998,6 @@ textarea.input { line-height: 1.8; }
   .quiz-text-row { font-size: 15px; }
   .quiz-analysis-answer { font-size: 15px; }
 }
+
+/* v0.0.27 条件分段评语可能包含多行，学生端教师评语保留换行 */
+.hw-comment .hw-text { white-space: pre-wrap; }

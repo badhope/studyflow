@@ -5322,11 +5322,159 @@ function parseCustomQuizQuestions(text) {
   return { attempted: true, questions };
 }
 
+// v0.0.27 评语模板条件分段：支持 [分数>=90] / [60<=分数<90] / [及格] / [不及格] / [其他]，
+// 条件段落从上到下首次命中，[其他] 作为兜底；共同文字写在第一个条件段落之前。
+const COMMENT_TEMPLATE_MAX = 1200;
+function normalizeCommentConditionText(raw) {
+  return String(raw || '')
+    .replace(/≥/g, '>=')
+    .replace(/≤/g, '<=')
+    .replace(/＞/g, '>')
+    .replace(/＜/g, '<')
+    .replace(/＝/g, '=')
+    .replace(/\u3000/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+function commentConditionAtomValid(atom) {
+  const a = normalizeCommentConditionText(atom);
+  if (/^(及格|不及格)$/.test(a)) return true;
+  if (/^-?\d+(?:\.\d+)?\s*(?:<=|<)\s*(?:分数|得分|score)\s*(?:<=|<)\s*-?\d+(?:\.\d+)?$/i.test(a)) return true;
+  return /^(?:分数|得分|score)\s*(?:>=|<=|==|=|>|<)\s*-?\d+(?:\.\d+)?$/i.test(a);
+}
+function evaluateCommentConditionAtom(atom, vars) {
+  const a = normalizeCommentConditionText(atom);
+  const score = Number(vars && vars.score);
+  if (/^及格$/.test(a)) return Number.isFinite(score) && score >= Number(vars.passScore ?? 0);
+  if (/^不及格$/.test(a)) return Number.isFinite(score) && score < Number(vars.passScore ?? 0);
+  const range = a.match(/^(-?\d+(?:\.\d+)?)\s*(<=|<)\s*(?:分数|得分|score)\s*(<=|<)\s*(-?\d+(?:\.\d+)?)$/i);
+  if (range) {
+    if (!Number.isFinite(score)) return null;
+    const low = Number(range[1]);
+    const high = Number(range[4]);
+    const lowOk = range[2] === '<=' ? score >= low : score > low;
+    const highOk = range[3] === '<=' ? score <= high : score < high;
+    return lowOk && highOk;
+  }
+  const m = a.match(/^(?:分数|得分|score)\s*(>=|<=|==|=|>|<)\s*(-?\d+(?:\.\d+)?)$/i);
+  if (!m || !Number.isFinite(score)) return null;
+  const right = Number(m[2]);
+  if (m[1] === '>=') return score >= right;
+  if (m[1] === '<=') return score <= right;
+  if (m[1] === '>') return score > right;
+  if (m[1] === '<') return score < right;
+  return score === right;
+}
+function evaluateCommentCondition(expr, vars) {
+  const text = normalizeCommentConditionText(expr);
+  if (/^(其他|否则|默认)$/.test(text)) return { valid: true, fallback: true, matched: false };
+  if (!text) return { valid: false, fallback: false, matched: false };
+  const orParts = text.split(/\s*(?:\|\||或)\s*/).filter(Boolean);
+  if (!orParts.length) return { valid: false, fallback: false, matched: false };
+  let matched = false;
+  for (const orPart of orParts) {
+    const andParts = orPart.split(/\s*(?:&&|且|并且)\s*/).filter(Boolean);
+    if (!andParts.length) return { valid: false, fallback: false, matched: false };
+    let all = true;
+    for (const atom of andParts) {
+      const ok = evaluateCommentConditionAtom(atom, vars);
+      if (ok == null) return { valid: false, fallback: false, matched: false };
+      if (!ok) { all = false; break; }
+    }
+    if (all) { matched = true; break; }
+  }
+  return { valid: true, fallback: false, matched };
+}
+function parseCommentTemplate(template) {
+  const src = String(template || '').replace(/\r\n?/g, '\n').replace(/\u3000/g, ' ').trim();
+  const tagRe = /[\[【]\s*([^\[\]【】\n]{1,80}?)\s*[\]】]/g;
+  const tokens = [];
+  let m;
+  while ((m = tagRe.exec(src)) !== null) {
+    const expr = m[1].trim();
+    // 只把像条件的方括号当标签，避免把评语里的普通「[重点]」误判成条件
+    if (/[0-9]|分数|得分|score|及格|其他|否则|默认|[=<>]/.test(expr)) {
+      tokens.push({ index: m.index, end: m.index + m[0].length, rawTag: m[0], expr });
+    }
+  }
+  if (!tokens.length) return { hasConditions: false, prefix: src, segments: [] };
+  const prefix = src.slice(0, tokens[0].index).trim();
+  const segments = tokens.map((t, i) => ({
+    rawTag: t.rawTag,
+    expr: t.expr,
+    text: src.slice(t.end, i + 1 < tokens.length ? tokens[i + 1].index : src.length).trim(),
+  }));
+  return { hasConditions: true, prefix, segments };
+}
+function validateCommentTemplate(template) {
+  const src = String(template || '').replace(/\r\n?/g, '\n').trim();
+  if (!src) return { error: '评语模板不能为空' };
+  if (src.length > COMMENT_TEMPLATE_MAX) return { error: `评语模板请控制在 ${COMMENT_TEMPLATE_MAX} 字以内` };
+  const parsed = parseCommentTemplate(src);
+  let fallbackCount = 0;
+  for (const seg of parsed.segments) {
+    const text = normalizeCommentConditionText(seg.expr);
+    if (/^(其他|否则|默认)$/.test(text)) {
+      fallbackCount += 1;
+      if (fallbackCount > 1) return { error: '评语模板里的 [其他] 只能写一次' };
+      continue;
+    }
+    const orParts = text.split(/\s*(?:\|\||或)\s*/).filter(Boolean);
+    const valid = orParts.length > 0 && orParts.every((orPart) => {
+      const andParts = orPart.split(/\s*(?:&&|且|并且)\s*/).filter(Boolean);
+      return andParts.length > 0 && andParts.every(commentConditionAtomValid);
+    });
+    if (!valid) {
+      return { error: `评语模板里的条件「${seg.rawTag}」没看懂。请写成「[分数>=90]」「[60<=分数<90]」「[及格]」「[不及格]」或「[其他]」，多个条件用「且 / 或」连接。` };
+    }
+  }
+  return { error: '', hasConditions: parsed.hasConditions };
+}
+function cleanCommentTemplate(raw) {
+  let s = String(raw || '').replace(/\r\n?/g, '\n').replace(/\u3000/g, ' ').trim();
+  const pairs = [['「', '」'], ['“', '”'], ['"', '"'], ['『', '』']];
+  for (const [a, b] of pairs) {
+    if (s.length > 2 && s.startsWith(a) && s.endsWith(b)) { s = s.slice(1, -1).trim(); break; }
+  }
+  return s;
+}
+function renderCommentTemplateDetailed(template, vars) {
+  const parsed = parseCommentTemplate(template);
+  const map = {
+    name: vars.name || '同学', score: String(vars.score ?? ''), title: vars.title || '',
+    '姓名': vars.name || '同学', '分数': String(vars.score ?? ''), '作业': vars.title || '',
+  };
+  const fill = (s) => String(s || '').replace(/\{(name|score|title|姓名|分数|作业)\}/g, (_, k) => map[k] ?? '');
+  if (!parsed.hasConditions) {
+    return { text: fill(parsed.prefix).trim().slice(0, 500), hasConditions: false, matchedType: 'plain', matchedLabel: '' };
+  }
+  const pieces = [];
+  let matchedType = 'none';
+  let matchedLabel = '';
+  let conditionalMatched = false;
+  let fallbackText = '';
+  if (parsed.prefix) pieces.push(parsed.prefix);
+  for (const seg of parsed.segments) {
+    const ev = evaluateCommentCondition(seg.expr, vars);
+    if (ev.fallback) { if (!fallbackText) fallbackText = seg.text; continue; }
+    if (!conditionalMatched && ev.matched) {
+      conditionalMatched = true;
+      matchedType = 'condition';
+      matchedLabel = seg.rawTag;
+      if (seg.text) pieces.push(seg.text);
+    }
+  }
+  if (!conditionalMatched && fallbackText) {
+    matchedType = 'fallback';
+    matchedLabel = '[其他]';
+    pieces.push(fallbackText);
+  }
+  const raw = fill(pieces.filter(Boolean).join('\n'))
+    .replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, 500);
+  return { text: raw, hasConditions: true, matchedType, matchedLabel };
+}
 function renderCommentTemplate(template, vars) {
-  let out = String(template || '');
-  const map = { name: vars.name || '同学', score: String(vars.score ?? ''), title: vars.title || '', '姓名': vars.name || '同学', '分数': String(vars.score ?? ''), '作业': vars.title || '' };
-  out = out.replace(/\{(name|score|title|姓名|分数|作业)\}/g, (_, k) => map[k] ?? '');
-  return out.trim().slice(0, 500);
+  return renderCommentTemplateDetailed(template, vars).text;
 }
 function extractRemindBody(text, targetNames) {
   const quotes = aiQuotedParts(text);
@@ -5365,9 +5513,14 @@ async function createTeacherActionProposal(user, conversationId, cls, data) {
   return { action };
 }
 async function buildTeacherActionProposal(user, conversationId, message, builtClassId) {
-  const text = String(message || '').replace(/\s+/g, ' ').trim();
+  const rawMessage = String(message || '').replace(/\r\n?/g, '\n').trim();
+  const text = rawMessage.replace(/\s+/g, ' ').trim();
   if (!text) return null;
-  const plan = parseRemindIntent(text) || parseHomeworkBatchIntent(text) || parseQuizIntent(text);
+  // 评语模板可能包含多行条件段落；解析作业名、分数与范围时只看「评语模板」之前的指令，避免模板里的数字 / 字词干扰。
+  const templateTail = rawMessage.match(/评语模板[：:是为]?\s*[\s\S]+$/);
+  const intentRaw = templateTail ? rawMessage.slice(0, templateTail.index) : rawMessage;
+  const intentText = intentRaw.replace(/\s+/g, ' ').trim();
+  const plan = parseRemindIntent(intentText) || parseHomeworkBatchIntent(intentText) || parseQuizIntent(text);
   if (!plan) return null;
   const cls = await resolveActionClass(user, builtClassId, text);
   if (!cls) return { notice: '请先在上方「回答范围」里选中一个具体班级，再让我代发提醒、批量评分或生成小测草稿。' };
@@ -5419,13 +5572,13 @@ async function buildTeacherActionProposal(user, conversationId, message, builtCl
   if (plan.kind === 'grade') {
     // 明确写了作业名（《…》或「作业：…」）但匹配不到时，不能回退到唯一待批改的作业，否则会误改别的作业。
     const namedTitle = [
-      ...[...text.matchAll(/《([^》]{1,120})》/g)].map((m) => m[1].trim()),
-      (text.match(/作业\s*[「“"]([^」”"]{1,120})[」”"]/) || [])[1],
+      ...[...intentText.matchAll(/《([^》]{1,120})》/g)].map((m) => m[1].trim()),
+      (intentText.match(/作业\s*[「“"]([^」”"]{1,120})[」”"]/) || [])[1],
     ].filter(Boolean);
     const hws = await q('SELECT * FROM integration_homework WHERE class_id=? ORDER BY id DESC', [cls.id]);
     if (!hws.length) return { notice: '这个班级还没有发布过作业。' };
     let hw = [...hws].sort((a, b) => String(b.title).length - String(a.title).length)
-      .find((h) => text.includes(h.title) || namedTitle.some((q) => q === h.title || q.includes(h.title) || (q.length >= 2 && h.title.includes(q))));
+      .find((h) => intentText.includes(h.title) || namedTitle.some((q) => q === h.title || q.includes(h.title) || (q.length >= 2 && h.title.includes(q))));
     if (!hw && namedTitle.length) {
       return { notice: `没找到名为「${namedTitle[0]}」的作业。请核对作业名称，例如「把作业《用循环打印九九乘法表》待批改的提交统一打 85 分」。` };
     }
@@ -5438,34 +5591,50 @@ async function buildTeacherActionProposal(user, conversationId, message, builtCl
       if (candidates.length === 1) hw = candidates[0];
     }
     if (!hw) return { notice: '没认出是哪份作业。请写清作业名称，例如「把作业《用循环打印九九乘法表》待批改的提交统一打 85 分」。' };
-    const scopeAll = /(所有提交|全部提交|所有学员|全部学员|都已|包括已批改|不管是否批改)/.test(text);
+    const scopeAll = /(所有提交|全部提交|所有学员|全部学员|都已|包括已批改|不管是否批改)/.test(intentText);
     const subs = await q(
       `SELECT s.user_id, u.name, s.score FROM integration_homework_submission s
          JOIN users u ON u.id=s.user_id
         WHERE s.homework_id=? ${scopeAll ? '' : 'AND s.score IS NULL'} ORDER BY u.id`, [hw.id]);
     if (!subs.length) return { notice: `作业「${hw.title}」目前没有${scopeAll ? '学员提交' : '待批改的提交'}，没有生成批改方案。` };
-    const tm = text.match(/评语模板[：:是为]?\s*(.+)$/);
-    const cm = tm ? null : text.match(/评语[：:是为]?\s*(.+)$/);
+    const templateMatch = rawMessage.match(/评语模板[：:是为]?\s*([\s\S]+)$/);
+    const cm = templateMatch ? null : intentText.match(/评语[：:是为]?\s*(.+)$/);
     let comment = cm ? cm[1].trim().replace(/^[「“"']|[」”"']$/g, '') : '';
     comment = comment.slice(0, 500);
-    let commentTemplate = tm ? tm[1].trim().replace(/^[「“"']|[」”"']$/g, '').slice(0, 500) : '';
-    const passed = plan.score >= Number(hw.pass_score || 0);
+    const commentTemplate = templateMatch ? cleanCommentTemplate(templateMatch[1]) : '';
+    const passScore = Number(hw.pass_score || 0);
+    let templateInfo = null;
+    let preview = null;
+    if (commentTemplate) {
+      templateInfo = validateCommentTemplate(commentTemplate);
+      if (templateInfo.error) return { notice: templateInfo.error };
+      const first = subs[0] || { name: '同学' };
+      preview = renderCommentTemplateDetailed(commentTemplate, {
+        name: first.name || '同学', score: plan.score, title: hw.title || '', passScore,
+      });
+      if (!preview.text) {
+        return { notice: `按 ${plan.score} 分执行时，评语模板没有命中任何段落；请补一个 [其他] 兜底段落，或检查分数条件。` };
+      }
+    }
+    const passed = plan.score >= passScore;
     const names = subs.map((s) => s.name).join('、');
-    const summary = `给作业「${hw.title}」的 ${subs.length} 份${scopeAll ? '提交' : '待批改提交'}统一打 ${plan.score} 分${commentTemplate ? `，按评语模板逐人写评语「${commentTemplate}」` : (comment ? `，评语「${comment}」` : '')}`;
+    const tplLabel = templateInfo && templateInfo.hasConditions ? '条件分段评语模板' : '评语模板';
+    const summary = `给作业「${hw.title}」的 ${subs.length} 份${scopeAll ? '提交' : '待批改提交'}统一打 ${plan.score} 分${commentTemplate ? `，按${tplLabel}逐人写评语「${commentTemplate}」` : (comment ? `，评语「${comment}」` : '')}`;
     const details = [
       { label: '班级', value: cls.name },
       { label: '作业', value: hw.title },
       { label: '批改对象', value: `${names}（${subs.length} 份）` },
       { label: '分数', value: `${plan.score} 分（及格线 ${hw.pass_score}，${passed ? '及格' : '未及格'}）` },
       commentTemplate
-        ? { label: '评语模板', value: `${commentTemplate}\n（执行时把 {name} / {score} / {title} 替换为每位学员的姓名、分数与作业名）` }
+        ? { label: '评语模板', value: `${commentTemplate}\n（变量：{name} 姓名 / {score} 分数 / {title} 作业名${templateInfo.hasConditions ? '；条件段落从上到下命中第一段，[其他] 兜底' : ''}）` }
         : { label: '评语', value: comment || '不填写评语' },
+      ...(preview ? [{ label: '评语预览', value: `${preview.text}\n（按 ${plan.score} 分命中「${preview.matchedLabel || '默认'}」，其余学员仅替换姓名）` }] : []),
     ];
     return createTeacherActionProposal(user, conversationId, cls, {
       type: 'grade_homework_batch', summary, details,
       payload: {
         homeworkId: Number(hw.id), title: hw.title, score: plan.score, comment, commentTemplate,
-        passScore: Number(hw.pass_score || 0), passed, scopeAll, userIds: subs.map((s) => Number(s.user_id)),
+        passScore, passed, scopeAll, userIds: subs.map((s) => Number(s.user_id)),
       },
     });
   }
@@ -5597,10 +5766,17 @@ async function executeTeacherAiAction(row, user) {
     const score = Number(payload.score);
     if (!Number.isInteger(score) || score < 0 || score > 100) throw new HttpError(400, '分数不合法');
     const comment = String(payload.comment || '').slice(0, 500);
-    const commentTemplate = String(payload.commentTemplate || '').slice(0, 500);
+    const commentTemplate = cleanCommentTemplate(payload.commentTemplate || '');
     if (commentTemplate) {
+      const tplCheck = validateCommentTemplate(commentTemplate);
+      if (tplCheck.error) throw new HttpError(400, tplCheck.error);
+      const passScore = Number(hw.pass_score || 0);
+      const preview = renderCommentTemplate(commentTemplate, {
+        name: targets[0].name || '同学', score, title: hw.title || '', passScore,
+      });
+      if (!preview) throw new HttpError(400, '评语模板在当前分数下没有命中任何段落，没有写入评语');
       for (const t of targets) {
-        const personal = renderCommentTemplate(commentTemplate, { name: t.name || '', score, title: hw.title || '' });
+        const personal = renderCommentTemplate(commentTemplate, { name: t.name || '', score, title: hw.title || '', passScore });
         await q(
           'UPDATE integration_homework_submission SET score=?, comment=?, graded_at=NOW() WHERE homework_id=? AND user_id=?',
           [score, personal, hw.id, Number(t.user_id)]);
