@@ -538,7 +538,7 @@
       } catch (e) { toast('扫码签到失败：' + e.message, 'error'); }
     }
     try {
-      const [ov, clsData] = await Promise.all([api('/api/student/overview'), api('/api/student/classes')]);
+      const [ov, clsData, wrongBook] = await Promise.all([api('/api/student/overview'), api('/api/student/classes'), api('/api/student/wrong-book').catch(() => null)]);
       const s = ov.stats;
       const classes = clsData.classes;
       const durationVal = s.durationSeconds < 60 ? s.durationSeconds : s.durationSeconds < 3600 ? Math.round(s.durationSeconds / 60) : (s.durationSeconds / 3600).toFixed(1);
@@ -589,6 +589,13 @@
           <a class="btn warm" href="#/student/exam/${pendingExams[0].id}">去考试 →</a>
         </div>` : '';
 
+      const wbSummary = wrongBook && wrongBook.summary ? wrongBook.summary : null;
+      const wrongEntryCard = wbSummary ? `
+        <div class="card wrongbook-entry-card">
+          <div class="card-head"><h2>错题本</h2><span class="hint">${wbSummary.totalWrong ? `${wbSummary.totalWrong} 道待攻克` : '暂时没有错题'}</span></div>
+          <p class="small muted">${wbSummary.totalWrong ? `测验与考试里做错的题已经收在这里${wbSummary.lockedWrongCount ? `，另有 ${wbSummary.lockedWrongCount} 道等测验结束后解锁` : ''}。` : wbSummary.lockedWrongCount ? `另有 ${wbSummary.lockedWrongCount} 道错题来自仍可重答的测验，完成作答或老师结束后可查看。` : '做错的客观题会自动收进来，弄清一道少一道。'}</p>
+          <a class="btn" style="width:100%;justify-content:space-between;margin-top:16px" href="#/student/wrong-book"><span>打开错题本</span><span>→</span></a>
+        </div>` : '';
       const reminderList = ov.reminders || [];
       const unreadReminders = reminderList.filter((r) => !r.readAt);
       const reminderCard = reminderList.length ? `
@@ -656,6 +663,7 @@
               <p class="small muted">排待办、看任务点、讲错题，回答会结合你的学习数据。</p>
               <a class="btn primary" style="width:100%;justify-content:space-between;margin-top:16px" href="#/assistant"><span>问问学习不通 AI</span><span>→</span></a>
             </div>
+            ${wrongEntryCard}
             <div class="card">
               <div class="card-head"><h2>快捷入口</h2><span class="hint">新窗口打开</span></div>
               <div class="stack">
@@ -1007,6 +1015,89 @@
       });
     } catch (e) {
       if (state.me) appEl.innerHTML = `${topbar()}<main class="page"><button class="back-link" id="back-home">← 返回工作台</button><div class="card"><div class="empty">${esc(e.message)}</div></div></main>`;
+      const b = $('#back-home'); if (b) b.addEventListener('click', () => { location.hash = '#/student'; });
+    }
+  }
+
+  // v0.0.20 学员错题本：跨随堂测验与正式考试汇总客观错题，仍可重答的测验只提示不解锁
+  async function renderWrongBook() {
+    const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
+    const TYPE_LABEL = { single: '单选题', multiple: '多选题', judge: '判断题' };
+    try {
+      const d = await api('/api/student/wrong-book');
+      const { summary, lockedQuizzes = [], items = [] } = d;
+      const lockedHtml = lockedQuizzes.length ? `
+        <div class="card wrong-locked">
+          <div class="flex items-center gap8 wrap"><span class="tag amber">待解锁</span><b style="font-size:16.5px">还有 ${summary.lockedWrongCount} 道错题来自仍可重答的测验</b></div>
+          <p class="small muted" style="margin:10px 0 14px;line-height:1.8">为了不提前泄露答案，这些题会在你完成剩余作答机会或老师结束测验后，自动出现在下方错题本里。</p>
+          <div class="wrong-locked-list">${lockedQuizzes.map((z) => `
+            <a class="wrong-locked-item" href="${esc(z.href)}">
+              <span class="wrong-locked-text"><b>${esc(z.title)}</b><small>${esc(z.className || '')} · 当前 ${z.wrongCount} 道错题${z.attemptsLeft == null ? ' · 不限次数' : ` · 还剩 ${z.attemptsLeft} 次`}</small></span>
+              <span class="btn small">${z.attemptsLeft === 0 ? '查看测验' : '继续作答 →'}</span>
+            </a>`).join('')}</div>
+        </div>` : '';
+
+      const cards = items.map((it, idx) => {
+        const src = it.latestSource || {};
+        const mineIndexes = it.myIndexes || [];
+        const correctIndexes = it.correctIndexes || [];
+        const opts = (it.options || []).map((text, j) => {
+          const correct = correctIndexes.includes(j);
+          const mine = mineIndexes.includes(j);
+          const cls = correct ? 'correct' : (mine ? 'wrong' : '');
+          return `<div class="q-opt readonly wrong-opt ${cls}">
+            <span class="letter">${letters[j] || j + 1}</span>
+            <span class="grow">${esc(text)}</span>
+            <span class="wrong-opt-marks">
+              ${correct ? '<span class="mark">正确答案</span>' : ''}
+              ${mine ? '<span class="mark chosen">你的选择</span>' : ''}
+            </span>
+          </div>`;
+        }).join('');
+        const kindText = src.kind === 'exam' ? '正式考试' : '随堂测验';
+        return `<article class="card wrong-card">
+          <div class="wrong-card-head">
+            <span class="wrong-no">${idx + 1}</span>
+            <span class="q-type-tag">${TYPE_LABEL[it.type] || '题目'}</span>
+            <span class="tag grey">共错 ${it.occurrences} 次</span>
+          </div>
+          <h2 class="wrong-stem">${esc(it.stem)}</h2>
+          <div class="wrong-meta">${fmtDateTime(src.submittedAt)} · ${esc(src.className || '')} · 最近来自${kindText}「${esc(src.title || '')}」</div>
+          ${mineIndexes.length ? '' : '<div class="small muted" style="margin-top:10px">这道题当时没有作答</div>'}
+          <div class="q-opts wrong-opts">${opts}</div>
+          <div class="wrong-analysis"><span>解析</span><div>${it.analysis ? esc(it.analysis) : '这道题暂无解析，可以回到原卷复盘，或到 AI 助手那里把思路问清楚。'}</div></div>
+          <div class="wrong-foot">
+            <span class="small muted">${src.kind === 'exam' ? '回到考试可看成绩单与逐题答案' : '回到测验可看逐题复盘与标准答案'}</span>
+            <a class="btn small primary" href="${esc(src.href || '#/student')}">回到原卷复盘 →</a>
+          </div>
+        </article>`;
+      }).join('');
+
+      appEl.innerHTML = `${topbar()}
+        <main class="page wrongbook-page">
+          <button class="back-link" id="back-home">← 返回学员工作台</button>
+          <div class="hero wrongbook-hero">
+            <div>
+              <div class="eyebrow">学员 · 错题本</div>
+              <h1>错题本</h1>
+              <p class="sub">把做错的题收在一起，弄清一道少一道。这里汇总随堂测验与正式考试的客观错题，同一道题会自动合并。</p>
+            </div>
+          </div>
+          <div class="wrongbook-summary">
+            <div class="wrongbook-stat"><span>待攻克错题</span><b>${summary.totalWrong}<small>道</small></b></div>
+            <div class="wrongbook-stat"><span>来自随堂测验</span><b>${summary.quizWrong}<small>道</small></b></div>
+            <div class="wrongbook-stat"><span>来自正式考试</span><b>${summary.examWrong}<small>道</small></b></div>
+            <div class="wrongbook-stat warm"><span>待解锁</span><b>${summary.lockedWrongCount}<small>道</small></b></div>
+          </div>
+          ${lockedHtml}
+          ${items.length ? `<div class="wrong-list">${cards}</div>` : (lockedQuizzes.length ? '' : `
+            <div class="card"><div class="empty"><div class="big">✓</div>暂时没有错题<br/><span class="small">完成随堂测验或正式考试后，做错的客观题会自动收进这里</span></div></div>`)}
+        </main>`;
+      bindTopbar();
+      $('#back-home').addEventListener('click', () => { location.hash = '#/student'; });
+    } catch (e) {
+      if (state.me) appEl.innerHTML = `${topbar()}<main class="page"><button class="back-link" id="back-home">← 返回学员工作台</button><div class="card"><div class="empty">${esc(e.message)}</div></div></main>`;
+      bindTopbar();
       const b = $('#back-home'); if (b) b.addEventListener('click', () => { location.hash = '#/student'; });
     }
   }
@@ -2672,6 +2763,77 @@
     });
   }
 
+  // v0.0.20 教师测验逐题分析弹窗：按最高分答卷统计每题正确率、选项分布与答错学员
+  function openQuizAnalysis(quizId) {
+    const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
+    const TYPE_LABEL = { single: '单选题', multiple: '多选题', judge: '判断题' };
+    const mask = document.createElement('div');
+    mask.className = 'modal-mask';
+    document.body.appendChild(mask);
+    state.modal = mask;
+    mask.addEventListener('click', (ev) => { if (ev.target === mask) closeModal(); });
+
+    const load = async () => {
+      mask.innerHTML = `
+        <div class="modal wide" role="dialog" aria-modal="true" aria-label="测验逐题分析">
+          <div class="modal-head"><h3>测验逐题分析</h3><button class="link-btn" data-close>关闭</button></div>
+          <div class="modal-body"><div class="empty">加载中…</div></div>
+        </div>`;
+      mask.querySelector('.modal').addEventListener('click', (ev) => ev.stopPropagation());
+      $$('[data-close]', mask).forEach((b) => b.addEventListener('click', closeModal));
+      try {
+        const d = await api(`/api/teacher/quizzes/${quizId}/analysis`);
+        const { quiz, summary, questions } = d;
+        const ruleTxt = `${quiz.maxAttempts === 1 ? '仅 1 次作答' : quiz.maxAttempts === 0 ? '不限次数取最高' : `最多 ${quiz.maxAttempts} 次取最高`}${quiz.shuffleOptions ? ' · 选项乱序' : ''}`;
+        const empty = !summary.submittedCount;
+        const qHtml = (questions || []).map((qq, i) => {
+          const level = qq.accuracy >= 80 ? 'green' : qq.accuracy >= 60 ? 'amber' : 'red';
+          const opts = (qq.options || []).map((text, j) => {
+            const count = (qq.optionCounts || [])[j] || 0;
+            const pct = summary.submittedCount ? Math.round((count / summary.submittedCount) * 100) : 0;
+            const ok = (qq.correctIndexes || []).includes(j);
+            return `<div class="q-opt readonly quiz-analysis-opt ${ok ? 'correct' : ''}">
+              <span class="letter">${letters[j] || j + 1}</span>
+              <span class="grow">${esc(text)}</span>
+              ${ok ? '<span class="mark">正确答案</span>' : ''}
+              <span class="quiz-analysis-count">${empty ? '—' : `<b>${count}</b> 人 · ${pct}%`}</span>
+            </div>`;
+          }).join('');
+          return `<section class="quiz-analysis-q">
+            <div class="flex items-center justify-between gap8 wrap">
+              <div class="flex items-center gap8 wrap"><span class="quiz-analysis-no">${i + 1}</span><span class="q-type-tag">${TYPE_LABEL[qq.type] || '题目'}</span></div>
+              <span class="tag ${empty ? 'grey' : level}">${empty ? '暂无作答' : `正确率 ${qq.accuracy}%`}</span>
+            </div>
+            <div class="quiz-analysis-stem">${esc(qq.stem)}</div>
+            ${empty ? '' : `<div class="small muted quiz-analysis-sub">答对 ${qq.correctCount} 人 · 答错 ${qq.wrongCount} 人${qq.wrongStudents && qq.wrongStudents.length ? ` · 答错学员：${qq.wrongStudents.map(esc).join('、')}` : ' · 全部答对'}</div>`}
+            <div class="quiz-analysis-opts">${opts}</div>
+            ${qq.analysis ? `<div class="quiz-analysis-note"><span>解析</span>${esc(qq.analysis)}</div>` : ''}
+          </section>`;
+        }).join('');
+        mask.querySelector('.modal-body').innerHTML = `
+          <div class="quiz-analysis-head">
+            <div class="flex items-center gap8 wrap" style="margin-bottom:6px">
+              <b style="font-size:18px;font-family:var(--serif)">${esc(quiz.title)}</b>
+              <span class="tag ${quiz.status === 'open' ? 'green' : 'grey'}">${quiz.status === 'open' ? '进行中' : '已结束'}</span>
+            </div>
+            <div class="small muted">${esc(quiz.className)} · ${esc(quiz.courseTitle || '未关联课程')} · ${quiz.questionCount} 题 · ${ruleTxt} · 及格线 ${quiz.passScore} 分</div>
+            <div class="exam-facts" style="margin-top:14px">
+              <div><span>已交卷</span><b>${summary.submittedCount}<small>/ ${summary.memberCount} 人</small></b></div>
+              <div><span>累计作答</span><b>${summary.attemptCount}<small>次</small></b></div>
+              <div><span>平均分</span><b>${summary.avgScore == null ? '—' : summary.avgScore}</b></div>
+              <div><span>及格</span><b>${summary.passCount}<small>人</small></b></div>
+            </div>
+            <div class="small muted" style="margin-top:12px;line-height:1.75">按每位学员的最高分答卷统计；选项占比 = 选择该项的学员数 / 已交卷学员数（多选题分别计入各选项）。</div>
+          </div>
+          ${empty ? '<div class="card" style="margin-top:14px"><div class="empty"><div class="big">◌</div>还没有学员提交，先等大家作答后再看逐题分析</div></div>' : ''}
+          <div class="quiz-analysis-list">${qHtml}</div>`;
+      } catch (e) {
+        mask.querySelector('.modal-body').innerHTML = `<div class="empty">${esc(e.message || '加载失败')}</div>`;
+      }
+    };
+    load();
+  }
+
   function openReminderModal(classId, clsName, targets, onDone) {
     const single = targets.length === 1;
     const first = targets[0] || { name: '学员', reasons: [] };
@@ -3147,6 +3309,7 @@
                   <div class="small muted">${esc(z.courseTitle || '未关联课程')} · ${z.questionCount} 题（${quizTypeSummary(z.typeCounts)}） · ${quizRuleText(z)} · 及格线 ${z.passScore} 分 · 已交卷 ${z.submittedCount}/${memberTotal}${z.attemptCount > z.submittedCount ? ` · 累计作答 ${z.attemptCount} 次` : ''}${z.avgScore != null ? ` · 平均 ${z.avgScore} 分` : ''} · 及格 ${z.passCount}/${memberTotal}</div>
                 </div>
                 <div class="flex gap8 wrap">
+                  <button class="btn small" data-action="quiz-analysis" data-id="${z.id}">逐题分析</button>
                   <button class="btn small" data-action="toggle-quiz" data-id="${z.id}" data-status="${z.status === 'open' ? 'closed' : 'open'}">${z.status === 'open' ? '结束测验' : '重新开放'}</button>
                   ${z.submittedCount === 0 ? `<button class="link-btn small" data-action="delete-quiz" data-id="${z.id}" data-title="${esc(z.title)}" style="color:var(--red)">删除</button>` : ''}
                 </div>
@@ -3472,6 +3635,7 @@
         renderTeacherClass(id);
       } catch (e) { toast(e.message, 'error'); }
     }));
+    $$('[data-action="quiz-analysis"]').forEach((b) => b.addEventListener('click', () => openQuizAnalysis(Number(b.dataset.id))));
     $$('[data-action="toggle-quiz"]').forEach((b) => b.addEventListener('click', async () => {
       const status = b.dataset.status;
       b.disabled = true;
@@ -4627,6 +4791,7 @@
       if (hash !== '#/teacher') { history.replaceState(null, '', '#/teacher'); }
       return renderTeacherHome();
     }
+    if (hash === '#/student/wrong-book') return renderWrongBook();
     const qm = /^#\/student\/quiz\/(\d+)$/.exec(hash);
     if (qm) return renderStudentQuiz(Number(qm[1]));
     const em = /^#\/student\/exam\/(\d+)$/.exec(hash);

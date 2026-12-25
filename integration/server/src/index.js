@@ -4,7 +4,7 @@
  *
  * 定位：把 PlayEdu（课程/视频/进度）与 SurveyKing（考试/题库）粘成「学习不通 · AI 学习工作台」。
  * 覆盖：统一登录（复用 PlayEdu 学员/管理员账号）、班级与选课、任务点、课堂互动（签到 / 测验 / 作业 / 投票 / 讨论 / 抢答 / 投屏）、
- *          正式考试（SurveyKing + 简答阅卷）、学情预警、AI 助手（v0.0.13 会话 / 学情上下文；v0.0.15 对接轻量 StudyFlow 引擎 SSE 代理；v0.0.16 教师动作提案，二次确认后执行；v0.0.17 免费模型池状态与实际模型透传；v0.0.18 正式考试多次作答取最高分、选项按次乱序、逐次阅卷与统计 / CSV 适配；v0.0.19 正式考试支持从班级题库按题型配额与每题分值随机抽题并生成试卷快照）。
+ *          正式考试（SurveyKing + 简答阅卷）、学情预警、AI 助手（v0.0.13 会话 / 学情上下文；v0.0.15 对接轻量 StudyFlow 引擎 SSE 代理；v0.0.16 教师动作提案，二次确认后执行；v0.0.17 免费模型池状态与实际模型透传；v0.0.18 正式考试多次作答取最高分、选项按次乱序、逐次阅卷与统计 / CSV 适配；v0.0.19 正式考试支持从班级题库按题型配额与每题分值随机抽题并生成试卷快照；v0.0.20 新增教师测验逐题分析与学员跨测验 / 考试错题本，均从现有答卷实时计算、不新增表）。
  *
  * 本轮落地（v0.0.5）：作业（提交 / 批改 / 任务点）、课堂投票（实时结果）、主题讨论（发帖 / 回复）。
  * v0.0.4：二维码签到、随堂测验（自动判分 + 测验及格任务点）、学情预警与综合成绩。
@@ -2109,6 +2109,188 @@ async function loadQuizAttempts(quizId, userId) {
   }).sort((a, b) => a.attemptNo - b.attemptNo);
 }
 
+// ---- v0.0.20 教师测验逐题分析 + 学员错题本（均从现有答卷实时计算，不新增表） ----
+function quizAnswerIsCorrect(qq, given) {
+  if (qq.type === 'multiple') {
+    const mine = Array.isArray(given) ? given.map(Number).filter((n) => Number.isInteger(n)) : [];
+    const right = Array.isArray(qq.answer) ? qq.answer.map(Number).filter((n) => Number.isInteger(n)) : [];
+    const a = [...new Set(mine)].sort((x, y) => x - y);
+    const b = [...new Set(right)].sort((x, y) => x - y);
+    return a.length === b.length && a.every((v, k) => v === b[k]);
+  }
+  return Number(given) === Number(qq.answer);
+}
+
+function quizAnswerIndexes(qq, given, fallback = null) {
+  const valid = (n) => Number.isInteger(n) && n >= 0 && n < qq.options.length;
+  if (qq.type === 'multiple') {
+    const arr = Array.isArray(given) ? given : (fallback == null ? [] : fallback);
+    return [...new Set((Array.isArray(arr) ? arr : [arr]).map(Number).filter(valid))].sort((a, b) => a - b);
+  }
+  const n = Number(given);
+  if (valid(n)) return [n];
+  const fb = Number(fallback);
+  return valid(fb) ? [fb] : [];
+}
+
+function quizCorrectIndexes(qq) {
+  if (qq.type === 'multiple') {
+    return (Array.isArray(qq.answer) ? qq.answer : []).map(Number).filter((n) => Number.isInteger(n)).sort((a, b) => a - b);
+  }
+  return [Number(qq.answer)];
+}
+
+function wrongBookTime(v) {
+  if (v instanceof Date) return v.getTime();
+  const t = new Date(String(v || '').replace(' ', 'T')).getTime();
+  return Number.isFinite(t) ? t : 0;
+}
+
+async function buildStudentWrongBook(uid) {
+  const items = new Map();
+  const lockedQuizzes = [];
+  let lockedWrongCount = 0;
+  let reviewedQuizCount = 0;
+  let reviewedExamCount = 0;
+
+  const addOccurrence = ({ type, stem, options, correctIndexes, myIndexes, analysis, source, wrongAt }) => {
+    const key = [type, stem, options.join('\u0001'), correctIndexes.join(',')].join('\u0002');
+    const ts = wrongBookTime(wrongAt);
+    let entry = items.get(key);
+    if (!entry) {
+      entry = {
+        key, type, stem, options, correctIndexes, myIndexes, analysis: analysis || '',
+        occurrences: 0, sources: [], latestSource: null, lastWrongAt: wrongAt, _ts: 0,
+      };
+      items.set(key, entry);
+    }
+    entry.occurrences += 1;
+    entry.sources.push(source);
+    if (ts >= entry._ts) {
+      entry._ts = ts;
+      entry.myIndexes = myIndexes;
+      entry.correctIndexes = correctIndexes;
+      entry.analysis = analysis || '';
+      entry.lastWrongAt = wrongAt;
+      entry.latestSource = source;
+    }
+  };
+
+  // 随堂测验：以最近一次作答为准；仍可重答的测验只提示错题数量，不下发题干答案解析，避免提前泄题
+  const quizRows = await q(
+    `SELECT q.*, c.name AS class_name
+       FROM integration_quiz q
+       JOIN integration_class c ON c.id=q.class_id
+       JOIN integration_class_member m ON m.class_id=q.class_id AND m.user_id=?
+       JOIN integration_quiz_submission s ON s.quiz_id=q.id AND s.user_id=?
+      ORDER BY q.id DESC`, [uid, uid]);
+  for (const row of quizRows) {
+    const quiz = mapQuiz(row);
+    const attempts = await loadQuizAttempts(quiz.id, uid);
+    const latest = attempts.length ? attempts[attempts.length - 1] : null;
+    if (!latest) continue;
+    const answers = Array.isArray(latest.answers) ? latest.answers : [];
+    const canSubmit = quiz.status === 'open' && (quiz.maxAttempts === 0 || attempts.length < quiz.maxAttempts);
+    let wrongCount = 0;
+    quiz.questions.forEach((qq, i) => {
+      const given = answers[i];
+      if (quizAnswerIsCorrect(qq, given)) return;
+      wrongCount += 1;
+      if (canSubmit) return;
+      const myIndexes = quizAnswerIndexes(qq, given);
+      const correctIndexes = quizCorrectIndexes(qq);
+      if (!correctIndexes.length || correctIndexes.some((n) => n < 0 || n >= qq.options.length)) return;
+      addOccurrence({
+        type: qq.type, stem: qq.stem, options: qq.options.slice(),
+        correctIndexes, myIndexes, analysis: qq.analysis || '',
+        source: {
+          kind: 'quiz', id: quiz.id, title: quiz.title, classId: quiz.classId, className: row.class_name || '',
+          attemptNo: latest.attemptNo, score: latest.score, submittedAt: latest.submittedAt,
+          href: `#/student/quiz/${quiz.id}`,
+        },
+        wrongAt: latest.submittedAt,
+      });
+    });
+    if (canSubmit) {
+      if (wrongCount > 0) {
+        lockedWrongCount += wrongCount;
+        lockedQuizzes.push({
+          id: quiz.id, title: quiz.title, className: row.class_name || '', wrongCount,
+          attemptsLeft: quiz.maxAttempts === 0 ? null : Math.max(0, quiz.maxAttempts - attempts.length),
+          href: `#/student/quiz/${quiz.id}`,
+        });
+      }
+    } else {
+      reviewedQuizCount += 1;
+    }
+  }
+
+  // 正式考试：与学员端成绩单保持一致，按最高分（或唯一待批改的最近一次）作答复盘里的客观错题统计
+  const examRows = await q(
+    `SELECT e.*, c.name AS class_name
+       FROM integration_exam e
+       JOIN integration_class c ON c.id=e.class_id
+       JOIN integration_class_member m ON m.class_id=e.class_id AND m.user_id=?
+      WHERE e.status <> 'draft'
+        AND EXISTS (SELECT 1 FROM integration_exam_submission s WHERE s.exam_id=e.id AND s.user_id=?)
+      ORDER BY e.id DESC`, [uid, uid]);
+  for (const row of examRows) {
+    const exam = mapExam(row);
+    const attempts = await loadExamAttempts(exam.id, uid);
+    const best = pickBestExamAttempt(attempts);
+    if (!best) continue;
+    reviewedExamCount += 1;
+    const questions = parseExamQuestions(row);
+    const review = buildExamReview(questions, best);
+    review.forEach((r) => {
+      if (r.type === 'subjective' || r.correct || r.pending) return;
+      const opts = Array.isArray(r.options) ? r.options : [];
+      const correctIndexes = opts.map((o, i) => (o.correct ? i : -1)).filter((i) => i >= 0);
+      const myIndexes = (r.myOptionIds || [])
+        .map((id) => opts.findIndex((o) => o.id === id))
+        .filter((i) => i >= 0)
+        .sort((a, b) => a - b);
+      if (!correctIndexes.length) return;
+      addOccurrence({
+        type: r.type, stem: r.title, options: opts.map((o) => o.title),
+        correctIndexes, myIndexes, analysis: r.analysis || '',
+        source: {
+          kind: 'exam', id: exam.id, title: exam.title, classId: exam.classId, className: row.class_name || '',
+          attemptNo: best.attemptNo, score: best.score, totalScore: best.totalScore || exam.totalScore,
+          submittedAt: best.submittedAt, href: `#/student/exam/${exam.id}`,
+        },
+        wrongAt: best.submittedAt,
+      });
+    });
+  }
+
+  const out = [...items.values()].sort((a, b) => b._ts - a._ts || a.key.localeCompare(b.key));
+  const quizWrong = out.filter((x) => x.latestSource && x.latestSource.kind === 'quiz').length;
+  const examWrong = out.filter((x) => x.latestSource && x.latestSource.kind === 'exam').length;
+  const itemsOut = out.map(({ _ts, key, ...rest }) => {
+    rest.sources = rest.sources.slice().sort((a, b) => wrongBookTime(b.submittedAt) - wrongBookTime(a.submittedAt));
+    // 同一秒内跨测验、考试出错时，最近来源仍要排在首位，保证 sources[0] 与 latestSource 一致
+    if (rest.latestSource) {
+      const li = rest.sources.indexOf(rest.latestSource);
+      if (li > 0) rest.sources.unshift(...rest.sources.splice(li, 1));
+    }
+    return rest;
+  });
+  return {
+    summary: {
+      totalWrong: itemsOut.length, quizWrong, examWrong,
+      lockedWrongCount, lockedQuizCount: lockedQuizzes.length,
+      reviewedQuizCount, reviewedExamCount,
+    },
+    lockedQuizzes,
+    items: itemsOut,
+  };
+}
+
+app.get('/api/student/wrong-book', auth('student'), asyncH(async (req, res) => {
+  res.json(await buildStudentWrongBook(req.user.uid));
+}));
+
 app.get('/api/student/quizzes/:id', auth('student'), asyncH(async (req, res) => {
   const uid = req.user.uid;
   const row = await q1(
@@ -3186,6 +3368,66 @@ app.post('/api/teacher/classes/:id/quizzes', auth('teacher'), asyncH(async (req,
   quiz.typeCounts = typeCounts;
   delete quiz.questions;
   res.json({ ok: true, quiz });
+}));
+
+// v0.0.20 教师测验逐题分析：按每位学员最高分答卷统计每题正确率、选项分布与答错名单
+app.get('/api/teacher/quizzes/:id/analysis', auth('teacher'), asyncH(async (req, res) => {
+  const quizId = Number(req.params.id);
+  const row = await q1(
+    `SELECT q.*, c.name AS class_name, COALESCE(co.title, '') AS course_title
+       FROM integration_quiz q
+       JOIN integration_class c ON c.id=q.class_id
+       LEFT JOIN courses co ON co.id=q.course_id
+      WHERE q.id=?`, [quizId]);
+  if (!row) return res.status(404).json({ error: '测验不存在' });
+  const own = await classOwnedBy(row.class_id, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  const quiz = mapQuiz(row);
+  const memberRow = await q1('SELECT COUNT(*) AS n FROM integration_class_member WHERE class_id=?', [quiz.classId]);
+  const memberCount = Number(memberRow?.n || 0);
+  const subRows = await q(
+    `SELECT s.user_id, u.name, s.answers, s.score, s.correct_count, s.total_count, s.submitted_at,
+            (SELECT COUNT(*) FROM integration_quiz_attempt a WHERE a.quiz_id=s.quiz_id AND a.user_id=s.user_id) AS attempts_used
+       FROM integration_quiz_submission s JOIN users u ON u.id=s.user_id
+      WHERE s.quiz_id=? ORDER BY s.submitted_at ASC, s.user_id ASC`, [quizId]);
+  const subs = subRows.map((x) => ({
+    name: x.name || '学员',
+    answers: typeof x.answers === 'string' ? (safeJson(x.answers) || []) : (x.answers || []),
+    score: Number(x.score || 0),
+    attemptsUsed: Math.max(1, Number(x.attempts_used || 0)),
+  }));
+  const submittedCount = subs.length;
+  const attemptCount = subs.reduce((a, x) => a + x.attemptsUsed, 0);
+  const avgScore = submittedCount ? Math.round((subs.reduce((a, x) => a + x.score, 0) / submittedCount) * 10) / 10 : null;
+  const passCount = subs.filter((x) => x.score >= Number(quiz.passScore)).length;
+  const questions = quiz.questions.map((qq, i) => {
+    const optionCounts = qq.options.map(() => 0);
+    let correctCount = 0;
+    const wrongStudents = [];
+    subs.forEach((sub) => {
+      const given = Array.isArray(sub.answers) ? sub.answers[i] : undefined;
+      if (quizAnswerIsCorrect(qq, given)) correctCount += 1;
+      else wrongStudents.push(sub.name);
+      quizAnswerIndexes(qq, given).forEach((idx) => { optionCounts[idx] += 1; });
+    });
+    return {
+      index: i, type: qq.type, stem: qq.stem, options: qq.options.slice(),
+      answer: qq.answer, correctIndexes: quizCorrectIndexes(qq), analysis: qq.analysis || '',
+      correctCount, wrongCount: submittedCount - correctCount,
+      accuracy: submittedCount ? Math.round((correctCount / submittedCount) * 100) : 0,
+      optionCounts, wrongStudents,
+    };
+  });
+  res.json({
+    quiz: {
+      id: quiz.id, classId: quiz.classId, className: row.class_name || '', courseTitle: row.course_title || '',
+      title: quiz.title, passScore: quiz.passScore, maxAttempts: quiz.maxAttempts,
+      shuffleOptions: quiz.shuffleOptions, status: quiz.status, questionCount: quiz.questionCount,
+      createdAt: quiz.createdAt,
+    },
+    summary: { submittedCount, memberCount, attemptCount, avgScore, passCount },
+    questions,
+  });
 }));
 
 app.post('/api/teacher/quizzes/:id/status', auth('teacher'), asyncH(async (req, res) => {
