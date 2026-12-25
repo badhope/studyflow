@@ -14,6 +14,7 @@
   }
   const state = { me: null, links: null, timer: null, rushTimer: null, pickResult: null, modal: null, gestureDraft: [], pendingSignin: scannedSignin };
   const TYPE_LABEL = Object.freeze({ single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', calc: '计算题', code: '编程题', subjective: '简答题' });
+  const DIFFICULTY_LABEL = Object.freeze({ easy: '简单', medium: '中等', hard: '困难' });
   const CODE_LANGS = Object.freeze({ python: 'Python 3', javascript: 'JavaScript (Node)', c: 'C (GCC)', cpp: 'C++ (G++)' });
   const CODE_TEST_MAX = 6;
   const CODE_TIME_DEFAULT = 2000;
@@ -2796,7 +2797,16 @@
             <span class="small muted">题库可被正式考试选题 / 抽题；随堂测验抽取单选、多选、判断、填空、计算题</span>
           </div>
           <input class="input small" id="bank-q-stem" value="${esc(existing ? existing.stem : '')}" placeholder="题干，例如：以下哪些是 Python 的内置数据类型？" maxlength="300" style="width:100%" />
-          <input class="input small" id="bank-q-kp" value="${esc(existing ? (existing.knowledgePoint || '') : '')}" placeholder="知识点（选填），例如：循环与函数" maxlength="40" style="width:100%;margin-top:8px" />
+          <div class="inline-form" style="margin-top:8px">
+            <input class="input small" id="bank-q-kp" value="${esc(existing ? (existing.knowledgePoint || '') : '')}" placeholder="知识点（选填），例如：循环与函数" maxlength="40" style="flex:1;min-width:180px" />
+            <label class="small muted" for="bank-q-difficulty">难度</label>
+            <select class="input small" id="bank-q-difficulty" style="width:118px">
+              <option value="easy">简单</option>
+              <option value="medium">中等</option>
+              <option value="hard">困难</option>
+            </select>
+          </div>
+          <div class="small muted" style="margin-top:6px">难度用于正式考试题库抽题筛选；知识点与难度会随试卷快照保留。</div>
           <div id="bank-q-body" style="margin-top:8px"></div>
           <textarea class="input hw-input" id="bank-q-analysis" rows="2" maxlength="500" placeholder="答案解析（选填），停止作答后随答卷展示" style="margin-top:8px">${esc(existing ? (existing.analysis || '') : '')}</textarea>
         </div>
@@ -2810,6 +2820,8 @@
 
     const typeSel = $('#bank-q-type', mask);
     typeSel.value = existing && existing.type ? existing.type : 'single';
+    const diffSel = $('#bank-q-difficulty', mask);
+    diffSel.value = existing && DIFFICULTY_LABEL[existing.difficulty] ? existing.difficulty : 'medium';
     const body = $('#bank-q-body', mask);
     const renderBody = (initial) => {
       const type = typeSel.value;
@@ -2884,7 +2896,8 @@
       if (!stem) { toast('请输入题干', 'error'); return; }
       const analysis = $('#bank-q-analysis', mask).value.trim();
       const knowledgePoint = $('#bank-q-kp', mask).value.trim();
-      let payload = { type, stem, analysis, knowledgePoint };
+      const difficulty = $('#bank-q-difficulty', mask).value;
+      let payload = { type, stem, analysis, knowledgePoint, difficulty };
       if (type === 'fill') {
         payload.acceptedAnswers = (body.querySelector('[data-fill-answers]')?.value || '').split('|').map((x) => x.trim()).filter(Boolean);
       } else if (type === 'calc') {
@@ -2923,6 +2936,7 @@
     const bank = (questionBank || []).filter((q) => q && ['single', 'multiple', 'judge', 'fill', 'calc', 'code'].includes(q.type));
     const typeLabel = TYPE_LABEL;
     const bankCounts = bank.reduce((acc, q) => { acc[q.type] = (acc[q.type] || 0) + 1; return acc; }, {});
+    const bankKps = [...new Set(bank.map((q) => String(q.knowledgePoint || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN'));
     const bankSummary = `单选 ${bankCounts.single || 0} · 多选 ${bankCounts.multiple || 0} · 判断 ${bankCounts.judge || 0} · 填空 ${bankCounts.fill || 0} · 计算 ${bankCounts.calc || 0} · 编程 ${bankCounts.code || 0}`;
     const drawTotal = (bankCounts.single || 0) + (bankCounts.multiple || 0) + (bankCounts.judge || 0);
     const drawTypes = [
@@ -2986,7 +3000,7 @@
               </div>
             </div>
             <div class="bank-pick-list">
-              ${bank.map((q, i) => `<label class="bank-pick-item"><input type="checkbox" data-bank-pick="${i}" /><span class="q-type-tag">${typeLabel[q.type] || '题目'}</span><span class="grow"><b class="bank-stem">${esc(q.stem || '')}</b><span class="small muted">${q.knowledgePoint ? `知识点 ${esc(q.knowledgePoint)} · ` : ''}${(q.options || []).length ? `${q.options.map((o, j) => `${letters[j] || j + 1}. ${esc(o)}`).join('　')} · ` : ''}答案 ${esc(questionAnswerText(q))}</span></span></label>`).join('')}
+              ${bank.map((q, i) => `<label class="bank-pick-item"><input type="checkbox" data-bank-pick="${i}" /><span class="q-type-tag">${typeLabel[q.type] || '题目'}</span><span class="grow"><b class="bank-stem">${esc(q.stem || '')}</b><span class="small muted">${q.knowledgePoint ? `知识点 ${esc(q.knowledgePoint)} · ` : ''}难度 ${esc(DIFFICULTY_LABEL[q.difficulty] || '中等')}${(q.options || []).length ? ' · ' : ''}${(q.options || []).length ? `${q.options.map((o, j) => `${letters[j] || j + 1}. ${esc(o)}`).join('　')} · ` : ''}答案 ${esc(questionAnswerText(q))}</span></span></label>`).join('')}
             </div>
             <div class="flex justify-between items-center gap8 wrap" style="margin-top:10px">
               <span class="small muted" id="exam-bank-picked-hint">已选 0 道</span>
@@ -2998,12 +3012,31 @@
               <b class="small">从班级题库随机抽题</b>
               <span class="small muted">题库现有 ${bank.length} 题（${bankSummary}）</span>
             </div>
+            <div class="exam-draw-filters">
+              <label class="exam-draw-filter" for="exam-draw-kp">
+                <span class="small muted">限定知识点</span>
+                <select class="input small" id="exam-draw-kp">
+                  <option value="">全部知识点</option>
+                  ${bankKps.map((kp) => `<option value="${esc(kp)}">${esc(kp)}</option>`).join('')}
+                </select>
+              </label>
+              <label class="exam-draw-filter" for="exam-draw-diff">
+                <span class="small muted">限定难度</span>
+                <select class="input small" id="exam-draw-diff">
+                  <option value="">全部难度</option>
+                  <option value="easy">简单</option>
+                  <option value="medium">中等</option>
+                  <option value="hard">困难</option>
+                </select>
+              </label>
+              <span class="small muted exam-draw-match" id="exam-draw-match-hint"></span>
+            </div>
             <div class="exam-draw-grid">
               ${drawTypes.map((t) => {
                 const avail = bankCounts[t.type] || 0;
                 return `<div class="exam-draw-row" data-draw-row="${t.type}">
                   <span class="q-type-tag">${t.label}</span>
-                  <span class="small muted exam-draw-avail">题库 ${avail} 题</span>
+                  <span class="small muted exam-draw-avail" data-draw-avail="${t.type}">匹配 ${avail} 题</span>
                   <label class="exam-draw-field">抽 <input class="input small" type="number" min="0" max="${avail}" step="1" value="0" data-draw-count="${t.type}" ${avail ? '' : 'disabled'} /> 道</label>
                   <label class="exam-draw-field">每题 <input class="input small" type="number" min="1" max="100" step="1" value="${t.defaultScore}" data-draw-score="${t.type}" ${avail ? '' : 'disabled'} /> 分</label>
                 </div>`;
@@ -3011,7 +3044,7 @@
             </div>
             <div class="flex justify-between items-center gap8 wrap" style="margin-top:10px">
               <span class="small muted" id="exam-draw-hint">抽题合计 0 道</span>
-              <span class="small muted">建卷时随机抽取并生成试卷快照，同一道题不会重复抽到；之后增删题库不影响本场考试</span>
+              <span class="small muted">按筛选条件匹配题库；建卷时随机抽取并生成试卷快照，同一道题不会重复抽到，之后增删题库不影响本场考试</span>
             </div>
           </div>
         </div>
@@ -3028,11 +3061,19 @@
     $$('[data-close]', mask).forEach((b) => b.addEventListener('click', closeModal));
 
     const qBox = $('#exam-questions', mask);
-    const collectDrawRules = () => $$('[data-draw-count]', mask).map((el) => {
-      const type = el.dataset.drawCount;
-      const scoreEl = mask.querySelector(`[data-draw-score="${type}"]`);
-      return { type, count: Number(el.value || 0), score: Number(scoreEl ? scoreEl.value : 0) };
-    }).filter((r) => r.count > 0);
+    const collectDrawRules = () => {
+      const kp = (mask.querySelector('#exam-draw-kp')?.value || '').trim();
+      const difficulty = (mask.querySelector('#exam-draw-diff')?.value || '').trim();
+      return $$('[data-draw-count]', mask).map((el) => {
+        const type = el.dataset.drawCount;
+        const scoreEl = mask.querySelector(`[data-draw-score="${type}"]`);
+        return {
+          type, count: Number(el.value || 0), score: Number(scoreEl ? scoreEl.value : 0),
+          ...(kp ? { knowledgePoint: kp } : {}),
+          ...(difficulty ? { difficulty } : {}),
+        };
+      }).filter((r) => r.count > 0);
+    };
     const drawPreview = () => {
       const rules = collectDrawRules();
       return {
@@ -3139,7 +3180,15 @@
           </div>
         </div>
         <input class="input small" data-stem placeholder="题干，例如：下列哪一项是 Python 的不可变类型？" maxlength="300" style="width:100%" value="${esc(prefill?.stem || '')}" />
-        <input class="input small" data-kp placeholder="知识点（选填），例如：数据类型" maxlength="40" style="width:100%;margin-top:8px" value="${esc(prefill?.knowledgePoint || '')}" />
+        <div class="inline-form" style="margin-top:8px">
+          <input class="input small" data-kp placeholder="知识点（选填），例如：数据类型" maxlength="40" style="flex:1;min-width:180px" value="${esc(prefill?.knowledgePoint || '')}" />
+          <label class="small muted">难度</label>
+          <select class="input small" data-difficulty style="width:104px;padding:5px 8px">
+            <option value="easy" ${(prefill?.difficulty || 'medium') === 'easy' ? 'selected' : ''}>简单</option>
+            <option value="medium" ${(prefill?.difficulty || 'medium') === 'medium' ? 'selected' : ''}>中等</option>
+            <option value="hard" ${(prefill?.difficulty || 'medium') === 'hard' ? 'selected' : ''}>困难</option>
+          </select>
+        </div>
         <div data-q-body></div>
         <input class="input small" data-analysis placeholder="解析（选填，学员订正时可见）" maxlength="500" style="width:100%;margin-top:8px" value="${esc(prefill?.analysis || '')}" />`;
       const typeSel = block.querySelector('[data-q-type]');
@@ -3169,10 +3218,46 @@
     const drawPanel = $('#exam-draw-panel', mask);
     const drawToggle = $('#exam-draw-toggle', mask);
     const drawHint = $('#exam-draw-hint', mask);
+    const drawKpSel = $('#exam-draw-kp', mask);
+    const drawDiffSel = $('#exam-draw-diff', mask);
+    const drawMatchHint = $('#exam-draw-match-hint', mask);
+    const drawFilterText = () => {
+      const parts = [];
+      const kp = (drawKpSel?.value || '').trim();
+      const diff = (drawDiffSel?.value || '').trim();
+      if (kp) parts.push(`知识点「${kp}」`);
+      if (diff) parts.push(`${DIFFICULTY_LABEL[diff] || diff}难度`);
+      return parts.join('、');
+    };
     const refreshDrawHint = () => {
       const draw = drawPreview();
-      if (drawHint) drawHint.textContent = draw.count ? `抽题合计 ${draw.count} 道 · 共 ${draw.score} 分` : '抽题合计 0 道（全部填 0 表示不随机抽题）';
+      const ftext = drawFilterText();
+      if (drawHint) drawHint.textContent = draw.count ? `抽题合计 ${draw.count} 道 · 共 ${draw.score} 分${ftext ? ` · 筛选：${ftext}` : ''}` : `抽题合计 0 道（全部填 0 表示不随机抽题）${ftext ? ` · 筛选：${ftext}` : ''}`;
       refreshTotal();
+    };
+    const refreshDrawFilters = () => {
+      const kp = (drawKpSel?.value || '').trim();
+      const diff = (drawDiffSel?.value || '').trim();
+      let matched = 0;
+      drawTypes.forEach((t) => {
+        const avail = bank.filter((qq) => qq.type === t.type
+          && (!kp || (qq.knowledgePoint || '') === kp)
+          && (!diff || (qq.difficulty || 'medium') === diff)).length;
+        matched += avail;
+        const row = drawPanel.querySelector(`[data-draw-row="${t.type}"]`);
+        const availEl = row?.querySelector(`[data-draw-avail="${t.type}"]`);
+        const countEl = row?.querySelector(`[data-draw-count="${t.type}"]`);
+        const scoreEl = row?.querySelector(`[data-draw-score="${t.type}"]`);
+        if (availEl) availEl.textContent = `匹配 ${avail} 题`;
+        if (countEl) {
+          countEl.max = String(avail);
+          if (!avail) { countEl.value = '0'; countEl.disabled = true; }
+          else { countEl.disabled = false; if (Number(countEl.value || 0) > avail) countEl.value = String(avail); }
+        }
+        if (scoreEl) scoreEl.disabled = !avail;
+      });
+      if (drawMatchHint) drawMatchHint.textContent = `当前筛选匹配 ${matched} 题`;
+      refreshDrawHint();
     };
     const refreshBankPicked = () => {
       const picked = $$('[data-bank-pick]:checked', bankPanel).length;
@@ -3209,6 +3294,7 @@
             memoryLimitMb: qq.memoryLimitMb,
             analysis: qq.analysis || '',
             knowledgePoint: qq.knowledgePoint || '',
+            difficulty: qq.difficulty || 'medium',
           });
         });
         $$('[data-bank-pick]', bankPanel).forEach((el) => { el.checked = false; });
@@ -3222,10 +3308,16 @@
       drawToggle.addEventListener('click', () => {
         drawPanel.hidden = !drawPanel.hidden;
         if (!drawPanel.hidden && bankPanel) bankPanel.hidden = true;
+        refreshDrawFilters();
+      });
+      drawPanel.addEventListener('input', (ev) => {
+        if (ev.target.matches('#exam-draw-kp, #exam-draw-diff')) return;
         refreshDrawHint();
       });
-      drawPanel.addEventListener('input', refreshDrawHint);
-      refreshDrawHint();
+      drawPanel.addEventListener('change', (ev) => {
+        if (ev.target.matches('#exam-draw-kp, #exam-draw-diff')) refreshDrawFilters();
+      });
+      refreshDrawFilters();
     }
 
     const collectQuestions = () => $$('.exam-q-edit', mask).map((block) => {
@@ -3234,39 +3326,47 @@
       const score = Number(block.querySelector('[data-score]').value);
       const analysis = (block.querySelector('[data-analysis]')?.value || '').trim();
       const knowledgePoint = (block.querySelector('[data-kp]')?.value || '').trim();
+      const difficulty = block.querySelector('[data-difficulty]')?.value || 'medium';
       if (type === 'subjective') {
-        return { type, title, score, analysis, knowledgePoint, referenceAnswer: (block.querySelector('[data-ref-answer]')?.value || '').trim() };
+        return { type, title, score, analysis, knowledgePoint, difficulty, referenceAnswer: (block.querySelector('[data-ref-answer]')?.value || '').trim() };
       }
       if (type === 'code') {
-        return { type, title, score, analysis, knowledgePoint, ...collectCodeConfig(block) };
+        return { type, title, score, analysis, knowledgePoint, difficulty, ...collectCodeConfig(block) };
       }
       if (type === 'fill') {
-        return { type, title, score, analysis, knowledgePoint, acceptedAnswers: (block.querySelector('[data-fill-answers]')?.value || '').split('|').map((x) => x.trim()).filter(Boolean) };
+        return { type, title, score, analysis, knowledgePoint, difficulty, acceptedAnswers: (block.querySelector('[data-fill-answers]')?.value || '').split('|').map((x) => x.trim()).filter(Boolean) };
       }
       if (type === 'calc') {
-        return { type, title, score, analysis, knowledgePoint, answer: (block.querySelector('[data-calc-answer]')?.value || '').trim(), tolerance: (block.querySelector('[data-calc-tolerance]')?.value || '').trim() };
+        return { type, title, score, analysis, knowledgePoint, difficulty, answer: (block.querySelector('[data-calc-answer]')?.value || '').trim(), tolerance: (block.querySelector('[data-calc-tolerance]')?.value || '').trim() };
       }
       if (type === 'judge') {
         const checked = block.querySelector(`input[name="exans-${block.dataset.q}"]:checked`);
-        return { type, title, score, analysis, knowledgePoint, answer: checked ? Number(checked.value) : -1 };
+        return { type, title, score, analysis, knowledgePoint, difficulty, answer: checked ? Number(checked.value) : -1 };
       }
       if (type === 'single') {
         const options = $$('[data-opt]', block).map((el) => el.value.trim());
         while (options.length && !options[options.length - 1]) options.pop();
         const checked = block.querySelector(`input[name="exans-${block.dataset.q}"]:checked`);
-        return { type, title, score, analysis, knowledgePoint, options, answer: checked ? Number(checked.value) : -1 };
+        return { type, title, score, analysis, knowledgePoint, difficulty, options, answer: checked ? Number(checked.value) : -1 };
       }
       const options = $$('.q-opt-edit', block).map((row) => ({
         text: row.querySelector('[data-opt]').value.trim(),
         correct: !!row.querySelector('[data-opt-correct]')?.checked,
       })).filter((o) => o.text);
-      return { type, title, score, analysis, knowledgePoint, options };
+      return { type, title, score, analysis, knowledgePoint, difficulty, options };
     });
 
     const submitCreate = async (publish, btn) => {
       const title = $('#exam-title', mask).value.trim();
       if (!title) { toast('请输入考试标题', 'error'); return; }
-      const questions = collectQuestions();
+      // 未填写任何内容的空白题目块不参与建卷（方便只做题库随机抽题）
+      const questions = collectQuestions().filter((qq) => {
+        const hasTitle = String(qq.title || '').trim();
+        const hasOptions = Array.isArray(qq.options) && qq.options.some((o) => String(typeof o === 'string' ? o : (o && o.text) || '').trim());
+        const hasAnswer = (Array.isArray(qq.acceptedAnswers) && qq.acceptedAnswers.length) || String(qq.referenceAnswer || '').trim();
+        const hasMeta = String(qq.analysis || '').trim() || String(qq.knowledgePoint || '').trim();
+        return !!(hasTitle || hasOptions || hasAnswer || hasMeta);
+      });
       const drawRules = collectDrawRules();
       if (!questions.length && !drawRules.length) { toast('至少添加 1 道题，或设置随机抽题数量', 'error'); return; }
       for (const r of drawRules) {
@@ -3274,7 +3374,8 @@
         const avail = Number(countEl ? countEl.max : 0);
         const label = typeLabel[r.type] || r.type;
         if (!Number.isInteger(r.count) || r.count < 1 || r.count > avail) {
-          toast(`题库中${label}只有 ${avail} 道，无法抽取 ${r.count} 道`, 'error'); return;
+          const ftext = drawFilterText();
+          toast(`题库中${label}${ftext ? `（${ftext}）` : ''}只有 ${avail} 道，无法抽取 ${r.count} 道`, 'error'); return;
         }
         if (!Number.isInteger(r.score) || r.score < 1 || r.score > 100) {
           toast(`${label}随机抽题的每题分值需为 1–100 的整数`, 'error'); return;
@@ -3435,6 +3536,7 @@
                 <span class="q-no">${i + 1}</span>
                 <span class="q-stem">${esc(qq.title)}</span>
                 <span class="tag teal">${TYPE_LABEL[qq.type] || '题目'}</span>
+                ${DIFFICULTY_LABEL[qq.difficulty] ? `<span class="difficulty-chip ${esc(qq.difficulty)}">${esc(DIFFICULTY_LABEL[qq.difficulty])}</span>` : ''}
                 <span class="q-score">${qq.score} 分</span>
               </div>
               ${isAutoCode(qq)
@@ -4157,7 +4259,7 @@
                 <span class="q-type-tag">${BANK_TYPE_LABEL[qq.type] || '单选题'}</span>
                 <div class="grow">
                   <div class="bank-stem">${esc(qq.stem)}</div>
-                  <div class="small muted bank-meta">${qq.knowledgePoint ? `<span class="kp-chip">${esc(qq.knowledgePoint)}</span> ` : ''}${(qq.options || []).length ? `${qq.options.map((o, i) => `${BANK_LETTERS[i] || i + 1}. ${esc(o)}`).join('　')} · ` : ''}<b>答案 ${esc(questionAnswerText(qq))}</b>${qq.analysis ? ` · 解析：${esc(qq.analysis)}` : ''}</div>
+                  <div class="small muted bank-meta"><span class="difficulty-chip ${esc(qq.difficulty || 'medium')}">${esc(DIFFICULTY_LABEL[qq.difficulty] || '中等')}</span> ${qq.knowledgePoint ? `<span class="kp-chip">${esc(qq.knowledgePoint)}</span> ` : ''}${(qq.options || []).length ? `${qq.options.map((o, i) => `${BANK_LETTERS[i] || i + 1}. ${esc(o)}`).join('　')} · ` : ''}<b>答案 ${esc(questionAnswerText(qq))}</b>${qq.analysis ? ` · 解析：${esc(qq.analysis)}` : ''}</div>
                 </div>
                 <div class="flex gap8 wrap">
                   <button class="btn small" data-action="edit-question" data-id="${qq.id}">编辑</button>

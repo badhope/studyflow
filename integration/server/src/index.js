@@ -207,6 +207,7 @@ async function ensureSchema() {
       answer JSON NOT NULL,
       analysis VARCHAR(500) NOT NULL DEFAULT '',
       knowledge_point VARCHAR(40) NOT NULL DEFAULT '' COMMENT '知识点（v0.0.21）',
+      difficulty VARCHAR(12) NOT NULL DEFAULT 'medium' COMMENT '难度：easy / medium / hard（v0.0.30）',
       created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
       KEY idx_class_type (class_id, type)
@@ -508,6 +509,8 @@ async function ensureSchema() {
   await addCol('integration_exam_attempt', 'attempt_no', "INT NOT NULL DEFAULT 1 COMMENT '当前第几次作答'", 'user_id');
   // v0.0.21 迁移：题库与题目快照支持知识点；错题掌握状态表由上方自动建表
   await addCol('integration_question', 'knowledge_point', "VARCHAR(40) NOT NULL DEFAULT '' COMMENT '知识点（v0.0.21）'", 'analysis');
+  // v0.0.30 迁移：题库难度标注（旧题默认 medium）
+  await addCol('integration_question', 'difficulty', "VARCHAR(12) NOT NULL DEFAULT 'medium' COMMENT '难度：easy / medium / hard（v0.0.30）'", 'knowledge_point');
   const mAtPrec = await q1("SELECT DATETIME_PRECISION AS p FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='integration_wrong_mastery' AND COLUMN_NAME='mastered_at'");
   if (mAtPrec && Number(mAtPrec.p || 0) < 3) await pool.query('ALTER TABLE integration_wrong_mastery MODIFY COLUMN mastered_at DATETIME(3) NULL');
   const hasExamSubId = await hasCol('integration_exam_submission', 'id');
@@ -847,6 +850,19 @@ const EXAM_SK_TYPES = new Set(['single', 'multiple', 'judge']);
 const EXAM_LOCAL_AUTO_TYPES = new Set(['fill', 'calc']);
 const EXAM_MANUAL_TYPES = new Set(['subjective']);
 const CALC_DEFAULT_TOLERANCE = 0.01;
+// v0.0.30 题库难度：easy / medium / hard（旧题默认 medium）
+const DIFFICULTY_VALUES = ['easy', 'medium', 'hard'];
+const DIFFICULTY_LABELS = { easy: '简单', medium: '中等', hard: '困难' };
+function normalizeDifficulty(raw, fallback = 'medium') {
+  if (raw == null || raw === '') return fallback;
+  const s = String(raw).trim().toLowerCase();
+  const map = {
+    easy: 'easy', basic: 'easy', '简单': 'easy',
+    medium: 'medium', normal: 'medium', '中等': 'medium',
+    hard: 'hard', difficult: 'hard', '困难': 'hard',
+  };
+  return map[s] || null;
+}
 // v0.0.28 编程题代码沙箱自动评测：带测试用例的编程题交卷即按组评测，否则仍由教师人工阅卷
 const CODE_DEFAULT_LANGUAGE = 'python';
 const CODE_DEFAULT_TIME_MS = CODE_LIMITS.timeDefault;
@@ -1025,10 +1041,11 @@ function normalizeStoredQuestion(raw) {
     } : {}),
     analysis: String(q.analysis || ''),
     knowledgePoint: String(q.knowledgePoint || '').trim().slice(0, 40),
+    difficulty: normalizeDifficulty(q.difficulty) || 'medium',
   };
 }
 
-function normalizeQuestionItem(it, label = '题目') {
+function normalizeQuestionItem(it, label = '题目', defaultDifficulty = 'medium') {
   const src = it && typeof it === 'object' ? it : {};
   const type = String(src.type || 'single').trim();
   if (!QUESTION_TYPES.has(type)) return { error: `${label}题型不支持` };
@@ -1036,15 +1053,17 @@ function normalizeQuestionItem(it, label = '题目') {
   if (!stem) return { error: `${label}缺少题干` };
   const analysis = String(src.analysis || '').trim().slice(0, 500);
   const knowledgePoint = String(src.knowledgePoint || '').trim().slice(0, 40);
+  const difficulty = normalizeDifficulty(src.difficulty == null || src.difficulty === '' ? defaultDifficulty : src.difficulty);
+  if (!difficulty) return { error: `${label}难度只能为简单 / 中等 / 困难` };
   if (type === 'fill') {
     const v = validateFillAnswers(src.acceptedAnswers && src.acceptedAnswers.length ? src.acceptedAnswers : src.answer, label);
     if (v.error) return v;
-    return { question: { type, stem, options: [], answer: v.acceptedAnswers, acceptedAnswers: v.acceptedAnswers, tolerance: CALC_DEFAULT_TOLERANCE, referenceAnswer: v.acceptedAnswers[0], analysis, knowledgePoint } };
+    return { question: { type, stem, options: [], answer: v.acceptedAnswers, acceptedAnswers: v.acceptedAnswers, tolerance: CALC_DEFAULT_TOLERANCE, referenceAnswer: v.acceptedAnswers[0], analysis, knowledgePoint, difficulty } };
   }
   if (type === 'calc') {
     const v = validateCalcSpec(src, label);
     if (v.error) return v;
-    return { question: { type, stem, options: [], answer: { value: v.answer, tolerance: v.tolerance }, acceptedAnswers: [], tolerance: v.tolerance, referenceAnswer: '', analysis, knowledgePoint } };
+    return { question: { type, stem, options: [], answer: { value: v.answer, tolerance: v.tolerance }, acceptedAnswers: [], tolerance: v.tolerance, referenceAnswer: '', analysis, knowledgePoint, difficulty } };
   }
   if (type === 'code') {
     const v = validateCodeConfig(src, label);
@@ -1054,7 +1073,7 @@ function normalizeQuestionItem(it, label = '题目') {
       question: {
         type, stem, options: [], answer: cfg, acceptedAnswers: [], tolerance: CALC_DEFAULT_TOLERANCE,
         referenceAnswer: cfg.referenceAnswer, language: cfg.language, testCases: cfg.testCases,
-        timeLimitMs: cfg.timeLimitMs, memoryLimitMb: cfg.memoryLimitMb, analysis, knowledgePoint,
+        timeLimitMs: cfg.timeLimitMs, memoryLimitMb: cfg.memoryLimitMb, analysis, knowledgePoint, difficulty,
       },
     };
   }
@@ -1066,7 +1085,7 @@ function normalizeQuestionItem(it, label = '题目') {
     else if (['错误', '错', 'false', 'B'].includes(String(raw))) answer = 1;
     else answer = Number(raw);
     if (answer !== 0 && answer !== 1) return { error: `${label}未选择正确答案` };
-    return { question: { type, stem, options: ['正确', '错误'], answer, analysis, knowledgePoint } };
+    return { question: { type, stem, options: ['正确', '错误'], answer, analysis, knowledgePoint, difficulty } };
   }
   const options = Array.isArray(src.options) ? src.options.map((o) => String(o == null ? '' : o).trim().slice(0, 160)) : [];
   while (options.length && !options[options.length - 1]) options.pop();
@@ -1078,12 +1097,12 @@ function normalizeQuestionItem(it, label = '题目') {
     if (answers.some((n) => n < 0 || n >= options.length)) return { error: `${label}答案选项不存在` };
     if (answers.length < 2) return { error: `${label}多选题至少选择 2 个正确答案` };
     if (answers.length >= options.length) return { error: `${label}多选题至少保留 1 个错误选项` };
-    return { question: { type, stem, options, answer: answers, analysis, knowledgePoint } };
+    return { question: { type, stem, options, answer: answers, analysis, knowledgePoint, difficulty } };
   }
   if (options.length < 2 || options.some((o) => !o)) return { error: `${label}至少填写 2 个非空选项` };
   const answer = Number(src.answer);
   if (!Number.isInteger(answer) || answer < 0 || answer >= options.length) return { error: `${label}未选择正确答案` };
-  return { question: { type: 'single', stem, options, answer, analysis, knowledgePoint } };
+  return { question: { type: 'single', stem, options, answer, analysis, knowledgePoint, difficulty } };
 }
 
 function questionTypeCounts(questions) {
@@ -1105,7 +1124,7 @@ function mapQuestionBankRow(row) {
   if (typeof answer === 'string' && /^[\[{"]/.test(answer.trim())) {
     try { answer = JSON.parse(answer); } catch { /* 保持原字符串 */ }
   }
-  const q = normalizeStoredQuestion({ type: row.type, stem: row.stem, options, answer, analysis: row.analysis, knowledgePoint: row.knowledge_point || '' });
+  const q = normalizeStoredQuestion({ type: row.type, stem: row.stem, options, answer, analysis: row.analysis, knowledgePoint: row.knowledge_point || '', difficulty: row.difficulty || 'medium' });
   return {
     id: row.id, classId: row.class_id, ...q,
     createdAt: row.created_at, updatedAt: row.updated_at || row.created_at,
@@ -1747,27 +1766,29 @@ function normalizeExamQuestions(raw) {
     if (!Number.isInteger(score) || score < 1 || score > 100) return { error: `第 ${no} 题分值需为 1–100 的整数` };
     const analysis = String(it.analysis || '').trim().slice(0, 500);
     const knowledgePoint = String(it.knowledgePoint || '').trim().slice(0, 40);
+    const difficulty = normalizeDifficulty(it.difficulty);
+    if (!difficulty) return { error: `第 ${no} 题难度只能为简单 / 中等 / 困难` };
     if (type === 'subjective') {
       const referenceAnswer = String(it.referenceAnswer || it.answerText || '').trim().slice(0, 1000);
-      out.push({ id: `q_${prefix}_${no}`, type, title, score, analysis, knowledgePoint, options: [], referenceAnswer });
+      out.push({ id: `q_${prefix}_${no}`, type, title, score, analysis, knowledgePoint, difficulty, options: [], referenceAnswer });
       continue;
     }
     if (type === 'code') {
       const v = validateCodeConfig(it, `第 ${no} 题`);
       if (v.error) return v;
-      out.push({ id: `q_${prefix}_${no}`, type, title, score, analysis, knowledgePoint, options: [], ...v.config });
+      out.push({ id: `q_${prefix}_${no}`, type, title, score, analysis, knowledgePoint, difficulty, options: [], ...v.config });
       continue;
     }
     if (type === 'fill') {
       const v = validateFillAnswers(it.acceptedAnswers && it.acceptedAnswers.length ? it.acceptedAnswers : it.answer, `第 ${no} 题`);
       if (v.error) return v;
-      out.push({ id: `q_${prefix}_${no}`, type, title, score, analysis, knowledgePoint, options: [], acceptedAnswers: v.acceptedAnswers, referenceAnswer: v.acceptedAnswers[0] });
+      out.push({ id: `q_${prefix}_${no}`, type, title, score, analysis, knowledgePoint, difficulty, options: [], acceptedAnswers: v.acceptedAnswers, referenceAnswer: v.acceptedAnswers[0] });
       continue;
     }
     if (type === 'calc') {
       const v = validateCalcSpec(it, `第 ${no} 题`);
       if (v.error) return v;
-      out.push({ id: `q_${prefix}_${no}`, type, title, score, analysis, knowledgePoint, options: [], answer: v.answer, tolerance: v.tolerance, referenceAnswer: '' });
+      out.push({ id: `q_${prefix}_${no}`, type, title, score, analysis, knowledgePoint, difficulty, options: [], answer: v.answer, tolerance: v.tolerance, referenceAnswer: '' });
       continue;
     }
 
@@ -1797,7 +1818,7 @@ function normalizeExamQuestions(raw) {
       if (type === 'single' && correctCount !== 1) return { error: `第 ${no} 题（单选）需要且只能设置 1 个正确选项` };
       if (type === 'multiple' && correctCount < 1) return { error: `第 ${no} 题（多选）至少设置 1 个正确选项` };
     }
-    out.push({ id: `q_${prefix}_${no}`, type, title, score, analysis, knowledgePoint, options: opts });
+    out.push({ id: `q_${prefix}_${no}`, type, title, score, analysis, knowledgePoint, difficulty, options: opts });
   }
   return { questions: out };
 }
@@ -1821,7 +1842,17 @@ function normalizeExamDrawRules(raw) {
     seen.add(type);
     const score = Number(it.score);
     if (!Number.isInteger(score) || score < 1 || score > 100) return { error: `随机抽题第 ${i + 1} 条每题分值需为 1–100 的整数` };
-    rules.push({ type, count, score });
+    const kpRaw = String(it.knowledgePoint == null ? '' : it.knowledgePoint).trim();
+    if (kpRaw.length > 40) return { error: `随机抽题第 ${i + 1} 条知识点不能超过 40 字` };
+    const knowledgePoint = kpRaw && kpRaw.toLowerCase() !== 'all' ? kpRaw : '';
+    const diffRaw = String(it.difficulty == null ? '' : it.difficulty).trim();
+    let difficulty = '';
+    if (diffRaw && diffRaw.toLowerCase() !== 'all') {
+      const d = normalizeDifficulty(diffRaw, '');
+      if (!d) return { error: `随机抽题第 ${i + 1} 条难度只能为简单 / 中等 / 困难` };
+      difficulty = d;
+    }
+    rules.push({ type, count, score, ...(knowledgePoint ? { knowledgePoint } : {}), ...(difficulty ? { difficulty } : {}) });
   }
   if (rules.reduce((a, r) => a + r.count, 0) > 50) return { error: '随机抽题总数不能超过 50 道' };
   return { rules };
@@ -1830,27 +1861,28 @@ function normalizeExamDrawRules(raw) {
 function bankQuestionToExamInput(q, score) {
   const analysis = q.analysis || '';
   const knowledgePoint = q.knowledgePoint || '';
-  if (q.type === 'fill') return { type: 'fill', title: q.stem, score, analysis, knowledgePoint, acceptedAnswers: q.acceptedAnswers || normalizeAcceptedAnswers(q.answer) };
+  const difficulty = normalizeDifficulty(q.difficulty) || 'medium';
+  if (q.type === 'fill') return { type: 'fill', title: q.stem, score, analysis, knowledgePoint, difficulty, acceptedAnswers: q.acceptedAnswers || normalizeAcceptedAnswers(q.answer) };
   if (q.type === 'calc') {
     const rawAns = q.answer && typeof q.answer === 'object' ? q.answer.value : q.answer;
     const rawTol = q.tolerance != null ? q.tolerance : (q.answer && typeof q.answer === 'object' ? q.answer.tolerance : undefined);
-    return { type: 'calc', title: q.stem, score, analysis, knowledgePoint, answer: Number(rawAns), tolerance: rawTol == null ? CALC_DEFAULT_TOLERANCE : Number(rawTol) };
+    return { type: 'calc', title: q.stem, score, analysis, knowledgePoint, difficulty, answer: Number(rawAns), tolerance: rawTol == null ? CALC_DEFAULT_TOLERANCE : Number(rawTol) };
   }
-  if (q.type === 'code') return { type: 'code', title: q.stem, score, analysis, knowledgePoint, referenceAnswer: q.referenceAnswer || '', language: q.language || CODE_DEFAULT_LANGUAGE, testCases: Array.isArray(q.testCases) ? q.testCases : [], timeLimitMs: q.timeLimitMs || CODE_DEFAULT_TIME_MS, memoryLimitMb: q.memoryLimitMb || CODE_DEFAULT_MEMORY_MB };
+  if (q.type === 'code') return { type: 'code', title: q.stem, score, analysis, knowledgePoint, difficulty, referenceAnswer: q.referenceAnswer || '', language: q.language || CODE_DEFAULT_LANGUAGE, testCases: Array.isArray(q.testCases) ? q.testCases : [], timeLimitMs: q.timeLimitMs || CODE_DEFAULT_TIME_MS, memoryLimitMb: q.memoryLimitMb || CODE_DEFAULT_MEMORY_MB };
   if (q.type === 'judge') {
-    return { type: 'judge', title: q.stem, score, analysis, knowledgePoint, answer: Number(q.answer) };
+    return { type: 'judge', title: q.stem, score, analysis, knowledgePoint, difficulty, answer: Number(q.answer) };
   }
   const ans = q.answer;
   if (q.type === 'multiple') {
     const ansArr = Array.isArray(ans) ? ans.map(Number) : [];
     return {
-      type: 'multiple', title: q.stem, score, analysis, knowledgePoint,
+      type: 'multiple', title: q.stem, score, analysis, knowledgePoint, difficulty,
       options: q.options.map((text, i) => ({ text, correct: ansArr.includes(i) })),
     };
   }
   const ansIdx = Number(ans);
   return {
-    type: 'single', title: q.stem, score, analysis, knowledgePoint,
+    type: 'single', title: q.stem, score, analysis, knowledgePoint, difficulty,
     options: q.options.map((text, i) => ({ text, correct: i === ansIdx })),
   };
 }
@@ -4185,11 +4217,11 @@ app.post('/api/teacher/classes/:id/questions', auth('teacher'), asyncH(async (re
   if (norm.error) return res.status(400).json({ error: norm.error });
   const qq = norm.question;
   const r = await q(
-    'INSERT INTO integration_question (class_id, teacher_id, type, stem, options, answer, analysis, knowledge_point) VALUES (?,?,?,?,?,?,?,?)',
-    [classId, req.user.uid, qq.type, qq.stem, JSON.stringify(qq.options), JSON.stringify(qq.answer), qq.analysis, qq.knowledgePoint || '']);
+    'INSERT INTO integration_question (class_id, teacher_id, type, stem, options, answer, analysis, knowledge_point, difficulty) VALUES (?,?,?,?,?,?,?,?,?)',
+    [classId, req.user.uid, qq.type, qq.stem, JSON.stringify(qq.options), JSON.stringify(qq.answer), qq.analysis, qq.knowledgePoint || '', qq.difficulty || 'medium']);
   await addEvent({
     userId: req.user.uid, role: 'teacher', classId, eventType: 'question_create',
-    payload: { questionId: r.insertId, type: qq.type, stem: qq.stem.slice(0, 60) },
+    payload: { questionId: r.insertId, type: qq.type, stem: qq.stem.slice(0, 60), difficulty: qq.difficulty || 'medium' },
   });
   const row = await q1('SELECT * FROM integration_question WHERE id=?', [r.insertId]);
   res.json({ ok: true, question: mapQuestionBankRow(row) });
@@ -4201,15 +4233,15 @@ app.put('/api/teacher/questions/:id', auth('teacher'), asyncH(async (req, res) =
   if (!row) return res.status(404).json({ error: '题目不存在' });
   const own = await classOwnedBy(row.class_id, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
-  const norm = normalizeQuestionItem(req.body || {}, '题目');
+  const norm = normalizeQuestionItem(req.body || {}, '题目', row.difficulty || 'medium');
   if (norm.error) return res.status(400).json({ error: norm.error });
   const qq = norm.question;
   await q(
-    'UPDATE integration_question SET type=?, stem=?, options=?, answer=?, analysis=?, knowledge_point=? WHERE id=?',
-    [qq.type, qq.stem, JSON.stringify(qq.options), JSON.stringify(qq.answer), qq.analysis, qq.knowledgePoint || '', qid]);
+    'UPDATE integration_question SET type=?, stem=?, options=?, answer=?, analysis=?, knowledge_point=?, difficulty=? WHERE id=?',
+    [qq.type, qq.stem, JSON.stringify(qq.options), JSON.stringify(qq.answer), qq.analysis, qq.knowledgePoint || '', qq.difficulty || row.difficulty || 'medium', qid]);
   await addEvent({
     userId: req.user.uid, role: 'teacher', classId: row.class_id, eventType: 'question_update',
-    payload: { questionId: qid, type: qq.type, stem: qq.stem.slice(0, 60) },
+    payload: { questionId: qid, type: qq.type, stem: qq.stem.slice(0, 60), difficulty: qq.difficulty || 'medium' },
   });
   const updated = await q1('SELECT * FROM integration_question WHERE id=?', [qid]);
   res.json({ ok: true, question: mapQuestionBankRow(updated) });
@@ -4415,9 +4447,14 @@ app.post('/api/teacher/classes/:id/exams', auth('teacher'), asyncH(async (req, r
     const pool = bankRows.map(mapQuestionBankRow);
     const typeLabels = { single: '单选题', multiple: '多选题', judge: '判断题' };
     for (const rule of drawRules) {
-      const candidates = pool.filter((qq) => qq.type === rule.type);
+      const candidates = pool.filter((qq) => qq.type === rule.type
+        && (!rule.knowledgePoint || (qq.knowledgePoint || '') === rule.knowledgePoint)
+        && (!rule.difficulty || (qq.difficulty || 'medium') === rule.difficulty));
       if (candidates.length < rule.count) {
-        return res.status(400).json({ error: `题库中${typeLabels[rule.type]}只有 ${candidates.length} 道，无法抽取 ${rule.count} 道` });
+        const cond = [];
+        if (rule.knowledgePoint) cond.push(`知识点「${rule.knowledgePoint}」`);
+        if (rule.difficulty) cond.push(`${DIFFICULTY_LABELS[rule.difficulty]}难度`);
+        return res.status(400).json({ error: `题库中${typeLabels[rule.type]}${cond.length ? `（${cond.join('、')}）` : ''}只有 ${candidates.length} 道，无法抽取 ${rule.count} 道` });
       }
       for (let i = candidates.length - 1; i > 0; i--) {
         const j = crypto.randomInt(i + 1);

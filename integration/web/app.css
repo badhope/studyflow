@@ -1738,12 +1738,20 @@ textarea.input { line-height: 1.8; }
 }
 
 /* v0.0.19 正式考试从班级题库随机抽题：按题型配额与每题分值，桌面一行、手机两列 */
+.exam-draw-filters { display: flex; align-items: center; gap: 12px 18px; flex-wrap: wrap; padding: 12px 14px; margin-bottom: 10px; border: 1px dashed var(--line); border-radius: 12px; background: var(--surface-2); }
+.exam-draw-filter { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 14px; }
+.exam-draw-filter .input { width: 180px; }
+.exam-draw-match { margin-left: auto; }
 .exam-draw-grid { display: flex; flex-direction: column; gap: 8px; }
 .exam-draw-row { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
 .exam-draw-avail { flex: 1 1 80px; min-width: 60px; }
 .exam-draw-field { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; color: var(--ink-2); white-space: nowrap; }
 .exam-draw-field .input { width: 72px; text-align: center; padding-left: 6px; padding-right: 6px; }
 @media (max-width: 640px) {
+  .exam-draw-filters { padding: 12px; gap: 10px; }
+  .exam-draw-filter { flex: 1 1 100%; justify-content: space-between; }
+  .exam-draw-filter .input { flex: 1; width: auto; min-width: 0; }
+  .exam-draw-match { margin-left: 0; }
   .exam-draw-row { padding: 10px; gap: 8px; }
   .exam-draw-avail { flex: 1 1 100%; padding-left: 2px; }
   .exam-draw-field { flex: 1 1 calc(50% - 6px); justify-content: space-between; }
@@ -1822,6 +1830,12 @@ textarea.input { line-height: 1.8; }
 /* v0.0.21 错题本知识点归类、筛选与已掌握标记 */
 .kp-chip { display: inline-flex; align-items: center; max-width: 100%; padding: 3px 10px; border-radius: 999px; background: #eef6f3; border: 1px solid #cfe3da; color: #2e6b58; font-size: 13.5px; font-weight: 600; line-height: 1.5; font-family: var(--sans); word-break: break-word; }
 .bank-meta .kp-chip { margin-right: 4px; vertical-align: 1px; }
+/* v0.0.30 题目难度标签：与知识点标签保持同尺寸，三档柔和配色 */
+.difficulty-chip { display: inline-flex; align-items: center; padding: 3px 10px; border-radius: 999px; border: 1px solid transparent; font-size: 13.5px; font-weight: 600; line-height: 1.5; font-family: var(--sans); white-space: nowrap; }
+.difficulty-chip.easy { background: #f1f8f1; border-color: #cfe3c5; color: #39713a; }
+.difficulty-chip.medium { background: #fff7e8; border-color: #eed8b0; color: #a06a12; }
+.difficulty-chip.hard { background: #fdf0ef; border-color: #efc9c5; color: #b0463e; }
+.bank-meta .difficulty-chip { margin-right: 4px; vertical-align: 1px; }
 .wrongbook-stat.good { background: #f6fbf4; border-color: #cfe3c5; }
 .wrongbook-stat.good b { color: #39713a; }
 .wrongbook-sub { margin: -10px 2px 22px; font-size: 14px; line-height: 1.7; }
