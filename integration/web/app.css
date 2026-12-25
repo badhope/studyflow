@@ -2001,3 +2001,42 @@ textarea.input { line-height: 1.8; }
 
 /* v0.0.27 条件分段评语可能包含多行，学生端教师评语保留换行 */
 .hw-comment .hw-text { white-space: pre-wrap; }
+
+/* v0.0.28 编程题代码沙箱：测试用例编辑、学员代码与自动评测结果 */
+.code-editor { margin-top: 10px; padding: 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface-2); }
+.code-editor-top { margin: 0 0 10px; align-items: center; }
+.code-cases-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; flex-wrap: wrap; margin: 10px 0 8px; }
+.code-cases-head b { font-size: 15.5px; }
+.code-case-row { border: 1px solid var(--line); border-radius: 12px; background: #fff; padding: 12px; margin-bottom: 10px; }
+.code-case-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 8px; }
+.code-case-head b { font-size: 15px; }
+.code-case-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.code-case-grid label { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.code-case-grid label > span { font-size: 13.5px; color: var(--muted); line-height: 1.5; }
+.code-case-grid textarea { width: 100%; min-height: 64px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14px; line-height: 1.6; resize: vertical; padding: 10px 12px; }
+.code-limits { margin-top: 10px; align-items: center; }
+.code-editor [data-code-ref] { margin-top: 10px; width: 100%; }
+.exam-code-view { margin: 8px 0 0; padding: 12px 14px; border-radius: 12px; background: #1f2a24; color: #eef6ef; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow: auto; }
+.exam-code-view.compact { background: #f3f5f1; color: var(--ink); border: 1px solid var(--line); }
+.code-result-panel { margin-top: 12px; padding: 12px 14px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--line); }
+.code-result-panel.teacher-brief { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; padding: 10px 12px; }
+.code-result-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 15px; line-height: 1.6; }
+.code-case-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.code-case-chip { display: inline-flex; align-items: center; padding: 6px 10px; border-radius: 999px; font-size: 13.5px; font-weight: 600; line-height: 1.4; }
+.code-case-chip.ok { background: #e5f2e8; color: #256b39; }
+.code-case-chip.bad { background: #fbe9e6; color: #a2392c; }
+.code-error-msg { margin: 10px 0 0; padding: 10px 12px; border-radius: 10px; background: #fff7ef; color: #8a4b20; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13.5px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; }
+.teacher-code-cases { display: grid; gap: 10px; margin-top: 10px; }
+.teacher-code-case { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: #fff; min-width: 0; }
+.teacher-code-case b { display: block; font-size: 14.5px; margin-bottom: 4px; }
+.teacher-code-case pre { margin: 4px 0 8px; padding: 8px 10px; border-radius: 8px; background: var(--surface-2); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13.5px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+@media (max-width: 640px) {
+  .code-editor { padding: 12px; }
+  .code-case-grid { grid-template-columns: 1fr; }
+  .code-case-grid textarea { font-size: 15px; }
+  .code-limits { gap: 6px; }
+  .exam-code-text { font-size: 14px; }
+  .code-result-head { align-items: flex-start; }
+  .code-case-chip { font-size: 13px; }
+}

@@ -20,6 +20,7 @@ const express = require('express');
 const mysql = require('mysql2/promise');
 const QRCode = require('qrcode');
 const multer = require('multer');
+const { CODE_LANGUAGES, CODE_LIMITS, availableCodeLanguages, languageAvailable, runCodeSandbox } = require('./code-sandbox');
 
 const PORT = Number(process.env.PORT || 9705);
 const DB_NAME = process.env.DB_NAME || 'playedu';
@@ -359,6 +360,7 @@ async function ensureSchema() {
       passed TINYINT(1) NOT NULL DEFAULT 0,
       answers_json JSON NOT NULL,
       detail_json JSON NULL COMMENT '逐题得分（客观题来自 SurveyKing，主观题来自人工阅卷）',
+      code_results_json JSON NULL COMMENT 'v0.0.28 编程题代码沙箱逐题评测结果（仅状态与通过数）',
       objective_score DECIMAL(7,2) NOT NULL DEFAULT 0 COMMENT '客观题得分',
       subjective_score DECIMAL(7,2) NOT NULL DEFAULT 0 COMMENT '主观题得分',
       pending_grade TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 表示含主观题待人工阅卷',
@@ -469,6 +471,7 @@ async function ensureSchema() {
     await pool.query("ALTER TABLE integration_exam MODIFY COLUMN project_id VARCHAR(32) NULL COMMENT 'SurveyKing 项目 ID（全主观题考试为空）'");
   }
   await addCol('integration_exam_attempt', 'switch_count', "INT NOT NULL DEFAULT 0 COMMENT '切屏 / 离开页面次数'", 'expires_at');
+  await addCol('integration_exam_submission', 'code_results_json', "JSON NULL COMMENT 'v0.0.28 编程题代码沙箱逐题评测结果'", 'detail_json');
   const addedObj = await addCol('integration_exam_submission', 'objective_score', "DECIMAL(7,2) NOT NULL DEFAULT 0 COMMENT '客观题得分'", 'detail_json');
   await addCol('integration_exam_submission', 'subjective_score', "DECIMAL(7,2) NOT NULL DEFAULT 0 COMMENT '主观题得分'", 'objective_score');
   await addCol('integration_exam_submission', 'pending_grade', "TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 表示含主观题待人工阅卷'", 'subjective_score');
@@ -842,8 +845,12 @@ const QUESTION_TYPES = new Set(['single', 'multiple', 'judge', 'fill', 'calc', '
 const QUESTION_TYPE_LABEL = { single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', calc: '计算题', code: '编程题', subjective: '简答题' };
 const EXAM_SK_TYPES = new Set(['single', 'multiple', 'judge']);
 const EXAM_LOCAL_AUTO_TYPES = new Set(['fill', 'calc']);
-const EXAM_MANUAL_TYPES = new Set(['subjective', 'code']);
+const EXAM_MANUAL_TYPES = new Set(['subjective']);
 const CALC_DEFAULT_TOLERANCE = 0.01;
+// v0.0.28 编程题代码沙箱自动评测：带测试用例的编程题交卷即按组评测，否则仍由教师人工阅卷
+const CODE_DEFAULT_LANGUAGE = 'python';
+const CODE_DEFAULT_TIME_MS = CODE_LIMITS.timeDefault;
+const CODE_DEFAULT_MEMORY_MB = CODE_LIMITS.memoryDefault;
 
 function normalizeTextAnswer(v) {
   return String(v == null ? '' : v).trim().replace(/\s+/g, ' ').toLowerCase();
@@ -872,6 +879,76 @@ function validateCalcSpec(src, label) {
 }
 function codeReferenceOf(src, maxLen = 2000) {
   return String(src.referenceAnswer || src.answerText || '').trim().slice(0, maxLen);
+}
+
+// v0.0.28 编程题：语言 / 测试用例 / 时间与内存限制。带测试用例 => 代码沙箱自动评测；否则教师人工阅卷
+function isAutoCodeQuestion(qq) {
+  return !!(qq && qq.type === 'code' && Array.isArray(qq.testCases) && qq.testCases.length > 0);
+}
+function isManualExamQuestion(qq) {
+  if (!qq) return false;
+  if (EXAM_MANUAL_TYPES.has(qq.type)) return true;
+  return qq.type === 'code' && !isAutoCodeQuestion(qq);
+}
+function codeLanguageLabel(language) {
+  return (CODE_LANGUAGES[language] || CODE_LANGUAGES[CODE_DEFAULT_LANGUAGE]).label;
+}
+function sanitizeCodeConfig(src) {
+  const x = src && typeof src === 'object' ? src : {};
+  const langRaw = String(x.language || '').trim();
+  const language = CODE_LANGUAGES[langRaw] ? langRaw : CODE_DEFAULT_LANGUAGE;
+  const rawCases = Array.isArray(x.testCases) ? x.testCases : [];
+  const testCases = [];
+  for (const item of rawCases.slice(0, CODE_LIMITS.testMax)) {
+    if (!item || typeof item !== 'object') continue;
+    const input = String(item.input == null ? '' : item.input).replace(/\r\n?/g, '\n').slice(0, CODE_LIMITS.ioMax);
+    const expectedOutput = String(item.expectedOutput != null ? item.expectedOutput : (item.output != null ? item.output : '')).replace(/\r\n?/g, '\n').slice(0, CODE_LIMITS.ioMax);
+    if (!expectedOutput.trim()) continue;
+    testCases.push({ input, expectedOutput });
+  }
+  const rawTime = Number(x.timeLimitMs);
+  const timeLimitMs = Number.isInteger(rawTime) && rawTime >= CODE_LIMITS.timeMin && rawTime <= CODE_LIMITS.timeMax ? rawTime : CODE_DEFAULT_TIME_MS;
+  const rawMem = Number(x.memoryLimitMb);
+  const memoryLimitMb = Number.isInteger(rawMem) && rawMem >= CODE_LIMITS.memoryMin && rawMem <= CODE_LIMITS.memoryMax ? rawMem : CODE_DEFAULT_MEMORY_MB;
+  return { language, referenceAnswer: codeReferenceOf(x, 2000), testCases, timeLimitMs, memoryLimitMb };
+}
+function validateCodeConfig(src, label = '题目') {
+  const x = src && typeof src === 'object' ? src : {};
+  const language = String(x.language || CODE_DEFAULT_LANGUAGE).trim();
+  if (!CODE_LANGUAGES[language]) return { error: `${label}请选择支持的编程语言（Python 3 / JavaScript / C / C++）` };
+  const rawCases = x.testCases == null ? [] : x.testCases;
+  if (!Array.isArray(rawCases)) return { error: `${label}测试用例格式不正确` };
+  if (rawCases.length > CODE_LIMITS.testMax) return { error: `${label}最多添加 ${CODE_LIMITS.testMax} 组测试用例` };
+  const testCases = [];
+  let caseNo = 0;
+  for (const item of rawCases) {
+    const c = item && typeof item === 'object' ? item : {};
+    const input = String(c.input == null ? '' : c.input).replace(/\r\n?/g, '\n');
+    const expectedOutput = String(c.expectedOutput != null ? c.expectedOutput : (c.output == null ? '' : c.output)).replace(/\r\n?/g, '\n');
+    if (!input.trim() && !expectedOutput.trim()) continue;
+    caseNo += 1;
+    if (input.length > CODE_LIMITS.ioMax) return { error: `${label}第 ${caseNo} 组测试用例输入最多 ${CODE_LIMITS.ioMax} 字` };
+    if (expectedOutput.length > CODE_LIMITS.ioMax) return { error: `${label}第 ${caseNo} 组测试用例期望输出最多 ${CODE_LIMITS.ioMax} 字` };
+    if (!expectedOutput.trim()) return { error: `${label}第 ${caseNo} 组测试用例缺少期望输出` };
+    testCases.push({ input, expectedOutput });
+  }
+  const rawTime = x.timeLimitMs == null || x.timeLimitMs === '' ? CODE_LIMITS.timeDefault : Number(x.timeLimitMs);
+  if (!Number.isInteger(rawTime) || rawTime < CODE_LIMITS.timeMin || rawTime > CODE_LIMITS.timeMax) {
+    return { error: `${label}时间限制需为 ${CODE_LIMITS.timeMin}–${CODE_LIMITS.timeMax} 的整数毫秒` };
+  }
+  const rawMem = x.memoryLimitMb == null || x.memoryLimitMb === '' ? CODE_LIMITS.memoryDefault : Number(x.memoryLimitMb);
+  if (!Number.isInteger(rawMem) || rawMem < CODE_LIMITS.memoryMin || rawMem > CODE_LIMITS.memoryMax) {
+    return { error: `${label}内存限制需为 ${CODE_LIMITS.memoryMin}–${CODE_LIMITS.memoryMax} 的整数 MB` };
+  }
+  return {
+    config: {
+      language,
+      referenceAnswer: codeReferenceOf(x, 2000),
+      testCases,
+      timeLimitMs: rawTime,
+      memoryLimitMb: rawMem,
+    },
+  };
 }
 
 function examLocalAutoCorrect(qq, raw) {
@@ -905,6 +982,16 @@ function normalizeStoredQuestion(raw) {
   let acceptedAnswers = [];
   let tolerance = CALC_DEFAULT_TOLERANCE;
   let referenceAnswer = String(q.referenceAnswer || q.answerText || (type === 'code' && typeof answer === 'string' ? answer : ''));
+  let codeConfig = null;
+  if (type === 'code') {
+    const ansObj = answer && typeof answer === 'object' && !Array.isArray(answer) ? answer : {};
+    codeConfig = sanitizeCodeConfig({
+      ...q,
+      ...ansObj,
+      referenceAnswer: q.referenceAnswer || q.answerText || ansObj.referenceAnswer || (typeof answer === 'string' ? answer : ''),
+    });
+    referenceAnswer = codeConfig.referenceAnswer;
+  }
   if (type === 'judge') {
     options = ['正确', '错误'];
     const n = Array.isArray(answer) ? Number(answer[0]) : Number(answer);
@@ -932,6 +1019,10 @@ function normalizeStoredQuestion(raw) {
   }
   return {
     ...q, type, stem: String(q.stem || ''), options, answer, acceptedAnswers, tolerance, referenceAnswer,
+    ...(codeConfig ? {
+      language: codeConfig.language, testCases: codeConfig.testCases,
+      timeLimitMs: codeConfig.timeLimitMs, memoryLimitMb: codeConfig.memoryLimitMb,
+    } : {}),
     analysis: String(q.analysis || ''),
     knowledgePoint: String(q.knowledgePoint || '').trim().slice(0, 40),
   };
@@ -956,8 +1047,16 @@ function normalizeQuestionItem(it, label = '题目') {
     return { question: { type, stem, options: [], answer: { value: v.answer, tolerance: v.tolerance }, acceptedAnswers: [], tolerance: v.tolerance, referenceAnswer: '', analysis, knowledgePoint } };
   }
   if (type === 'code') {
-    const referenceAnswer = codeReferenceOf(src, 2000);
-    return { question: { type, stem, options: [], answer: referenceAnswer, acceptedAnswers: [], tolerance: CALC_DEFAULT_TOLERANCE, referenceAnswer, analysis, knowledgePoint } };
+    const v = validateCodeConfig(src, label);
+    if (v.error) return v;
+    const cfg = v.config;
+    return {
+      question: {
+        type, stem, options: [], answer: cfg, acceptedAnswers: [], tolerance: CALC_DEFAULT_TOLERANCE,
+        referenceAnswer: cfg.referenceAnswer, language: cfg.language, testCases: cfg.testCases,
+        timeLimitMs: cfg.timeLimitMs, memoryLimitMb: cfg.memoryLimitMb, analysis, knowledgePoint,
+      },
+    };
   }
   if (type === 'judge') {
     let answer;
@@ -1056,7 +1155,7 @@ function examOptionDisplayOrder(examId, userId, attemptNo, qIndex, count) {
 async function loadExamAttempts(examId, userId) {
   const rows = await q(
     `SELECT id, exam_id, attempt_no, answer_id, score, objective_score, subjective_score, total_score, passed,
-            pending_grade, answers_json, detail_json, switch_count, duration_sec, graded_at, graded_by, submitted_at
+            pending_grade, answers_json, detail_json, code_results_json, switch_count, duration_sec, graded_at, graded_by, submitted_at
        FROM integration_exam_submission WHERE exam_id=? AND user_id=? ORDER BY attempt_no ASC, id ASC`,
     [examId, userId]);
   return rows.map((s) => ({
@@ -1067,6 +1166,7 @@ async function loadExamAttempts(examId, userId) {
     gradedAt: s.graded_at || null, submittedAt: s.submitted_at,
     answers: (typeof s.answers_json === 'string' ? safeJson(s.answers_json) : s.answers_json) || {},
     questionScore: (typeof s.detail_json === 'string' ? safeJson(s.detail_json) : s.detail_json) || {},
+    codeResults: (typeof s.code_results_json === 'string' ? safeJson(s.code_results_json) : s.code_results_json) || {},
   }));
 }
 
@@ -1093,8 +1193,28 @@ function buildExamReview(questions, attempt) {
   const answers = attempt.answers || {};
   const detail = attempt.questionScore || {};
   const pendingGrade = !!attempt.pendingGrade;
+  const codeResults = attempt.codeResults || {};
   return questions.map((qq) => {
-    if (EXAM_MANUAL_TYPES.has(qq.type)) {
+    if (isAutoCodeQuestion(qq)) {
+      const rawText = typeof answers[qq.id] === 'string' ? answers[qq.id] : '';
+      const cr = codeResults[qq.id] && typeof codeResults[qq.id] === 'object' ? codeResults[qq.id] : null;
+      const gotRaw = detail[qq.id] != null ? Number(detail[qq.id]) : (cr && cr.score != null ? Number(cr.score) : 0);
+      const got = Number.isFinite(gotRaw) ? Math.round(gotRaw * 100) / 100 : 0;
+      const totalCount = cr && cr.totalCount != null ? Number(cr.totalCount) : qq.testCases.length;
+      const passedCount = cr && cr.passedCount != null ? Number(cr.passedCount) : 0;
+      return {
+        id: qq.id, type: qq.type, title: qq.title, score: qq.score, analysis: qq.analysis || '',
+        knowledgePoint: qq.knowledgePoint || '',
+        autoGraded: true,
+        codeLanguage: cr && cr.language ? cr.language : (qq.language || CODE_DEFAULT_LANGUAGE),
+        languageLabel: cr && cr.languageLabel ? cr.languageLabel : codeLanguageLabel(qq.language || CODE_DEFAULT_LANGUAGE),
+        myText: rawText, referenceAnswer: qq.referenceAnswer || '',
+        codeResult: cr, gotScore: got, pending: false, graded: true,
+        correct: totalCount > 0 && passedCount >= totalCount,
+        options: [], myOptionIds: [],
+      };
+    }
+    if (isManualExamQuestion(qq)) {
       const rawText = typeof answers[qq.id] === 'string' ? answers[qq.id] : '';
       const graded = !pendingGrade && detail[qq.id] != null && Number.isFinite(Number(detail[qq.id]));
       const got = graded ? Math.round(Number(detail[qq.id]) * 100) / 100 : null;
@@ -1633,7 +1753,9 @@ function normalizeExamQuestions(raw) {
       continue;
     }
     if (type === 'code') {
-      out.push({ id: `q_${prefix}_${no}`, type, title, score, analysis, knowledgePoint, options: [], referenceAnswer: codeReferenceOf(it, 2000) });
+      const v = validateCodeConfig(it, `第 ${no} 题`);
+      if (v.error) return v;
+      out.push({ id: `q_${prefix}_${no}`, type, title, score, analysis, knowledgePoint, options: [], ...v.config });
       continue;
     }
     if (type === 'fill') {
@@ -1710,7 +1832,7 @@ function bankQuestionToExamInput(q, score) {
   const knowledgePoint = q.knowledgePoint || '';
   if (q.type === 'fill') return { type: 'fill', title: q.stem, score, analysis, knowledgePoint, acceptedAnswers: q.acceptedAnswers || normalizeAcceptedAnswers(q.answer) };
   if (q.type === 'calc') return { type: 'calc', title: q.stem, score, analysis, knowledgePoint, answer: Number(q.answer), tolerance: q.tolerance == null ? CALC_DEFAULT_TOLERANCE : Number(q.tolerance) };
-  if (q.type === 'code') return { type: 'code', title: q.stem, score, analysis, knowledgePoint, referenceAnswer: q.referenceAnswer || '' };
+  if (q.type === 'code') return { type: 'code', title: q.stem, score, analysis, knowledgePoint, referenceAnswer: q.referenceAnswer || '', language: q.language || CODE_DEFAULT_LANGUAGE, testCases: Array.isArray(q.testCases) ? q.testCases : [], timeLimitMs: q.timeLimitMs || CODE_DEFAULT_TIME_MS, memoryLimitMb: q.memoryLimitMb || CODE_DEFAULT_MEMORY_MB };
   if (q.type === 'judge') {
     return { type: 'judge', title: q.stem, score, analysis, knowledgePoint, answer: Number(q.answer) };
   }
@@ -1743,7 +1865,9 @@ const mapExam = (row, extra = {}) => {
     questionCount: Number(row.question_count || 0),
     subjectiveCount: countType((t) => t === 'subjective'),
     codeCount: countType((t) => t === 'code'),
-    manualCount: countType((t) => EXAM_MANUAL_TYPES.has(t)),
+    autoCodeCount: questions.filter((qq) => isAutoCodeQuestion(qq)).length,
+    manualCodeCount: questions.filter((qq) => qq.type === 'code' && !isAutoCodeQuestion(qq)).length,
+    manualCount: questions.filter((qq) => isManualExamQuestion(qq)).length,
     fillCount: countType((t) => t === 'fill'),
     calcCount: countType((t) => t === 'calc'),
     totalScore: Number(row.total_score || 0),
@@ -1929,7 +2053,12 @@ app.get('/api/me', (req, res) => {
 
 app.get('/api/health', asyncH(async (req, res) => {
   const r = await q1('SELECT COUNT(*) AS n FROM integration_class');
-  res.json({ ok: true, service: 'integration-hub', classes: r ? r.n : 0, time: new Date().toISOString() });
+  res.json({ ok: true, service: 'integration-hub', classes: r ? r.n : 0, codeSandbox: availableCodeLanguages(), time: new Date().toISOString() });
+}));
+
+// v0.0.28 代码沙箱支持的语言与当前服务器可用性
+app.get('/api/code-languages', auth('teacher'), asyncH(async (req, res) => {
+  res.json({ languages: availableCodeLanguages(), limits: CODE_LIMITS });
 }));
 
 // 课程封面/头像等媒体代理（避免浏览器跨域直连 S3）
@@ -3154,9 +3283,18 @@ function publicExamQuestions(questions, shuffleCtx = null) {
       options = examOptionDisplayOrder(shuffleCtx.examId, shuffleCtx.userId, shuffleCtx.attemptNo, i, options.length)
         .map((idx) => options[idx]);
     }
+    const codeMeta = qq.type === 'code' ? {
+      autoGraded: isAutoCodeQuestion(qq),
+      language: qq.language || CODE_DEFAULT_LANGUAGE,
+      languageLabel: codeLanguageLabel(qq.language || CODE_DEFAULT_LANGUAGE),
+      testCaseCount: Array.isArray(qq.testCases) ? qq.testCases.length : 0,
+      timeLimitMs: qq.timeLimitMs || CODE_DEFAULT_TIME_MS,
+      memoryLimitMb: qq.memoryLimitMb || CODE_DEFAULT_MEMORY_MB,
+    } : {};
     return {
       id: qq.id, type: qq.type, title: qq.title, score: qq.score, options,
       ...(qq.type === 'calc' ? { tolerance: Number(qq.tolerance == null ? CALC_DEFAULT_TOLERANCE : qq.tolerance) } : {}),
+      ...codeMeta,
     };
   });
 }
@@ -3376,12 +3514,15 @@ app.post('/api/student/exams/:id/submit', auth('student'), asyncH(async (req, re
 
   const skQuestions = questions.filter((qq) => EXAM_SK_TYPES.has(qq.type));
   const localAutoQuestions = questions.filter((qq) => EXAM_LOCAL_AUTO_TYPES.has(qq.type));
-  const manualQuestions = questions.filter((qq) => EXAM_MANUAL_TYPES.has(qq.type));
+  const autoCodeQuestions = questions.filter((qq) => isAutoCodeQuestion(qq));
+  const manualQuestions = questions.filter((qq) => isManualExamQuestion(qq));
   const hasManual = manualQuestions.length > 0;
   let skScore = 0;
   let localAutoScore = 0;
+  let autoCodeScore = 0;
   let answerId = null;
   let questionScore = {};
+  const codeResults = {};
   if (skQuestions.length) {
     if (!row.project_id) return res.status(502).json({ error: '交卷失败：本场考试未绑定考试引擎项目' });
     let skRes;
@@ -3396,7 +3537,7 @@ app.post('/api/student/exams/:id/submit', auth('student'), asyncH(async (req, re
     answerId = skRes.answerId || null;
     questionScore = skRes.questionScore && typeof skRes.questionScore === 'object' ? { ...skRes.questionScore } : {};
   } else {
-    // 没有 SurveyKing 客观题：填空 / 计算在本地判分，简答 / 编程由教师人工阅卷
+    // 没有 SurveyKing 客观题：填空 / 计算与含测试用例的编程题本地自动判分，简答与未配置测试用例的编程题由教师人工阅卷
     answerId = 'local_' + crypto.randomBytes(8).toString('hex');
   }
   for (const qq of localAutoQuestions) {
@@ -3406,13 +3547,44 @@ app.post('/api/student/exams/:id/submit', auth('student'), asyncH(async (req, re
     localAutoScore += got;
   }
   localAutoScore = Math.round(localAutoScore * 100) / 100;
-  const objectiveScore = Math.round((skScore + localAutoScore) * 100) / 100;
+  // v0.0.28 编程题：带测试用例的题目交卷时进入本地代码沙箱逐组评测；通过组数占比给分
+  for (const qq of autoCodeQuestions) {
+    const language = qq.language || CODE_DEFAULT_LANGUAGE;
+    const totalCount = Array.isArray(qq.testCases) ? qq.testCases.length : 0;
+    const source = typeof normalized[qq.id] === 'string' ? normalized[qq.id] : '';
+    let cr;
+    if (!source) {
+      cr = { verdict: 'empty', cases: [], passedCount: 0, totalCount, timeMs: 0, message: '' };
+    } else {
+      cr = await runCodeSandbox({
+        source, language, testCases: qq.testCases,
+        timeLimitMs: qq.timeLimitMs || CODE_DEFAULT_TIME_MS,
+        memoryLimitMb: qq.memoryLimitMb || CODE_DEFAULT_MEMORY_MB,
+      });
+    }
+    if (cr.verdict === 'system_error') {
+      return res.status(503).json({ error: `代码题「${String(qq.title || '').slice(0, 30)}」暂时无法自动评测：${cr.message || '代码沙箱不可用'}，请稍后重试或联系教师` });
+    }
+    const passedCount = Number(cr.passedCount || 0);
+    const got = totalCount > 0 ? Math.round((Number(qq.score) * passedCount / totalCount) * 100) / 100 : 0;
+    cr.score = got;
+    cr.questionScore = Number(qq.score);
+    cr.language = language;
+    cr.languageLabel = codeLanguageLabel(language);
+    cr.passedCount = passedCount;
+    cr.totalCount = totalCount;
+    codeResults[qq.id] = cr;
+    questionScore[qq.id] = got;
+    autoCodeScore += got;
+  }
+  autoCodeScore = Math.round(autoCodeScore * 100) / 100;
+  const objectiveScore = Math.round((skScore + localAutoScore + autoCodeScore) * 100) / 100;
   const detail = { ...questionScore };
   for (const qq of manualQuestions) detail[qq.id] = null;
   const pendingGrade = hasManual;
   const totalScore = Number(row.total_score || 0);
   const passScore = Number(row.pass_score || 0);
-  const score = objectiveScore; // 主观题未批改前只记客观题得分；批改后回写总分
+  const score = objectiveScore; // 主观题未批改前只记自动判分得分；批改后回写总分
   const passed = !pendingGrade && score >= passScore;
   const switchCount = Number(att.switch_count || 0);
   const startedMs = new Date(String(att.started_at).replace(' ', 'T')).getTime();
@@ -3423,10 +3595,10 @@ app.post('/api/student/exams/:id/submit', auth('student'), asyncH(async (req, re
     const ins = await q(
       `INSERT INTO integration_exam_submission
          (exam_id, attempt_no, class_id, user_id, answer_id, score, total_score, passed, answers_json, detail_json,
-          objective_score, subjective_score, pending_grade, switch_count, duration_sec, submitted_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NOW())`,
+          code_results_json, objective_score, subjective_score, pending_grade, switch_count, duration_sec, submitted_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NOW())`,
       [row.id, attemptNo, row.class_id, uid, answerId, score, totalScore, passed ? 1 : 0, JSON.stringify(normalized), JSON.stringify(detail),
-        objectiveScore, 0, pendingGrade ? 1 : 0, switchCount, durationSec]);
+        JSON.stringify(codeResults), objectiveScore, 0, pendingGrade ? 1 : 0, switchCount, durationSec]);
     insertId = Number(ins.insertId);
   } catch (e) {
     if (e && e.code === 'ER_DUP_ENTRY') return res.status(409).json({ error: '本次作答已提交，请勿重复交卷' });
@@ -3441,11 +3613,11 @@ app.post('/api/student/exams/:id/submit', auth('student'), asyncH(async (req, re
   const canRetake = maxAttempts === 0 || attemptsUsed < maxAttempts;
   await addEvent({
     userId: uid, role: 'student', classId: row.class_id, courseId: row.course_id || null, eventType: 'exam_submit',
-    payload: { examId: row.id, title: row.title, attemptNo, score, objectiveScore, localAutoScore, totalScore, passed, pendingGrade, answerId, switchCount, isBest, bestScore, attemptsUsed },
+    payload: { examId: row.id, title: row.title, attemptNo, score, objectiveScore, localAutoScore, autoCodeScore, totalScore, passed, pendingGrade, answerId, switchCount, isBest, bestScore, attemptsUsed },
   });
   res.json({
-    ok: true, id: insertId, attemptNo, score, objectiveScore, subjectiveScore: 0, totalScore, passScore,
-    passed, pendingGrade, switchCount, answerId, questionScore: detail,
+    ok: true, id: insertId, attemptNo, score, objectiveScore, autoCodeScore, subjectiveScore: 0, totalScore, passScore,
+    passed, pendingGrade, switchCount, answerId, questionScore: detail, codeResults,
     isBest, bestScore, attemptsUsed, maxAttempts, canRetake,
   });
 }));
@@ -4307,7 +4479,7 @@ app.post('/api/teacher/classes/:id/exams', auth('teacher'), asyncH(async (req, r
   }
   await addEvent({
     userId: req.user.uid, role: 'teacher', classId, courseId, eventType: 'exam_create',
-    payload: { examId, title, questionCount: norm.questions.length, subjectiveCount: norm.questions.filter((qq) => qq.type === 'subjective').length, codeCount: norm.questions.filter((qq) => qq.type === 'code').length, fillCount: norm.questions.filter((qq) => qq.type === 'fill').length, calcCount: norm.questions.filter((qq) => qq.type === 'calc').length, totalScore, passScore: passScoreR, maxAttempts, shuffleOptions: !!shuffleOptions, bankDrawCount: drawnRaw.length, bankDrawRules: drawRules, projectId, publish },
+    payload: { examId, title, questionCount: norm.questions.length, subjectiveCount: norm.questions.filter((qq) => qq.type === 'subjective').length, codeCount: norm.questions.filter((qq) => qq.type === 'code').length, autoCodeCount: norm.questions.filter((qq) => isAutoCodeQuestion(qq)).length, fillCount: norm.questions.filter((qq) => qq.type === 'fill').length, calcCount: norm.questions.filter((qq) => qq.type === 'calc').length, totalScore, passScore: passScoreR, maxAttempts, shuffleOptions: !!shuffleOptions, bankDrawCount: drawnRaw.length, bankDrawRules: drawRules, projectId, publish },
   });
   const row = await getExamRow(examId);
   const tp = await q1("SELECT id FROM integration_task_point WHERE class_id=? AND source='integration_exam' AND source_id=? LIMIT 1", [classId, examId]);
@@ -4333,6 +4505,7 @@ app.get('/api/teacher/exams/:id', auth('teacher'), asyncH(async (req, res) => {
     submittedAt: s.submitted_at, durationSec: s.duration_sec == null ? null : Number(s.duration_sec),
     answers: (typeof s.answers_json === 'string' ? safeJson(s.answers_json) : s.answers_json) || {},
     questionScore: (typeof s.detail_json === 'string' ? safeJson(s.detail_json) : s.detail_json) || {},
+    codeResults: (typeof s.code_results_json === 'string' ? safeJson(s.code_results_json) : s.code_results_json) || {},
   }));
   const byUser = new Map();
   for (const item of parsed) {
@@ -4359,7 +4532,7 @@ app.post('/api/teacher/exams/:id/grade', auth('teacher'), asyncH(async (req, res
   const own = await classOwnedBy(row.class_id, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
   const questions = parseExamQuestions(row);
-  const subjectiveQs = questions.filter((qq) => EXAM_MANUAL_TYPES.has(qq.type));
+  const subjectiveQs = questions.filter((qq) => isManualExamQuestion(qq));
   if (!subjectiveQs.length) return res.status(400).json({ error: '本场考试没有需要人工阅卷的题目' });
   const attemptId = Number(req.body?.attemptId || 0);
   const userId = Number(req.body?.userId || 0);

@@ -1,4 +1,6 @@
 FROM node:22-alpine
+# v0.0.28 代码沙箱运行环境：Python 3 / C / C++ 编译器与 prlimit（JavaScript 使用镜像自带 Node 22）
+RUN apk add --no-cache python3 g++ util-linux util-linux-misc
 WORKDIR /app
 ENV NODE_ENV=production
 COPY server/package.json ./server/package.json
