@@ -3,12 +3,12 @@
 # 快速使用：
 #   cd deploy && cp .env.example .env
 #   docker compose --profile core up -d --build              # 核心：mysql + s3(rustfs) + playedu + ai-engine(StudyFlow 学习引擎) + integration + surveyking + kkfileview
-#   docker compose --profile core --profile live up -d       # 追加直播：srs + livekit
+#   docker compose --profile core --profile live up -d       # 追加可选 WebRTC 媒体：livekit（生产直播推流/HLS 由香港 SRS 承担）
 #   docker compose --profile core --profile live --profile gateway up -d   # 追加统一网关 :8088
 #
 # 说明：
 # - RAGFlow、ruoyi-vue-pro 体量大、依赖多，不放进本文件，按 docs/runbook.md 用各自官方 compose 单独启动。
-# - 所有服务都在同一个默认网络内，服务间用服务名互访（mysql / s3 / playedu / ai-engine / integration / surveyking / kkfileview / srs / livekit）。
+# - 所有服务都在同一个默认网络内，服务间用服务名互访（mysql / s3 / playedu / ai-engine / integration / surveyking / kkfileview / livekit）。
 # - PlayEdu 的视频/图片上传依赖 S3 协议对象存储，由 core 里的 s3(RustFS) 提供；首次进入管理后台需在「系统设置 → S3存储」填入 .env 中的 S3_* 配置。
 
 name: studyflow
@@ -68,6 +68,8 @@ services:
       RUSTFS_CONSOLE_CORS_ALLOWED_ORIGINS: "*"
       RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:-rustfsadmin}
       RUSTFS_SECRET_KEY: ${S3_SECRET_KEY:-rustfsadmin}
+      RUSTFS_SERVER_DOMAINS: ${S3_SERVER_DOMAINS:-s3.study.badhope.top}
+      RUSTFS_REGION: ${S3_REGION:-us-east-1}
       RUSTFS_OBS_LOGGER_LEVEL: info
       RUSTFS_OBS_LOG_DIRECTORY: /logs
     ulimits:
@@ -179,6 +181,9 @@ services:
       AI_ENGINE_URL: http://ai-engine:3001
       SURVEYKING_ADMIN_USER: ${SURVEYKING_ADMIN_USER:-admin}
       SURVEYKING_ADMIN_PASSWORD: ${SURVEYKING_ADMIN_PASSWORD:-123456}
+      KKFILEVIEW_PUBLIC_URL: ${PUBLIC_PREVIEW_URL:-https://preview.study.badhope.top}
+      SRS_HTTP_PUBLIC_URL: ${PUBLIC_SRS_URL:-https://srs.study.badhope.top}
+      SRS_RTMP_PUBLIC_URL: ${SRS_PUBLIC_RTMP_URL:-rtmp://127.0.0.1:1935/live}
       UPLOAD_DIR: /data/uploads
     volumes:
       - integration-uploads:/data/uploads
@@ -225,6 +230,7 @@ services:
     environment:
       TZ: ${TZ:-Asia/Shanghai}
       KK_BASE_URL: ${KKFILEVIEW_BASE_URL:-http://localhost:8012}
+      JAVA_OPTS: ${KK_JAVA_OPTS:--Xms128m -Xmx384m}
       # 合规：默认禁用 CAD 预览（kkFileView 4.1.0 默认走 aspose-cad，商用需授权）；已购授权可覆写 KKFILEVIEW_PROHIBIT 去掉 CAD 扩展名
       KK_PROHIBIT: ${KKFILEVIEW_PROHIBIT:-exe,dll,dat,dwg,dxf,dwf,iges,igs,dwt,dng,ifc,dwfx,stl,cf2,plt}
     ports:
@@ -232,18 +238,6 @@ services:
     logging: *default-logging
 
   # ------------------------------------------------------------------ 直播
-  srs:
-    profiles: ["live"]
-    image: ${SRS_IMAGE:-ossrs/srs:6}
-    restart: unless-stopped
-    ports:
-      - "${SRS_RTMP_PORT:-1935}:1935"     # RTMP 推流
-      - "${SRS_API_PORT:-1985}:1985"      # HTTP API / 回调
-      - "${SRS_HTTP_PORT:-8080}:8080"     # HLS / HTTP-FLV
-      - "8000:8000/udp"                   # WebRTC
-      - "10080:10080/udp"
-    logging: *default-logging
-
   livekit:
     profiles: ["live"]
     image: ${LIVEKIT_IMAGE:-livekit/livekit-server:latest}

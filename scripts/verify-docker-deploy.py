@@ -58,18 +58,25 @@ def main():
     check('${SITE_DOMAIN}' in tpl, '模板使用 ${SITE_DOMAIN}')
     check('listen 443 ssl' in tpl and 'ssl_certificate /etc/nginx/certs/fullchain.pem' in tpl, '模板启用 443 SSL 与证书路径')
     check('Strict-Transport-Security' in tpl, '模板包含 HSTS 响应头')
-    for sub in ['portal', 'study', 'h5', 'admin', 'exam', 'preview', 'livekit', 'srs']:
+    for sub in ['portal', 'study', 'h5', 'admin', 'exam', 'preview', 'livekit', 's3']:
         check(f'{sub}.${{SITE_DOMAIN}}' in tpl, f'模板包含 {sub}.${{SITE_DOMAIN}} 站点')
-    check('default portal.${SITE_DOMAIN};' in tpl and 'return 301 https://$https_redirect_host$request_uri;' in tpl and all(f'{sub}.${{SITE_DOMAIN}}' in tpl for sub in ['portal', 'study', 'h5', 'admin', 'exam', 'preview', 'livekit', 'srs']), 'HTTP 80 按子域跳转自身 HTTPS（未知域名回 portal）')
+    check('default portal.${SITE_DOMAIN};' in tpl and 'return 301 https://$https_redirect_host$request_uri;' in tpl and all(f'{sub}.${{SITE_DOMAIN}}' in tpl for sub in ['portal', 'study', 'h5', 'admin', 'exam', 'preview', 'livekit', 's3']), 'HTTP 80 按子域跳转自身 HTTPS（未知域名回 portal）')
     env_txt = ENV_EXAMPLE.read_text()
     check('SITE_DOMAIN=' in env_txt and 'TLS_CERT_DIR=' in env_txt, '.env.example 含 SITE_DOMAIN / TLS_CERT_DIR')
     check(CERT_README.exists(), 'deploy/nginx/certs/README.md 存在')
     relay_tpl = (ROOT / 'deploy/nginx/http-gateway.conf.template').read_text() if (ROOT / 'deploy/nginx/http-gateway.conf.template').exists() else ''
     check('server_name ${SITE_DOMAIN};' in relay_tpl, '中转源站模板以根域 ${SITE_DOMAIN} 作为工作台主入口')
-    for sub in ['pc', 'h5', 'admin', 'exam', 'preview', 'livekit', 'srs']:
+    for sub in ['pc', 'h5', 'admin', 'exam', 'preview', 'livekit', 's3', 'playedu.s3']:
         check(f'{sub}.${{SITE_DOMAIN}}' in relay_tpl, f'中转源站模板包含 {sub}.${{SITE_DOMAIN}} 站点')
     check('return 444;' in relay_tpl and 'X-Forwarded-Proto $forwarded_proto' in relay_tpl, '中转源站模板未知 Host 返回 444 并透传 X-Forwarded-Proto')
     check('KKFILEVIEW_PROHIBIT=' in env_txt and 'dwg' in env_txt and 'plt' in env_txt, '.env.example 含 KKFILEVIEW_PROHIBIT 默认禁用 CAD 扩展名')
+    check('RUSTFS_SERVER_DOMAINS' in str(services.get('s3', {}).get('environment', {})), 'RustFS 配置 RUSTFS_SERVER_DOMAINS 支持桶虚拟主机访问')
+    check('S3_SERVER_DOMAINS=' in env_txt and 'S3_REGION=' in env_txt, '.env.example 含 S3_SERVER_DOMAINS / S3_REGION')
+    check('SRS_PUBLIC_RTMP_URL=' in env_txt and 'SRS_PUBLIC_RTMP_URL' in str(services.get('integration', {}).get('environment', {})), '直播推流地址通过 SRS_PUBLIC_RTMP_URL 注入 integration')
+    check((ROOT / 'deploy/srs.conf').exists() and 'on_publish' in (ROOT / 'deploy/srs.conf').read_text() and '/opt/studyflow-srs/html' in (ROOT / 'deploy/srs.conf').read_text(), 'deploy/srs.conf 为香港 SRS 配置并启用发布鉴权')
+    check((ROOT / 'deploy/systemd/studyflow-srs.service').exists(), 'deploy/systemd/studyflow-srs.service 存在')
+    check('srs' not in services, '源站 compose 不再内置 SRS 服务（直播由香港 SRS 承担）')
+    check((ROOT / 'integration/web/vendor/hls.min.js').exists() and (ROOT / 'integration/web/manifest.webmanifest').exists(), '内置 hls.js 与 PWA manifest')
 
     print('== 本地 nginx 渲染模板语法检查 ==')
     nginx = shutil.which('nginx')

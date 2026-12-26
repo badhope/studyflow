@@ -16,6 +16,7 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
     history.replaceState(null, '', location.pathname + (qs ? `?${qs}` : '') + location.hash);
   }
   const state = { me: null, links: null, timer: null, rushTimer: null, pickResult: null, modal: null, gestureDraft: [], pendingSignin: scannedSignin };
+  const PUBLIC_LINK_BASE_FOR_UI = `${location.origin}/#/live/`;
   const TYPE_LABEL = Object.freeze({ single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', calc: '计算题', code: '编程题', subjective: '简答题' });
   const LETTERS = Object.freeze(['A', 'B', 'C', 'D', 'E', 'F']);
   const DIFFICULTY_LABEL = Object.freeze({ easy: '简单', medium: '中等', hard: '困难' });
@@ -344,6 +345,7 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
           </div>
         </div>
         <div class="topbar-spacer"></div>
+        <a class="link-btn" href="#/resources"${location.hash === '#/resources' ? ' aria-current="page"' : ''}>资源中心</a>
         <a class="link-btn assistant-link" href="#/assistant"${location.hash.startsWith('#/assistant') ? ' aria-current="page"' : ''}><span class="assistant-full">AI 助手</span><span class="assistant-short">AI</span></a>
         <a class="link-btn" href="${esc(state.links.pc)}" target="_blank" rel="noopener">学习端 ↗</a>
         ${isTeacher ? `<a class="link-btn" href="${esc(state.links.admin)}" target="_blank" rel="noopener">管理后台 ↗</a>` : `<a class="link-btn" href="${esc(state.links.exam)}" target="_blank" rel="noopener">考试系统 ↗</a>`}
@@ -538,6 +540,10 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
       case 'rush_close': return `${who} 结束了课堂抢答「${esc(p.question || '')}」`;
       case 'rush_delete': return `${who} 删除了课堂抢答「${esc(p.question || '')}」`;
       case 'course_click': return `${who} 打开了课程${e.courseTitle ? `《${esc(e.courseTitle)}》` : ''}`;
+      case 'resource_upload': return `${who} 上传了课程资料${p.title ? `「${esc(p.title)}」` : ''}`;
+      case 'announcement_create': return `${who} 发布了课程通知${p.title ? `「${esc(p.title)}」` : ''}`;
+      case 'live_start': return `${who} 开始了课堂直播${p.title ? `「${esc(p.title)}」` : ''}`;
+      case 'live_end': return `${who} 结束了课堂直播${p.title ? `「${esc(p.title)}」` : ''}`;
       default: return `${who} · ${esc(e.eventType)}`;
     }
   }
@@ -587,6 +593,196 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
     return responses.map((x) => `<li><span class="rk rk-${x.rank <= 3 ? x.rank : 'n'}">${x.rank}</span><b>${esc(x.name)}</b><span class="muted small">${(Number(x.elapsedMs || 0) / 1000).toFixed(1)} 秒</span></li>`).join('');
   }
 
+
+  // ------------------------------------------------------------------ v0.4.0 课程资料 / 通知 / 直播 / 开放资源
+  async function copyText(text, okMsg = '已复制') {
+    const val = String(text || '');
+    if (!val) return;
+    try {
+      if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(val);
+      else {
+        const ta = document.createElement('textarea');
+        ta.value = val; ta.style.position = 'fixed'; ta.style.opacity = '0';
+        document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
+      }
+      toast(okMsg, 'ok');
+    } catch { toast(val, ''); }
+  }
+
+  function resourceItemsHtml(resources, { teacher = false } = {}) {
+    const list = resources || [];
+    if (!list.length) return `<div class="empty" style="padding:22px 10px"><div class="big">◌</div>${teacher ? '还没有课程资料，上传 PDF / Office / 文本或图片试试' : '老师还没有上传课程资料'}</div>`;
+    const ext = (name) => {
+      const m = /\.([a-zA-Z0-9]+)$/.exec(String(name || ''));
+      return (m ? m[1] : '文件').slice(0, 5).toUpperCase();
+    };
+    return `<div class="v4-list">${list.map((r) => `
+      <div class="v4-item">
+        <span class="v4-ic">${esc(ext(r.name))}</span>
+        <div class="grow">
+          <b>${esc(r.title || r.name)}</b>
+          <div class="small muted">${esc(r.name)} · ${esc(fmtBytes(r.size))} · ${fmtDateTime(r.createdAt)}</div>
+        </div>
+        <div class="v4-actions">
+          ${r.previewUrl ? `<a class="btn small primary" href="${esc(r.previewUrl)}" target="_blank" rel="noopener">在线预览 ↗</a>` : ''}
+          <a class="btn small" href="${esc(r.downloadUrl)}">下载</a>
+          ${teacher ? `<button type="button" class="link-btn small" style="color:var(--red)" data-del-resource="${r.id}" data-name="${esc(r.title || r.name)}">删除</button>` : ''}
+        </div>
+      </div>`).join('')}</div>`;
+  }
+
+  function announcementItemsHtml(announcements, { teacher = false } = {}) {
+    const list = announcements || [];
+    if (!list.length) return `<div class="empty" style="padding:20px 10px"><div class="big">◌</div>${teacher ? '还没有课程通知，发布第一条让学员知道' : '老师还没有发布课程通知'}</div>`;
+    return `<div class="v4-ann-list">${list.map((a) => `
+      <article class="v4-ann ${a.pinned ? 'pinned' : ''}${a.read ? ' is-read' : ''}" data-ann-id="${a.id}">
+        <div class="v4-ann-head">
+          <span class="tag ${a.pinned ? 'amber' : 'teal'}">${a.pinned ? '置顶' : '通知'}</span>
+          <b>${esc(a.title)}</b>
+          <span class="small muted">${fmtDateTime(a.createdAt)}</span>
+        </div>
+        <div class="v4-ann-body">${esc(a.content).replace(/\n/g, '<br/>')}</div>
+        <div class="v4-ann-foot">
+          ${teacher
+            ? `<span class="small muted">已读 ${a.readCount || 0} / ${a.totalMembers || 0} 人</span><button type="button" class="link-btn small" style="color:var(--red)" data-del-announcement="${a.id}">删除</button>`
+            : (a.read ? '<span class="tag grey">已读</span>' : `<button type="button" class="btn small primary" data-announcement-read="${a.id}">知道了</button>`)}
+        </div>
+      </article>`).join('')}</div>`;
+  }
+
+  function liveVideoHtml(live) {
+    if (!live) return '';
+    return `<div class="v4-live-player-wrap">
+      <video class="live-video" controls playsinline preload="none" data-hls-url="${esc(live.hlsUrl)}"></video>
+      <div class="v4-live-status small muted">正在连接直播流…（若长时间无画面，说明老师尚未开始推流）</div>
+      <div class="small muted">打不开画面时，可尝试用 Safari / 新版 Chrome 打开本页，或 <a href="${esc(live.hlsUrl)}" target="_blank" rel="noopener">直接打开 HLS 播放地址 ↗</a>。</div>
+    </div>`;
+  }
+
+  function initLivePlayers() {
+    $$('.live-video[data-hls-url]').forEach((video) => {
+      const url = video.dataset.hlsUrl || '';
+      const wrap = video.closest('.v4-live-player-wrap');
+      const status = wrap ? wrap.querySelector('.v4-live-status') : null;
+      if (!url) return;
+      if (window.Hls && window.Hls.isSupported()) {
+        const hls = new window.Hls({ lowLatencyMode: true, liveSyncDurationCount: 3 });
+        hls.loadSource(url);
+        hls.attachMedia(video);
+        hls.on(window.Hls.Events.MANIFEST_PARSED, () => { if (status) status.textContent = '直播流已就绪，点击播放即可观看。'; });
+        hls.on(window.Hls.Events.ERROR, (_, data) => {
+          if (data && data.fatal) {
+            if (status) status.textContent = '直播尚未开始或推流已中断，请稍后刷新重试。';
+            try { hls.destroy(); } catch { /* ignore */ }
+          }
+        });
+      } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+        video.src = url;
+        if (status) status.textContent = '点击播放即可观看直播。';
+      } else if (status) {
+        status.textContent = '当前浏览器不支持 HLS 播放，请换用新版 Chrome / Safari。';
+      }
+    });
+  }
+
+  const RESOURCE_CATEGORIES = [
+    {
+      title: '公开课与课程', subtitle: '国内官方 / 高校开放课程平台',
+      items: [
+        { name: '国家高等教育智慧教育平台', desc: '教育部主办的国家级高等教育资源平台，汇集高校在线开放课程。', url: 'https://www.smartedu.cn/' },
+        { name: '中国大学 MOOC', desc: '高校课程与慕课堂，可免费试听大量本科课程。', url: 'https://www.icourse163.org/' },
+        { name: '学堂在线', desc: '清华大学发起的中文慕课平台，覆盖计算机、理工、经管等课程。', url: 'https://www.xuetangx.com/' },
+        { name: '国家职业教育智慧教育平台', desc: '职业教育专业教学资源库与在线课程。', url: 'https://vocational.smartedu.cn/' },
+      ],
+    },
+    {
+      title: '电子书与古籍', subtitle: '公共图书馆与开放阅读资源',
+      items: [
+        { name: '国家数字图书馆', desc: '中国国家图书馆数字资源门户，可检索电子书、期刊与古籍。', url: 'https://www.nlc.cn/' },
+        { name: '中华古籍资源库', desc: '国家图书馆公开的古籍影像与目录资源。', url: 'https://www.nlc.cn/pcab/zhgy/' },
+        { name: '国家中小学智慧教育平台 · 电子教材', desc: '官方中小学教材与课程资源，支持在线阅读。', url: 'https://basic.smartedu.cn/' },
+        { name: '书香中国 · 全民阅读', desc: '公共数字阅读与阅读推广资源。', url: 'https://www.chineseall.cn/' },
+      ],
+    },
+    {
+      title: '期刊与文献', subtitle: '开放获取与公益学术资源',
+      items: [
+        { name: '国家哲学社会科学文献中心', desc: '免费检索与阅读哲学社会科学期刊论文、古籍等学术资源。', url: 'https://www.ncpssd.org/' },
+        { name: '国家科技图书文献中心 NSTL', desc: '国家级科技文献信息服务机构，可检索中外文期刊与会议文献。', url: 'https://www.nstl.gov.cn/' },
+        { name: '中国科技论文在线', desc: '教育部主管的开放获取论文发布与检索平台。', url: 'https://www.paper.edu.cn/' },
+        { name: '国家图书馆 · 文津搜索', desc: '国家图书馆馆藏目录与数字资源统一检索入口。', url: 'https://www.nlc.cn/' },
+      ],
+    },
+  ];
+
+  async function renderResourcesPage() {
+    clearTimer();
+    const isTeacher = state.me && state.me.role === 'teacher';
+    const header = state.me ? topbar() : `
+      <header class="topbar">
+        <div class="topbar-inner">
+          <div class="brand" id="brand-public">
+            <div class="brand-mark">学</div>
+            <div>
+              <div class="brand-name">学习不通</div>
+              <div class="brand-sub">AI Learning Workspace</div>
+            </div>
+          </div>
+          <div class="topbar-spacer"></div>
+          <a class="link-btn" href="#/">登录</a>
+        </div>
+      </header>`;
+    appEl.innerHTML = `
+      ${header}
+      <main class="page res-page">
+        <div class="hero">
+          <div>
+            <div class="eyebrow">开放资源中心</div>
+            <h1>课程资源与学习资料</h1>
+            <p class="sub">本班资料在班级页「课程资料」上传与在线预览；这里整理了国内公开课、电子书与学术文献的官方获取入口，版权内容请走官方平台。</p>
+          </div>
+          <div class="hero-actions">
+            ${!state.me ? `<a class="btn primary" href="#/">登录学习不通 →</a>` : isTeacher ? `<a class="btn primary" href="#/teacher">回到教学首页 →</a>` : `<a class="btn primary" href="#/student">回到学员首页 →</a>`}
+          </div>
+        </div>
+        <div class="res-grid">
+          ${RESOURCE_CATEGORIES.map((cat) => `<section class="res-section">
+            <div class="res-head"><h2>${esc(cat.title)}</h2><span>${esc(cat.subtitle)}</span></div>
+            <div class="res-links">
+              ${cat.items.map((x) => `<a class="res-card" href="${esc(x.url)}" target="_blank" rel="noopener"><b>${esc(x.name)} <span>↗</span></b><span>${esc(x.desc)}</span></a>`).join('')}
+            </div>
+          </section>`).join('')}
+        </div>
+        <div class="card res-note"><b>关于班级资料</b><p class="small muted" style="margin-top:6px">课程资料由任课教师在班级页「课堂工具 → 课程资料」上传（PDF / Word / Excel / PPT / 文本 / 图片，单文件 ≤ 10MB）；上传后可生成在线预览与下载入口，学员在班级页直接查看。本站不收录盗版电子书或未授权期刊全文。</p></div>
+      </main>`;
+    if (state.me) bindTopbar();
+    else {
+      const b = $('#brand-public');
+      if (b) b.addEventListener('click', () => { location.hash = '#/'; });
+    }
+  }
+
+  async function renderLivePage(id) {
+    clearTimer();
+    appEl.innerHTML = `<div class="live-public-wrap"><div class="live-public-card"><div class="empty">正在进入直播课堂…</div></div></div>`;
+    let data;
+    try {
+      data = await api(`/api/public/live/${id}`);
+    } catch (e) {
+      appEl.innerHTML = `<div class="live-public-wrap"><div class="live-public-card"><div class="live-public-brand"><span class="brand-mark">学</span><b>学习不通 · 直播课堂</b></div><div class="empty"><div class="big">◌</div>${esc(e.message || '直播已结束或不存在')}<div style="margin-top:14px"><a class="btn primary" href="/">回到学习不通 →</a></div></div></div></div>`;
+      return;
+    }
+    const live = data.live;
+    appEl.innerHTML = `<div class="live-public-wrap"><div class="live-public-card">
+      <div class="live-public-brand"><span class="brand-mark">学</span><b>学习不通 · 直播课堂</b><span class="tag amber">直播中</span></div>
+      <h1>${esc(live.title)}</h1>
+      <p class="small muted" style="margin:4px 0 14px">${esc(live.className || '')} · 由任课教师发起</p>
+      ${liveVideoHtml(live)}
+      <div style="margin-top:14px"><a class="btn" href="/">登录学习不通 →</a></div>
+    </div></div>`;
+    initLivePlayers();
+  }
+
   // ------------------------------------------------------------------ 登录页
   function renderLogin() {
     clearTimer();
@@ -596,11 +792,6 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
     aiState.messages = [];
     aiState.conversations = [];
     aiState.streaming = false;
-    const demo = [
-      { label: '学员 · 张三', email: 'zhangsan@example.com', pwd: 'student123', kind: 'student' },
-      { label: '学员 · 李四', email: 'lisi@example.com', pwd: 'student123', kind: 'student' },
-      { label: '教师 · 管理员', email: 'admin@playedu.xyz', pwd: 'playedu', kind: 'teacher' },
-    ];
     appEl.innerHTML = `
     <div class="login-wrap">
       <div class="login-card">
@@ -630,21 +821,10 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
             <div class="login-error" id="login-error"></div>
             <button class="btn primary" type="submit" style="width:100%;padding:15px 22px;font-size:16px;min-height:52px">进入工作台 →</button>
           </form>
-          <div class="demo-accounts">
-            <div class="label">演示账号（点击自动填入）</div>
-            <div class="demo-btns">
-              ${demo.map((d, i) => `<button type="button" class="btn small" data-demo="${i}">${d.label}</button>`).join('')}
-            </div>
-          </div>
+          <div class="login-download"><a href="/download/studyflow-android.apk" download>下载安卓客户端 APK ↓</a><span>Android 手机也可直接用浏览器访问 H5</span></div>
         </section>
       </div>
     </div>`;
-    $$('[data-demo]').forEach((b) => b.addEventListener('click', () => {
-      const d = demo[Number(b.dataset.demo)];
-      $('#login-email').value = d.email;
-      $('#login-password').value = d.pwd;
-      $('#login-password').focus();
-    }));
     $('#login-form').addEventListener('submit', async (ev) => {
       ev.preventDefault();
       const errEl = $('#login-error');
@@ -753,6 +933,20 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
               </div>`).join('')}
           </div>
         </div>` : '';
+      const annList = ov.announcements || [];
+      const annBanner = annList.length ? `
+        <div class="reminder-card card v4-home-notice" id="student-announcements">
+          <div class="reminder-head"><div><span class="reminder-badge">课程通知</span><b>${annList.length} 条未读</b></div></div>
+          <div class="reminder-list">
+            ${annList.slice(0, 4).map((a) => `<div class="reminder-item">
+              <div class="reminder-main">
+                <div class="reminder-meta"><b>${esc(a.className || '课程通知')}</b><span>${fmtDateTime(a.createdAt)}</span>${a.pinned ? '<span class="tag amber">置顶</span>' : '<span class="tag amber">未读</span>'}</div>
+                <div class="reminder-msg"><b>${esc(a.title)}</b>：${esc(String(a.content || '').slice(0, 140))}${String(a.content || '').length > 140 ? '…' : ''}</div>
+              </div>
+              <div class="v4-actions"><a class="btn small" href="#/student/class/${a.classId}">进入班级</a><button type="button" class="btn small primary" data-home-ann-read="${a.id}">知道了</button></div>
+            </div>`).join('')}
+          </div>
+        </div>` : '';
       appEl.innerHTML = `
       ${topbar()}
       <main class="page">
@@ -774,6 +968,7 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
         ${examBanner}
         ${quizBanner}
         ${hwBanner}
+        ${annBanner}
         ${reminderCard}
         <div class="stat-grid">
           <div class="stat"><div class="k">在学班级</div><div class="v">${s.classCount}</div><div class="note">已加入的教学班</div></div>
@@ -808,6 +1003,7 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
                 <a class="btn" style="width:100%;justify-content:space-between" href="${esc(state.links.pc)}" target="_blank" rel="noopener"><span>PC 学习端 · 看课 / 看视频</span><span>↗</span></a>
                 <a class="btn" style="width:100%;justify-content:space-between" href="${esc(state.links.h5)}" target="_blank" rel="noopener"><span>手机 H5 · 随身学习</span><span>↗</span></a>
                 <a class="btn" style="width:100%;justify-content:space-between" href="${esc(state.links.exam)}" target="_blank" rel="noopener"><span>SurveyKing · 考试与题库</span><span>↗</span></a>
+                <a class="btn" style="width:100%;justify-content:space-between" href="#/resources"><span>开放资源中心 · 公开课 / 电子书 / 期刊</span><span>→</span></a>
               </div>
             </div>
             <div class="card">
@@ -856,6 +1052,14 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
           renderStudentHome();
         } catch (e) { toast(e.message, 'error'); readAllBtn.disabled = false; }
       });
+      $$('[data-home-ann-read]').forEach((b) => b.addEventListener('click', async () => {
+        b.disabled = true;
+        try {
+          await api(`/api/student/announcements/${b.dataset.homeAnnRead}/read`, { method: 'POST' });
+          toast('课程通知已标为已读', 'ok');
+          renderStudentHome();
+        } catch (e) { toast(e.message, 'error'); b.disabled = false; }
+      }));
     } catch (e) {
       if (state.me) appEl.innerHTML = `${topbar()}<main class="page"><div class="card"><div class="empty">${esc(e.message)}</div></div></main>`;
     }
@@ -885,7 +1089,8 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
           </div>` : `<div class="empty"><div class="big">◌</div>暂无进行中的抢答</div>`}
         ${pastRushes.length ? `<div class="rush-past">${pastRushes.map((r) => `
           <div class="rush-past-row"><span class="grow">${esc(r.question)}</span>${r.myRank ? `<span class="tag teal">第 ${r.myRank} 名</span>` : '<span class="tag grey">未参与</span>'}<span class="small muted">${r.respondedCount} 人</span></div>`).join('')}</div>` : ''}`;
-      const banners = activeSignins.map((s) => {
+      const liveBanner = d.live ? `<div class="v4-live-banner"><span class="pulse"></span><div class="txt"><b>直播课堂进行中 · ${esc(d.live.title)}</b><span>老师正在直播，向下找到「直播课堂」即可观看</span></div><a class="btn warm" href="#student-live-card">查看直播 →</a></div>` : '';
+      const banners = liveBanner + activeSignins.map((s) => {
         const mode = s.mode || 'code';
         let action = '';
         let sub = '';
@@ -943,6 +1148,16 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
         <div class="student-panel hidden" data-panel="checkin" role="tabpanel"></div>
         <div class="grid-2" id="workspace-source">
           <section>
+            <div class="student-block" data-panel-card="study" data-panel-order="0">
+              <div class="section-title">课程通知 <span class="count">${(d.announcements || []).length}</span></div>
+              <div class="card" id="student-notices">${announcementItemsHtml(d.announcements || [], { teacher: false })}</div>
+            </div>
+
+            <div class="student-block" data-panel-card="study" data-panel-order="0.5" id="student-live-card">
+              <div class="section-title">直播课堂 ${d.live ? '<span class="tag amber">直播中</span>' : ''}</div>
+              <div class="card v4-live-card">${d.live ? `<div class="card-head" style="margin-bottom:10px"><h2>${esc(d.live.title)}</h2><span class="hint">${fmtDateTime(d.live.createdAt)} 开播</span></div>${liveVideoHtml(d.live)}` : `<div class="empty" style="padding:20px 10px"><div class="big">◌</div>当前没有直播，老师开播后这里会出现观看入口</div>`}</div>
+            </div>
+
             <div class="student-block" data-panel-card="study" data-panel-order="1">
             <div class="section-title">班级课程 <span class="count">${d.courses.length}</span></div>
             ${d.courses.length ? d.courses.map((c) => `
@@ -1036,6 +1251,11 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
             }).join('')}</div>` : `<div class="card"><div class="empty"><div class="big">◌</div>老师还没有发布作业</div></div>`}
             </div>
 
+            <div class="student-block" data-panel-card="study" data-panel-order="5">
+              <div class="section-title">课程资料 <span class="count">${(d.resources || []).length}</span></div>
+              <div class="card">${resourceItemsHtml(d.resources || [], { teacher: false })}</div>
+            </div>
+
             <div class="student-block" data-panel-card="interact" data-panel-order="4">
               <div class="flex items-center justify-between" style="margin:0 0 14px">
                 <div class="section-title" style="margin:0">主题讨论 <span class="count">${(d.discussions || []).length}</span></div>
@@ -1093,6 +1313,18 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
       mountPanelCards();
       setupWorkspaceTabs('xt-tab-student-' + id, 'study');
       bindTopbar();
+      initLivePlayers();
+      $$('[data-announcement-read]').forEach((b) => b.addEventListener('click', async () => {
+        b.disabled = true;
+        try {
+          await api(`/api/student/announcements/${b.dataset.announcementRead}/read`, { method: 'POST' });
+          const card = b.closest('.v4-ann');
+          if (card) card.classList.add('is-read');
+          const foot = b.closest('.v4-ann-foot');
+          if (foot) b.outerHTML = '<span class="tag grey">已读</span>';
+          toast('已标为已读', 'ok');
+        } catch (e) { toast(e.message, 'error'); b.disabled = false; }
+      }));
       $('#back-home').addEventListener('click', () => { location.hash = '#/student'; });
       $$('[data-open-course]').forEach((b) => b.addEventListener('click', () => {
         const cid = Number(b.dataset.openCourse);
@@ -2544,8 +2776,8 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
       { label: '发起签到', icon: 'check', color: 'clay', href: id ? `#/teacher/class/${id}?tab=interact&focus=signin` : '' },
       { label: '发布测验', icon: 'quiz', color: 'pine', href: id ? `#/teacher/class/${id}?tab=teach&focus=quiz` : '' },
       { label: '布置作业', icon: 'edit', color: 'gold', href: id ? `#/teacher/class/${id}?tab=teach&focus=homework` : '' },
-      { label: '课程资料', icon: 'folder', color: 'slate', href: id ? `#/teacher/class/${id}?tab=teach&focus=course` : '' },
-      { label: '发起讨论', icon: 'disc', color: 'plum', href: id ? `#/teacher/class/${id}?tab=interact&focus=discussion` : '' },
+      { label: '课程资料', icon: 'folder', color: 'slate', href: id ? `#/teacher/class/${id}?tab=teach&focus=resources` : '' },
+      { label: '课程通知', icon: 'disc', color: 'plum', href: id ? `#/teacher/class/${id}?tab=interact&focus=notice` : '' },
       { label: '班级成员', icon: 'users', color: 'moss', href: id ? `#/teacher/class/${id}?tab=learn&focus=member` : '' },
       { label: '学情统计', icon: 'chart', color: 'teal', href: id ? `#/teacher/class/${id}?tab=learn&focus=analytics` : '' },
       { label: 'AI 助教', icon: 'spark', color: '', href: '#/assistant', ai: true },
@@ -2577,6 +2809,7 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
       <a class="th-sheet-link" href="${esc(state.links.pc)}" target="_blank" rel="noopener">学习端 <span>↗</span></a>
       <a class="th-sheet-link" href="${esc(state.links.admin)}" target="_blank" rel="noopener">管理后台 <span>↗</span></a>
       <a class="th-sheet-link" href="${esc(state.links.exam)}" target="_blank" rel="noopener">考试引擎 <span>↗</span></a>
+      <a class="th-sheet-link" href="#/resources">开放资源中心 <span>→</span></a>
       <button type="button" class="th-sheet-link th-sheet-logout" id="th-sheet-logout">退出登录</button>
     </div>`;
     document.body.appendChild(mask);
@@ -2761,6 +2994,7 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
             <a href="${esc(state.links.pc)}" target="_blank" rel="noopener">${thIcon('clock')}<span>学习端</span><span class="th-arr">↗</span></a>
             <a href="${esc(state.links.admin)}" target="_blank" rel="noopener">${thIcon('info')}<span>管理后台</span><span class="th-arr">↗</span></a>
             <a href="${esc(state.links.exam)}" target="_blank" rel="noopener">${thIcon('exam')}<span>考试引擎</span><span class="th-arr">↗</span></a>
+            <a href="#/resources">${thIcon('book')}<span>开放资源</span><span class="th-arr">↗</span></a>
             <button type="button" class="th-side-logout" id="th-logout-btn">${thIcon('close')}<span>退出登录</span></button>
           </nav>
           <div class="th-side-bottom"><b>学习不通 · StudyFlow</b><br>把课教明白，比什么都重要。</div>
@@ -2774,6 +3008,7 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
                 ${thIcon('search')}
                 <input id="th-search" type="search" autocomplete="off" placeholder="搜索班级、课程、学员" aria-label="搜索班级、课程、学员" />
               </label>
+              <a class="th-toplink" href="#/resources">资源中心</a>
               <span class="th-topterm">${esc(termText)}</span>
               <button type="button" class="th-help" id="th-help-btn" aria-label="使用帮助" title="使用帮助">?</button>
             </div>
@@ -4622,6 +4857,46 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
             </div>` : `<div class="small muted mt16" style="padding-top:16px;border-top:1px dashed var(--line)">课程库中的课程已全部加入本班。</div>`}
           </div>
 
+          <div class="card" id="resources-card" data-panel-card="teach" data-panel-order="2">
+            <div class="card-head"><h2>课程资料 <span class="muted small" style="font-family:var(--sans)">${(d.resources || []).length}</span></h2><span class="hint">PDF / Office / 文本 / 图片 · 在线预览</span></div>
+            <form id="resource-form" class="inline-form v4-upload-form">
+              <input class="input small" id="resource-title" maxlength="120" placeholder="资料标题（选填，默认用文件名）" style="flex:1;min-width:180px" />
+              <input class="input small" id="resource-file" type="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.md,.csv,.png,.jpg,.jpeg,.webp,.gif" required style="flex:1;min-width:200px" aria-label="选择课程资料文件" />
+              <button class="btn primary small" type="submit">上传资料</button>
+            </form>
+            <div class="small muted" style="margin:8px 0 12px">单文件 ≤ 10MB；上传后学员可在班级页在线预览或下载。</div>
+            ${resourceItemsHtml(d.resources || [], { teacher: true })}
+          </div>
+
+          <div class="card" id="notice-card" data-panel-card="interact" data-panel-order="0">
+            <div class="card-head"><h2>课程通知 <span class="muted small" style="font-family:var(--sans)">${(d.announcements || []).length}</span></h2><span class="hint">发布后学员首页收到未读提醒</span></div>
+            <form id="notice-form" class="stack">
+              <input class="input small" id="notice-title" maxlength="100" placeholder="通知标题，例如：第 3 周停课通知" required />
+              <textarea class="input hw-input" id="notice-content" rows="3" maxlength="3000" placeholder="通知内容（换行会保留）" required></textarea>
+              <label class="v4-check"><input type="checkbox" id="notice-pinned" /> 置顶显示</label>
+              <button class="btn primary small" type="submit">发布通知</button>
+            </form>
+            <div style="margin-top:14px">${announcementItemsHtml(d.announcements || [], { teacher: true })}</div>
+          </div>
+
+          <div class="card" id="live-card" data-panel-card="interact" data-panel-order="1">
+            <div class="card-head"><h2>直播课堂</h2><span class="hint">SRS 推流 · HLS 观看</span></div>
+            ${d.live ? `
+              <div class="v4-live-box">
+                <div class="flex justify-between items-center gap8 wrap"><b>${esc(d.live.title)}</b><span class="tag amber"><span class="pulse inline"></span>直播中</span></div>
+                <div class="small muted">打开 OBS 等推流软件，把下面的推流地址填入「服务器」即可开播；学员在班级页直接观看。</div>
+                <div class="v4-live-row"><span>推流地址</span><code>${esc(d.live.pushUrl)}</code><button type="button" class="btn small" data-copy-text="${esc(d.live.pushUrl)}" data-copy-msg="推流地址已复制">复制</button></div>
+                <div class="v4-live-row"><span>学生观看</span><code>${esc(state.links ? `${PUBLIC_LINK_BASE_FOR_UI}${d.live.id}` : '')}</code><button type="button" class="btn small" data-copy-text="${esc(`${PUBLIC_LINK_BASE_FOR_UI}${d.live.id}`)}" data-copy-msg="直播观看地址已复制">复制</button></div>
+                <button class="btn small" id="end-live-btn" data-live-id="${d.live.id}">结束直播</button>
+              </div>` : `
+              <form id="live-form" class="stack">
+                <input class="input small" id="live-title" maxlength="100" placeholder="直播标题，例如：第 4 周直播答疑" value="课堂直播" />
+                <button class="btn primary small" type="submit">开始直播</button>
+                <div class="small muted">开始后会生成 RTMP 推流地址与公开观看页面；学员班级页也会出现直播入口。</div>
+              </form>`}
+            ${(d.liveRooms || []).filter((r) => r.status !== 'active').length ? `<div class="v4-live-history"><div class="small muted mb8">最近直播</div>${(d.liveRooms || []).filter((r) => r.status !== 'active').slice(0, 4).map((r) => `<div class="v4-live-his-row"><span class="grow">${esc(r.title)}</span><span class="small muted">${fmtDateTime(r.createdAt)}</span><span class="tag grey">已结束</span></div>`).join('')}</div>` : ''}
+          </div>
+
           <div class="card" id="quiz-card" data-panel-card="teach" data-panel-order="3">
             <div class="card-head">
               <h2>随堂测验 <span class="muted small" style="font-family:var(--sans)">${d.quizzes.length}</span></h2>
@@ -4894,6 +5169,8 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
         quiz: ['#quiz-card', '#new-quiz-btn'],
         homework: ['#homework-card', '#new-hw-btn'],
         course: ['#course-bind-card', '#course-select'],
+        resources: ['#resources-card', '#resource-file'],
+        notice: ['#notice-card', '#notice-title'],
         discussion: ['#discussion-card', '#new-disc-btn'],
         member: ['#member-card', '#add-member-btn'],
         analytics: ['#analytics-card', ''],
@@ -4918,6 +5195,84 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
     bindTopbar();
     $('#back-home').addEventListener('click', () => { location.hash = '#/teacher'; });
     $('#back-top').addEventListener('click', () => { location.hash = '#/teacher'; });
+
+    // v0.4.0 课程资料上传 / 删除
+    const resourceForm = $('#resource-form');
+    if (resourceForm) resourceForm.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const fileInput = $('#resource-file');
+      const file = fileInput && fileInput.files && fileInput.files[0];
+      if (!file) { toast('请选择要上传的资料文件', 'error'); return; }
+      const btn = resourceForm.querySelector('button[type=submit]');
+      if (btn) btn.disabled = true;
+      try {
+        const fd = new FormData();
+        fd.append('file', file);
+        const titleInput = $('#resource-title');
+        if (titleInput && titleInput.value.trim()) fd.append('title', titleInput.value.trim());
+        await api(`/api/teacher/classes/${id}/resources`, { method: 'POST', body: fd });
+        toast('课程资料已上传', 'ok');
+        renderTeacherClass(id);
+      } catch (e) { toast(e.message, 'error'); if (btn) btn.disabled = false; }
+    });
+    $$('[data-del-resource]').forEach((b) => b.addEventListener('click', async () => {
+      if (!confirm(`确定删除资料「${b.dataset.name}」吗？`)) return;
+      b.disabled = true;
+      try {
+        await api(`/api/teacher/resources/${b.dataset.delResource}`, { method: 'DELETE' });
+        toast('资料已删除', 'ok');
+        renderTeacherClass(id);
+      } catch (e) { toast(e.message, 'error'); b.disabled = false; }
+    }));
+
+    // v0.4.0 课程通知发布 / 删除
+    const noticeForm = $('#notice-form');
+    if (noticeForm) noticeForm.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const btn = noticeForm.querySelector('button[type=submit]');
+      if (btn) btn.disabled = true;
+      try {
+        await api(`/api/teacher/classes/${id}/announcements`, {
+          method: 'POST',
+          body: { title: $('#notice-title').value.trim(), content: $('#notice-content').value.trim(), pinned: $('#notice-pinned').checked },
+        });
+        toast('课程通知已发布', 'ok');
+        renderTeacherClass(id);
+      } catch (e) { toast(e.message, 'error'); if (btn) btn.disabled = false; }
+    });
+    $$('[data-del-announcement]').forEach((b) => b.addEventListener('click', async () => {
+      if (!confirm('确定删除这条课程通知吗？')) return;
+      b.disabled = true;
+      try {
+        await api(`/api/teacher/announcements/${b.dataset.delAnnouncement}`, { method: 'DELETE' });
+        toast('通知已删除', 'ok');
+        renderTeacherClass(id);
+      } catch (e) { toast(e.message, 'error'); b.disabled = false; }
+    }));
+
+    // v0.4.0 直播课堂开始 / 结束 / 复制地址
+    const liveForm = $('#live-form');
+    if (liveForm) liveForm.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const btn = liveForm.querySelector('button[type=submit]');
+      if (btn) btn.disabled = true;
+      try {
+        const r = await api(`/api/teacher/classes/${id}/live`, { method: 'POST', body: { title: $('#live-title').value.trim() || '课堂直播' } });
+        toast(`直播「${r.live.title}」已创建，推流地址已生成`, 'ok');
+        renderTeacherClass(id);
+      } catch (e) { toast(e.message, 'error'); if (btn) btn.disabled = false; }
+    });
+    const endLiveBtn = $('#end-live-btn');
+    if (endLiveBtn) endLiveBtn.addEventListener('click', async () => {
+      if (!confirm('确定结束当前直播吗？')) return;
+      endLiveBtn.disabled = true;
+      try {
+        await api(`/api/teacher/live/${endLiveBtn.dataset.liveId}/end`, { method: 'POST' });
+        toast('直播已结束', 'ok');
+        renderTeacherClass(id);
+      } catch (e) { toast(e.message, 'error'); endLiveBtn.disabled = false; }
+    });
+    $$('[data-copy-text]').forEach((b) => b.addEventListener('click', () => copyText(b.dataset.copyText, b.dataset.copyMsg || '已复制')));
 
     // 添加学员
     $('#add-member-btn').addEventListener('click', () => {
@@ -6132,8 +6487,11 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
     const screenMatch = /^#\/screen\/(\d+)\?key=([A-Za-z0-9]+)/.exec(location.hash || '');
     if (screenMatch) return renderScreen(Number(screenMatch[1]), screenMatch[2]);
     window.scrollTo(0, 0);
-    if (!state.me) { renderLogin(); return; }
     const hash = location.hash || '';
+    const liveMatch = /^#\/live\/(\d+)$/.exec(hash);
+    if (liveMatch) return renderLivePage(Number(liveMatch[1]));
+    if (hash === '#/resources') return renderResourcesPage();
+    if (!state.me) { renderLogin(); return; }
     if (hash === '#/assistant') return renderAssistant();
     const isTeacher = state.me.role === 'teacher';
     if (isTeacher) {
@@ -6164,12 +6522,15 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
   (async function boot() {
     const screenMatch = /^#\/screen\/(\d+)\?key=([A-Za-z0-9]+)/.exec(location.hash || '');
     if (screenMatch) { renderScreen(Number(screenMatch[1]), screenMatch[2]); return; }
+    const liveBoot = /^#\/live\/(\d+)$/.exec(location.hash || '');
+    if (liveBoot) { renderLivePage(Number(liveBoot[1])); return; }
     try {
       const d = await api('/api/me');
       state.me = d.user;
       state.links = d.links;
       route();
     } catch {
+      if ((location.hash || '') === '#/resources') { renderResourcesPage(); return; }
       renderLogin();
     }
   })();

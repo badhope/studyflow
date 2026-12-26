@@ -1,7 +1,7 @@
 # 学习不通 · 中转部署源站 HTTP 网关模板（v0.2.0）
 # 由 nginx 官方镜像在启动时用环境变量 SITE_DOMAIN 渲染到 /etc/nginx/conf.d/default.conf。
 # 适用拓扑：公网 TLS 在入口机（如香港中转 Nginx）终结，本网关只监听容器 80，由入口机回源并保留 Host。
-# 域名约定：根域 ${SITE_DOMAIN} 为工作台主入口；pc / h5 / admin / exam / preview / livekit / srs 为子域。
+# 域名约定：根域 ${SITE_DOMAIN} 为工作台主入口；pc / h5 / admin / exam / preview / livekit / s3 / playedu.s3 为子域；srs 由香港入口机本地 SRS 提供。
 # 所有 upstream 用变量 + Docker 内置 DNS（127.0.0.11）解析；未启用的 profile 对应域名返回 502，不影响启动。
 
 resolver 127.0.0.11 valid=10s ipv6=off;
@@ -168,8 +168,12 @@ server {
 
 server {
     listen 80;
-    server_name srs.${SITE_DOMAIN};
-    set $upstream http://srs:8080;
+    server_name s3.${SITE_DOMAIN} playedu.s3.${SITE_DOMAIN};
+    client_max_body_size 500m;
+    ignore_invalid_headers off;
+    proxy_buffering off;
+    proxy_request_buffering off;
+    set $upstream http://s3:9000;
 
     location / {
         proxy_pass $upstream;
@@ -179,8 +183,7 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Host $host;
         proxy_set_header X-Forwarded-Proto $forwarded_proto;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection $connection_upgrade;
-        proxy_read_timeout 3600s;
+        proxy_set_header Connection "";
+        chunked_transfer_encoding off;
     }
 }

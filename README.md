@@ -62,8 +62,9 @@ studyflow/
 │   ├── v014-license-compliance.md # v0.1.4 许可证合规清单收口、PlayEdu 备注补齐与 kkFileView CAD 默认禁用
 │   ├── v020-production-deploy.md # v0.2.0 Docker 核心栈生产部署、香港 TLS 中转与真实域名 HTTPS 上线验收
 │   ├── v030-teacher-home-redesign.md # v0.3.0 教师首页重新设计（课程中心 + 教学通式导航）与真实交互验收
+│   ├── v040-android-live-resources-acceptance.md # v0.4.0 安卓 APK / 直播课堂 / 资料预览 / 课程通知 / 开放资源 / PlayEdu 示范数据验收
 │   └── screenshots/          # 验收截图（网关 / 管理后台 / PC / H5 / SurveyKing / 工作台 / AI 助手）
-├── integration/              # 自研教学薄层（v0.3.0 教师首页课程中心改版 + 工具深链 + AI 预填；v0.2.0 生产部署 + 中转源站网关；v0.1.4 许可证合规收口 + CAD 默认禁用；v0.1.3 全新 schema 重建 + 旧兼容彻底删除 + 全站补丁；v0.1.2 深度生态替换（JWT / dayjs / geolib / seedrandom / eventsource-parser / sanitize-filename / compression / rate-limit）；v0.1.1 外部生态替换（marked + DOMPurify / helmet / csv-stringify / cookie / content-disposition）；v0.1.0 全面检查与体验优化（CSV 导出合并 / 安全响应头 / 常量去重 / 字号与触控 / 助手欢迎区减负）；v0.0.30 题库难度标注 + 正式考试抽题按知识点 / 难度筛选；v0.0.29 AI 自定义出题扩展到编程题，生成正式考试草稿；v0.0.28 编程题代码沙箱自动评测（Python / JS / C / C++ + 测试用例）；v0.0.27 教师 AI 评语模板支持条件分段；v0.0.26 随堂测验扩展到填空 / 计算，AI 自定义出题同步支持；含 v0.0.25 审计收口、v0.0.24 正式考试新题型与 v0.0.23 错题闭环）：统一登录 / 班级 / 任务点 / 签到 / 随机分组 / 随堂测验 2.0（含逐题正确率分析）/ 作业（含附件、批量评分、成绩汇总 CSV）/ 投票（含匿名）/ 讨论 / 抢答 / 正式考试（SurveyKing + 编程题代码沙箱自动评测 + 简答 / 人工阅卷编程题 + 题库选题与随机抽题 + 多次作答取最高 + 选项按次乱序 + 跨考试成绩汇总 CSV）/ 切屏监测 / 学情预警与站内提醒 / 学员错题本（知识点归类 + 已掌握标记 + 重练组卷 / 在线判分 / CSV 导出 + 手动移除 + 薄弱知识点趋势）/ 课堂投屏 / 学习不通 AI 助手（会话 + 学情上下文 + SSE 代理 + 提醒 / 批量评分（含条件分段评语模板）/ 题库或自定义出题（含编程题正式考试草稿）动作提案，教师确认后执行）
+├── integration/              # 自研教学薄层（v0.4.0 课程资料在线预览 / 课程通知已读 / 直播课堂 / 开放资源中心 / 安卓 APK 下载 + PWA；v0.3.0 教师首页课程中心改版 + 工具深链 + AI 预填；v0.2.0 生产部署 + 中转源站网关；v0.1.4 许可证合规收口 + CAD 默认禁用；v0.1.3 全新 schema 重建 + 旧兼容彻底删除 + 全站补丁；v0.1.2 深度生态替换（JWT / dayjs / geolib / seedrandom / eventsource-parser / sanitize-filename / compression / rate-limit）；v0.1.1 外部生态替换（marked + DOMPurify / helmet / csv-stringify / cookie / content-disposition）；v0.1.0 全面检查与体验优化（CSV 导出合并 / 安全响应头 / 常量去重 / 字号与触控 / 助手欢迎区减负）；v0.0.30 题库难度标注 + 正式考试抽题按知识点 / 难度筛选；v0.0.29 AI 自定义出题扩展到编程题，生成正式考试草稿；v0.0.28 编程题代码沙箱自动评测（Python / JS / C / C++ + 测试用例）；v0.0.27 教师 AI 评语模板支持条件分段；v0.0.26 随堂测验扩展到填空 / 计算，AI 自定义出题同步支持；含 v0.0.25 审计收口、v0.0.24 正式考试新题型与 v0.0.23 错题闭环）：统一登录 / 班级 / 任务点 / 签到 / 随机分组 / 随堂测验 2.0（含逐题正确率分析）/ 作业（含附件、批量评分、成绩汇总 CSV）/ 投票（含匿名）/ 讨论 / 抢答 / 正式考试（SurveyKing + 编程题代码沙箱自动评测 + 简答 / 人工阅卷编程题 + 题库选题与随机抽题 + 多次作答取最高 + 选项按次乱序 + 跨考试成绩汇总 CSV）/ 切屏监测 / 学情预警与站内提醒 / 学员错题本（知识点归类 + 已掌握标记 + 重练组卷 / 在线判分 / CSV 导出 + 手动移除 + 薄弱知识点趋势）/ 课堂投屏 / 学习不通 AI 助手（会话 + 学情上下文 + SSE 代理 + 提醒 / 批量评分（含条件分段评语模板）/ 题库或自定义出题（含编程题正式考试草稿）动作提案，教师确认后执行）
 │   ├── server/               # Node 22 + Express + MySQL 服务（端口 9705，含 Dockerfile）
 │   └── web/                  # 无构建单页前端「学习不通 · AI 学习工作台」
 ├── scripts/
@@ -92,7 +93,8 @@ AI 助手默认以**本地演示模式**（`AI_MOCK=1`）启动，无需模型 K
 | PlayEdu 学员 PC / H5 | http://localhost:9800 / 9801 | 后台创建学员（演示账号见 runbook 第 6 节） |
 | SurveyKing 卷王 | http://localhost:1991 | `admin` / `123456` |
 | kkFileView | http://localhost:8012 | — |
-| SRS | 1935 / 1985 / 8080 | — |
+| SRS（直播） | 香港入口 `rtmp://<入口IP>:1935/live`；播放 `https://srs.<域名>` | 配置见 `deploy/srs.conf` |
+| 安卓客户端 APK | http://portal.study.localhost:8088/download/studyflow-android.apk | 构建脚本 `android/build.sh` |
 | LiveKit | 7880 / 7881 / 7882udp | — |
 | S3 对象存储（RustFS） | 9000（API）/ 9001（控制台） | `.env` 的 `S3_ACCESS_KEY` / `S3_SECRET_KEY` |
 
@@ -318,7 +320,17 @@ AI 助手默认以**本地演示模式**（`AI_MOCK=1`）启动，无需模型 K
   - [x] 工具全部映射真实功能：签到 / 测验 / 作业 / 课程资料 / 发起讨论 / 班级成员 / 学情统计 / AI 助教；班级页支持 `?tab=&focus=` 深链并在未绑定课程时给出前置提示
   - [x] 交互补全：班级搜索实时筛选、班级码复制、页内新建班级面板、AI 表单 / 快捷问法自动填入助手输入框、课堂纪事过滤登录流水、手机端搜索 / 底部四项导航 / 账号抽屉
   - [x] 验收：线上健康 0.3.0 / schemaVersion 1；Playwright 公网真实登录交互 36 / 36 通过；1440 / 1024 / 390 / 360 零横向溢出、登录后零 JS 报错；引擎单测 12 / 12；静态预检通过；版本号统一 0.3.0
-- [ ] 可选扩展栈运行时实测：`kkFileView`（本次为控制内存占用未启动，compose 默认禁用 CAD；`preview.` 证书已签发）/ `SRS` / `LiveKit` / `RAGFlow` / `ruoyi-vue-pro` 尚未在此生产部署启用（按需按 runbook 追加；核心教学栈已上线）
+`kkFileView`（本次为控制内存占用未启动，compose 默认禁用 CAD；`preview.` 证书已签发）/ `SRS` / `LiveKit` / `RAGFlow` / `ruoyi-vue-pro` 尚未在此生产部署启用（按需按 runbook 追加；核心教学栈已上线）
+
+- [x] **v0.4.0 安卓端、直播课堂、课程资料预览、课程通知、开放资源中心与 PlayEdu 示范数据**（2026-12-26，见 `docs/v040-android-live-resources-acceptance.md`）：
+  - [x] 安卓 WebView APK 构建签名并上线 `/download/studyflow-android.apk`（200，约 21KB，支持上传 / 下载 / 定位 / 返回键）；新增 PWA `manifest.webmanifest` 与 192/512 图标
+  - [x] 课程资料：教师上传 / 删除（≤10MB，PDF / Office / 文本 / 图片），kkFileView 在线预览（`preview.study.badhope.top`），学员预览与下载；课程通知：教师发布 / 置顶 / 删除，学员首页未读提醒 + 班级页已读
+  - [x] 直播课堂：香港入口机独立 SRS 6（systemd，RTMP 1935 / 本机 HLS 18081 / API 1985，UFW 放行 1935），香港 Nginx `srs.study.badhope.top` 反代；SRS `on_publish` 回调 integration 校验 active stream_key；源站移除内置 SRS；本地 vendor `hls.js` 播放 HLS
+  - [x] 开放资源中心 `#/resources` 游客可访问（12 个公开课 / 电子书 / 期刊官方入口，不收录盗版）；修复用户反馈的登录页示例账号为真实可用的示例学员
+  - [x] PlayEdu 资源上传打通：RustFS 开启 `RUSTFS_SERVER_DOMAINS=s3.study.badhope.top`，证书 / 网关 / 香港中转覆盖 `playedu.s3`；S3 桶策略仅开放 `images/*` 只读；创建 2 名示范学员、1 门 2 课时示范课程（含封面 / 视频）并加入班级 1
+  - [x] 验收中修复：`PUBLIC_LINK_BASE_FOR_UI` 未定义、CSP 拦截 SRS HLS、香港 Nginx 重复 CORS 头、游客资源中心路由、`/api/media` 封面 404、登录页示例账号失效
+  - [x] 验收：线上健康 0.4.0 / schemaVersion 1；引擎单测 12/12；部署静态预检通过；Playwright 实测教师资料 / 通知 / 直播、学员首页未读 / 班级直播与资源、公开直播 HLS `readyState=4`、游客资源中心 12 卡、手机 390px 零横向溢出；PlayEdu 学员登录 / 课程 / 视频签名 206；9 张 `hub-v040-*.png` 截图入库
+- [x] 可选扩展栈运行时实测（v0.4.0 起）：`kkFileView`（PDF 在线预览）、`SRS`（香港入口机直播推流 + HLS）已启用；`LiveKit` / `RAGFlow` / `ruoyi-vue-pro` 仍未在生产启用（按需按 runbook 追加）
 
 ## 关键约束（来自许可证）
 

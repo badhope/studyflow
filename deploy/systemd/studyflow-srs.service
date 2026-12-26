@@ -1,0 +1,15 @@
+[Unit]
+Description=StudyFlow SRS Live Streaming
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/studyflow-srs
+ExecStart=/opt/studyflow-srs/srs -c /opt/studyflow-srs/srs.conf
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

@@ -2391,3 +2391,78 @@ a.th-prep-item:hover b, button.th-prep-item:hover b { color: var(--th-pine); }
 .th-side-brand small { font-size: 9px; letter-spacing: .07em; }
 .th-side-user div { min-width: 0; }
 .th-side-user div span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ==========================================================================
+   v0.4.0 课程资料 / 课程通知 / 直播课堂 / 开放资源中心
+   ========================================================================== */
+.th-toplink { font-size: 13.5px; color: var(--th-ink-2); padding: 8px 4px; white-space: nowrap; }
+.th-toplink:hover { color: var(--th-pine); }
+.v4-list { display: flex; flex-direction: column; gap: 8px; }
+.v4-item { display: flex; align-items: center; gap: 11px; padding: 10px 12px; border: 1px solid var(--line-soft, rgba(24,46,40,.1)); border-radius: 12px; background: var(--surface-2, #faf7ef); }
+.v4-item .grow { min-width: 0; }
+.v4-item b { display: block; font-size: 15px; line-height: 1.45; overflow-wrap: anywhere; }
+.v4-ic { width: 42px; height: 42px; border-radius: 10px; background: var(--primary-soft, #e2f1ec); color: var(--primary-strong, #0a5246); display: grid; place-items: center; font-size: 10.5px; font-weight: 700; letter-spacing: .02em; flex: none; }
+.v4-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; flex: none; }
+.v4-upload-form { margin-bottom: 4px; }
+.v4-check { display: inline-flex; align-items: center; gap: 7px; font-size: 13.5px; color: var(--ink-2); cursor: pointer; }
+.v4-check input { width: 18px; height: 18px; accent-color: var(--primary); }
+.v4-ann-list { display: flex; flex-direction: column; gap: 10px; }
+.v4-ann { border: 1px solid var(--line-soft, rgba(24,46,40,.1)); border-radius: 12px; padding: 12px 14px; background: var(--surface-2, #faf7ef); }
+.v4-ann.pinned { border-color: rgba(180, 83, 9, .28); background: #fffaf0; }
+.v4-ann.is-read { opacity: .82; }
+.v4-ann-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.v4-ann-head b { font-size: 15.5px; color: var(--ink); }
+.v4-ann-body { margin-top: 8px; font-size: 14.5px; line-height: 1.75; color: var(--ink-2); overflow-wrap: anywhere; }
+.v4-ann-foot { margin-top: 9px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.v4-live-box { border: 1px solid rgba(20, 107, 92, .18); border-radius: 12px; background: #f4faf7; padding: 13px 14px; display: flex; flex-direction: column; gap: 10px; }
+.v4-live-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; color: var(--muted); }
+.v4-live-row code { flex: 1; min-width: 180px; padding: 8px 10px; border-radius: 8px; background: #fff; border: 1px solid var(--line-soft, rgba(24,46,40,.12)); font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--ink); overflow-wrap: anywhere; user-select: all; }
+.v4-live-history { margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--line); }
+.v4-live-his-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; font-size: 13.5px; }
+.v4-live-player-wrap { display: flex; flex-direction: column; gap: 8px; }
+.live-video { width: 100%; aspect-ratio: 16 / 9; background: #0d1f1a; border-radius: 12px; display: block; }
+.v4-live-status { line-height: 1.6; }
+.v4-live-banner { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 13px 18px; margin-bottom: 14px; border-radius: 16px; border: 1px solid rgba(197, 93, 66, .32); background: #fff5ec; }
+.v4-live-banner .txt { flex: 1; min-width: 180px; }
+.v4-live-banner .txt b { display: block; font-size: 15px; }
+.v4-live-banner .txt span { display: block; color: var(--muted); font-size: 13.5px; }
+.v4-home-notice { border-color: rgba(20, 107, 92, .22); }
+.v4-home-notice .v4-actions { flex-direction: column; align-items: stretch; }
+.res-page .hero { margin-bottom: 22px; }
+.res-grid { display: grid; grid-template-columns: 1fr; gap: 20px; }
+.res-section { background: var(--surface); border: 1px solid var(--line); border-radius: 18px; padding: 20px 22px 22px; }
+.res-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }
+.res-head h2 { font-size: 22px; }
+.res-head span { font-size: 13px; color: var(--muted); }
+.res-links { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.res-card { display: flex; flex-direction: column; gap: 5px; padding: 15px 16px; border-radius: 13px; border: 1px solid var(--line-soft); background: var(--surface-2); min-width: 0; }
+.res-card:hover { border-color: rgba(14, 107, 92, .35); background: #fff; }
+.res-card b { font-size: 15.5px; display: flex; justify-content: space-between; gap: 8px; }
+.res-card b span { color: var(--primary); font-size: 14px; }
+.res-card > span { font-size: 13px; line-height: 1.65; color: var(--muted); }
+.res-note { margin-top: 18px; }
+.live-public-wrap { min-height: 100vh; background: #10231e; padding: 24px 16px; display: flex; align-items: flex-start; justify-content: center; }
+.live-public-card { width: min(920px, 100%); background: #f8f4ea; border-radius: 20px; padding: 22px 24px 24px; box-shadow: 0 24px 60px rgba(0,0,0,.28); }
+.live-public-brand { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+.live-public-card h1 { font-family: var(--serif); font-size: 26px; color: var(--ink); }
+.login-download { margin-top: 14px; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 13px; color: var(--muted); }
+.login-download a { color: var(--primary-strong); font-weight: 600; }
+@media (max-width: 760px) {
+  .th-toplink { display: none; }
+  .v4-item { align-items: flex-start; flex-wrap: wrap; padding: 10px; }
+  .v4-item .grow { flex: 1 1 calc(100% - 56px); }
+  .v4-actions { width: 100%; justify-content: flex-start; padding-left: 53px; }
+  .v4-actions .btn { min-height: 40px; }
+  .v4-live-row code { min-width: 0; flex-basis: calc(100% - 80px); }
+  .v4-ann-head b { font-size: 15px; }
+  .v4-ann-body { font-size: 14px; }
+  .res-section { padding: 16px 15px 16px; border-radius: 16px; }
+  .res-head h2 { font-size: 20px; }
+  .res-links { grid-template-columns: 1fr; }
+  .res-card b { font-size: 15px; }
+  .res-card > span { font-size: 13.5px; }
+  .live-public-card { padding: 18px 15px 18px; }
+  .live-public-card h1 { font-size: 22px; }
+  .v4-actions .btn { font-size: 13px; padding-left: 12px; padding-right: 12px; }
+  .v4-live-box .v4-live-row .btn { min-height: 40px; }
+}

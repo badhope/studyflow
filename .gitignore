@@ -26,3 +26,7 @@
 # Python 缓存
 __pycache__/
 *.pyc
+
+# Android 本地签名与构建产物（绝不提交签名密钥）
+android/studyflow-release.keystore
+android/build/

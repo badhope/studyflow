@@ -42,6 +42,9 @@ const DB_NAME = process.env.DB_NAME || 'playedu';
 const PLAYEDU_API = (process.env.PLAYEDU_API || 'http://127.0.0.1:9898').replace(/\/$/, '');
 const S3_PUBLIC_ENDPOINT = (process.env.S3_PUBLIC_ENDPOINT || 'http://127.0.0.1:9000').replace(/\/$/, '');
 const S3_BUCKET = process.env.S3_BUCKET || 'playedu';
+const KKFILEVIEW_PUBLIC_URL = (process.env.KKFILEVIEW_PUBLIC_URL || 'https://preview.study.badhope.top').replace(/\/+$/, '');
+const SRS_HTTP_PUBLIC_URL = (process.env.SRS_HTTP_PUBLIC_URL || 'https://srs.study.badhope.top').replace(/\/+$/, '');
+const SRS_RTMP_PUBLIC_URL = (process.env.SRS_RTMP_PUBLIC_URL || 'rtmp://127.0.0.1:1935/live').replace(/\/+$/, '');
 const SESSION_SECRET = process.env.SESSION_SECRET || DEFAULT_SESSION_SECRET;
 if (process.env.NODE_ENV === 'production' && (!process.env.SESSION_SECRET || /change-me|local-secret/.test(SESSION_SECRET))) {
   throw new Error('生产环境必须设置独立的 SESSION_SECRET，不能使用默认或示例密钥');
@@ -489,6 +492,49 @@ async function ensureSchema() {
       UNIQUE KEY uk_wrong_removal_user_hash (user_id, question_hash),
       KEY idx_wrong_removal_user (user_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·学员手动移出错题本记录（v0.0.23）'`,
+    `CREATE TABLE IF NOT EXISTS integration_class_resource (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      class_id INT UNSIGNED NOT NULL,
+      uploader_id INT NOT NULL,
+      title VARCHAR(200) NOT NULL,
+      original_name VARCHAR(200) NOT NULL,
+      mime_type VARCHAR(100) NOT NULL DEFAULT 'application/octet-stream',
+      size INT UNSIGNED NOT NULL DEFAULT 0,
+      storage_name VARCHAR(80) NOT NULL,
+      public_token CHAR(32) NOT NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE KEY uk_resource_storage (storage_name),
+      UNIQUE KEY uk_resource_token (public_token),
+      KEY idx_resource_class (class_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·班级课程资料（v0.4.0）'`,
+    `CREATE TABLE IF NOT EXISTS integration_announcement (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      class_id INT UNSIGNED NOT NULL,
+      teacher_id INT NOT NULL,
+      title VARCHAR(120) NOT NULL,
+      content TEXT NOT NULL,
+      pinned TINYINT NOT NULL DEFAULT 0,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      KEY idx_ann_class (class_id, pinned, id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·班级课程通知（v0.4.0）'`,
+    `CREATE TABLE IF NOT EXISTS integration_announcement_read (
+      announcement_id INT UNSIGNED NOT NULL,
+      user_id INT NOT NULL,
+      read_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (announcement_id, user_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·课程通知已读（v0.4.0）'`,
+    `CREATE TABLE IF NOT EXISTS integration_live_room (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      class_id INT UNSIGNED NOT NULL,
+      teacher_id INT NOT NULL,
+      title VARCHAR(120) NOT NULL DEFAULT '课堂直播',
+      stream_key VARCHAR(40) NOT NULL,
+      status VARCHAR(16) NOT NULL DEFAULT 'active',
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      ended_at DATETIME NULL,
+      UNIQUE KEY uk_live_stream (stream_key),
+      KEY idx_live_class (class_id, status)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·班级直播课堂（v0.4.0）'`,
     `CREATE TABLE IF NOT EXISTS integration_schema_meta (
       k VARCHAR(32) NOT NULL PRIMARY KEY,
       v VARCHAR(64) NOT NULL,
@@ -2030,6 +2076,10 @@ app.use(helmet({
     directives: {
       ...helmet.contentSecurityPolicy.getDefaultDirectives(),
       'upgrade-insecure-requests': null,
+      'connect-src': ["'self'", 'https://srs.study.badhope.top'],
+      'media-src': ["'self'", 'blob:', 'https://srs.study.badhope.top', 'https://playedu.s3.study.badhope.top'],
+      'img-src': ["'self'", 'data:', 'blob:', 'https://playedu.s3.study.badhope.top'],
+      'worker-src': ["'self'", 'blob:'],
     },
   },
   crossOriginEmbedderPolicy: false,
@@ -2049,6 +2099,79 @@ const loginLimiter = rateLimit({
   legacyHeaders: false,
   message: { error: '登录尝试过于频繁，请稍后再试' },
 });
+
+// ---------------------------------------------------------------------------
+// v0.4.0 班级资料 / 课程通知 / 直播课堂 / SRS 回调
+// ---------------------------------------------------------------------------
+const RESOURCE_PREVIEW_EXTS = new Set(['.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.txt', '.md', '.csv', '.png', '.jpg', '.jpeg', '.webp', '.gif']);
+const publicResourceUrl = (r) => `${PUBLIC_HUB_URL}/api/public/resources/${r.public_token}/${encodeURIComponent(r.original_name)}`;
+const resourcePreviewUrl = (r) => {
+  const ext = path.extname(String(r.original_name || '')).toLowerCase();
+  if (!RESOURCE_PREVIEW_EXTS.has(ext)) return null;
+  const encoded = Buffer.from(publicResourceUrl(r), 'utf8').toString('base64');
+  return `${KKFILEVIEW_PUBLIC_URL}/onlinePreview?url=${encodeURIComponent(encoded)}`;
+};
+const mapResource = (r) => ({
+  id: r.id, classId: r.class_id, title: r.title, name: r.original_name,
+  mime: r.mime_type, size: Number(r.size || 0), createdAt: r.created_at,
+  downloadUrl: `/api/resources/${r.id}/download`,
+  previewUrl: resourcePreviewUrl(r),
+  previewable: !!resourcePreviewUrl(r),
+});
+async function listClassResources(classId) {
+  const rows = await q('SELECT * FROM integration_class_resource WHERE class_id=? ORDER BY id DESC', [classId]);
+  return rows.map(mapResource);
+}
+const mapAnnouncement = (r, extra = {}) => ({
+  id: r.id, classId: r.class_id, title: r.title, content: r.content,
+  pinned: !!Number(r.pinned || 0), createdAt: r.created_at, ...extra,
+});
+async function listTeacherAnnouncements(classId) {
+  const rows = await q('SELECT * FROM integration_announcement WHERE class_id=? ORDER BY pinned DESC, id DESC', [classId]);
+  const total = Number((await q1('SELECT COUNT(*) AS n FROM integration_class_member WHERE class_id=?', [classId]))?.n || 0);
+  const reads = await q('SELECT announcement_id, COUNT(*) AS n FROM integration_announcement_read r JOIN integration_announcement a ON a.id=r.announcement_id WHERE a.class_id=? GROUP BY announcement_id', [classId]);
+  const readMap = new Map(reads.map((x) => [Number(x.announcement_id), Number(x.n || 0)]));
+  return rows.map((r) => mapAnnouncement(r, { readCount: readMap.get(Number(r.id)) || 0, totalMembers: total }));
+}
+async function listStudentAnnouncements(classId, userId) {
+  const rows = await q(
+    `SELECT a.*, EXISTS(SELECT 1 FROM integration_announcement_read r WHERE r.announcement_id=a.id AND r.user_id=?) AS is_read
+       FROM integration_announcement a WHERE a.class_id=? ORDER BY a.pinned DESC, a.id DESC`, [userId, classId]);
+  return rows.map((r) => mapAnnouncement(r, { read: !!Number(r.is_read) }));
+}
+const liveRoomShape = (r, { teacher = false, className = '' } = {}) => {
+  const key = String(r.stream_key || '');
+  return {
+    id: r.id, classId: r.class_id, title: r.title, status: r.status,
+    createdAt: r.created_at, endedAt: r.ended_at || null,
+    hlsUrl: `${SRS_HTTP_PUBLIC_URL}/live/${key}.m3u8`,
+    flvUrl: `${SRS_HTTP_PUBLIC_URL}/live/${key}.flv`,
+    ...(className ? { className } : {}),
+    ...(teacher ? { streamKey: key, pushUrl: `${SRS_RTMP_PUBLIC_URL}/${key}`, rtmpUrl: `${SRS_RTMP_PUBLIC_URL}/${key}` } : {}),
+  };
+};
+async function listLiveRooms(classId, { teacher = false, limit = 6 } = {}) {
+  const rows = await q('SELECT * FROM integration_live_room WHERE class_id=? ORDER BY id DESC LIMIT ?', [classId, Number(limit)]);
+  return rows.map((r) => liveRoomShape(r, { teacher }));
+}
+async function getActiveLive(classId, { teacher = false } = {}) {
+  const r = await q1("SELECT * FROM integration_live_room WHERE class_id=? AND status='active' ORDER BY id DESC LIMIT 1", [classId]);
+  return r ? liveRoomShape(r, { teacher }) : null;
+}
+const resourceUploadMw = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_FILE_SIZE, files: 1 } }).single('file');
+function parseResourceUpload(req, res, next) {
+  if (!req.is('multipart/form-data')) return next(new HttpError(400, '请选择要上传的文件'));
+  resourceUploadMw(req, res, (err) => {
+    if (!err) return next();
+    if (err.code === 'LIMIT_FILE_SIZE') return next(new HttpError(400, '单个资料不能超过 10MB'));
+    if (err.code === 'LIMIT_UNEXPECTED_FILE') return next(new HttpError(400, '上传字段不正确，请使用 file 字段'));
+    return next(new HttpError(400, '资料上传失败：' + (err.message || '格式错误')));
+  });
+}
+const srsReply = (res, code, message = '') => {
+  if (message) console.warn('[hub] srs hook reject:', message);
+  res.status(code).type('text/plain').send(code === 200 ? '0' : '1');
+};
 
 // ---- 鉴权 ----
 app.post('/api/auth/login', loginLimiter, asyncH(async (req, res) => {
@@ -2147,6 +2270,167 @@ app.get('/api/files/:id', auth(), asyncH(async (req, res) => {
   });
 }));
 
+
+// ---- v0.4.0 班级资料（上传 / 下载 / kkFileView 在线预览） ----
+app.get('/api/public/resources/:token/:name', asyncH(async (req, res) => {
+  const r = await q1('SELECT * FROM integration_class_resource WHERE public_token=?', [String(req.params.token || '')]);
+  if (!r) return res.status(404).end();
+  const abs = path.join(UPLOAD_DIR, path.basename(String(r.storage_name || '')));
+  try {
+    const st = await fs.promises.stat(abs);
+    if (!st.isFile()) throw new Error('not a file');
+  } catch { return res.status(404).end(); }
+  const ext = path.extname(String(r.original_name || '')).toLowerCase();
+  const textExt = ['.txt', '.md', '.csv'].includes(ext);
+  const mime = textExt ? 'text/plain; charset=utf-8' : ({
+    '.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+    '.webp': 'image/webp', '.gif': 'image/gif', '.doc': 'application/msword',
+    '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    '.xls': 'application/vnd.ms-excel', '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    '.ppt': 'application/vnd.ms-powerpoint', '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  }[ext] || 'application/octet-stream');
+  res.setHeader('Content-Type', mime);
+  res.setHeader('Content-Disposition', contentDisposition(r.original_name, { type: 'inline' }));
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'private, max-age=300');
+  res.sendFile(abs);
+}));
+
+app.get('/api/resources/:id/download', auth(), asyncH(async (req, res) => {
+  const id = Number(req.params.id);
+  const r = await q1('SELECT * FROM integration_class_resource WHERE id=?', [id]);
+  if (!r) return res.status(404).json({ error: '资料不存在' });
+  if (req.user.role === 'teacher') {
+    const own = await classOwnedBy(r.class_id, req.user.uid);
+    if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  } else if (req.user.role === 'student') {
+    const member = await q1('SELECT 1 AS ok FROM integration_class_member WHERE class_id=? AND user_id=?', [r.class_id, req.user.uid]);
+    if (!member) return res.status(403).json({ error: '你不在该班级中' });
+  } else return res.status(403).json({ error: '没有权限下载该资料' });
+  const abs = path.join(UPLOAD_DIR, path.basename(String(r.storage_name || '')));
+  try {
+    const st = await fs.promises.stat(abs);
+    if (!st.isFile()) throw new Error('not a file');
+  } catch { return res.status(404).json({ error: '资料文件不存在或已被清理' }); }
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.download(abs, r.original_name, (err) => {
+    if (err && !res.headersSent) res.status(500).json({ error: '资料下载失败' });
+  });
+}));
+
+app.post('/api/teacher/classes/:id/resources', auth('teacher'), parseResourceUpload, asyncH(async (req, res) => {
+  const classId = Number(req.params.id);
+  const own = await classOwnedBy(classId, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  if (!req.file) return res.status(400).json({ error: '请选择要上传的资料文件' });
+  const [f] = prepareUploadedFiles([req.file]);
+  fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+  const abs = path.join(UPLOAD_DIR, f.storageName);
+  await fs.promises.writeFile(abs, f.buffer, { flag: 'wx' });
+  try {
+    const title = String(req.body?.title || '').trim().slice(0, 160) || f.originalName.replace(/\.[^.]+$/, '').slice(0, 160) || '课程资料';
+    const token = crypto.randomBytes(16).toString('hex');
+    const r = await q(
+      'INSERT INTO integration_class_resource (class_id, uploader_id, title, original_name, mime_type, size, storage_name, public_token) VALUES (?,?,?,?,?,?,?,?)',
+      [classId, req.user.uid, title, f.originalName, f.mimeType, f.size, f.storageName, token]
+    );
+    const row = await q1('SELECT * FROM integration_class_resource WHERE id=?', [r.insertId]);
+    await addEvent({ userId: req.user.uid, role: 'teacher', classId, eventType: 'resource_upload', payload: { title: row.title } });
+    res.json({ resource: mapResource(row) });
+  } catch (e) {
+    try { await fs.promises.unlink(abs); } catch { /* ignore */ }
+    throw e;
+  }
+}));
+
+app.delete('/api/teacher/resources/:id', auth('teacher'), asyncH(async (req, res) => {
+  const r = await q1('SELECT * FROM integration_class_resource WHERE id=?', [Number(req.params.id)]);
+  if (!r) return res.status(404).json({ error: '资料不存在' });
+  const own = await classOwnedBy(r.class_id, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  await q('DELETE FROM integration_class_resource WHERE id=?', [r.id]);
+  try { await fs.promises.unlink(path.join(UPLOAD_DIR, path.basename(String(r.storage_name || '')))); } catch (e) { if (e.code !== 'ENOENT') console.warn('[hub] resource unlink failed:', e.message); }
+  res.json({ ok: true });
+}));
+
+// ---- v0.4.0 课程通知（教师发布 / 学员已读） ----
+app.post('/api/teacher/classes/:id/announcements', auth('teacher'), asyncH(async (req, res) => {
+  const classId = Number(req.params.id);
+  const own = await classOwnedBy(classId, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  const title = String(req.body?.title || '').trim().slice(0, 100);
+  const content = String(req.body?.content || '').trim().slice(0, 3000);
+  if (!title) return res.status(400).json({ error: '请输入通知标题' });
+  if (!content) return res.status(400).json({ error: '请输入通知内容' });
+  const pinned = req.body?.pinned ? 1 : 0;
+  const r = await q('INSERT INTO integration_announcement (class_id, teacher_id, title, content, pinned) VALUES (?,?,?,?,?)', [classId, req.user.uid, title, content, pinned]);
+  const row = await q1('SELECT * FROM integration_announcement WHERE id=?', [r.insertId]);
+  await addEvent({ userId: req.user.uid, role: 'teacher', classId, eventType: 'announcement_create', payload: { title } });
+  res.json({ announcement: mapAnnouncement(row) });
+}));
+
+app.delete('/api/teacher/announcements/:id', auth('teacher'), asyncH(async (req, res) => {
+  const row = await q1('SELECT * FROM integration_announcement WHERE id=?', [Number(req.params.id)]);
+  if (!row) return res.status(404).json({ error: '通知不存在' });
+  const own = await classOwnedBy(row.class_id, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  await q('DELETE FROM integration_announcement_read WHERE announcement_id=?', [row.id]);
+  await q('DELETE FROM integration_announcement WHERE id=?', [row.id]);
+  res.json({ ok: true });
+}));
+
+app.post('/api/student/announcements/:id/read', auth('student'), asyncH(async (req, res) => {
+  const row = await q1('SELECT * FROM integration_announcement WHERE id=?', [Number(req.params.id)]);
+  if (!row) return res.status(404).json({ error: '通知不存在' });
+  const member = await q1('SELECT 1 AS ok FROM integration_class_member WHERE class_id=? AND user_id=?', [row.class_id, req.user.uid]);
+  if (!member) return res.status(403).json({ error: '你不在该班级中' });
+  await q('INSERT IGNORE INTO integration_announcement_read (announcement_id, user_id) VALUES (?,?)', [row.id, req.user.uid]);
+  res.json({ ok: true });
+}));
+
+// ---- v0.4.0 直播课堂（SRS RTMP 推流 + HLS/HTTP-FLV 观看 + 发布鉴权） ----
+app.post('/api/srs/on_publish', asyncH(async (req, res) => {
+  const stream = String(req.body?.stream || req.query?.stream || '').trim();
+  if (!stream) return srsReply(res, 403, 'missing stream');
+  const room = await q1("SELECT id FROM integration_live_room WHERE stream_key=? AND status='active'", [stream]);
+  if (!room) return srsReply(res, 403, `inactive stream ${stream.slice(0, 8)}`);
+  return srsReply(res, 200);
+}));
+
+app.post('/api/srs/on_unpublish', (req, res) => res.type('text/plain').send('0'));
+
+app.get('/api/public/live/:id', asyncH(async (req, res) => {
+  const row = await q1(
+    `SELECT l.*, c.name AS class_name FROM integration_live_room l JOIN integration_class c ON c.id=l.class_id
+      WHERE l.id=? AND l.status='active'`, [Number(req.params.id)]);
+  if (!row) return res.status(404).json({ error: '直播已结束或不存在' });
+  res.json({ live: liveRoomShape(row, { className: row.class_name }) });
+}));
+
+app.post('/api/teacher/classes/:id/live', auth('teacher'), asyncH(async (req, res) => {
+  const classId = Number(req.params.id);
+  const own = await classOwnedBy(classId, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  const title = String(req.body?.title || '').trim().slice(0, 100) || '课堂直播';
+  await q("UPDATE integration_live_room SET status='ended', ended_at=NOW() WHERE class_id=? AND status='active'", [classId]);
+  const streamKey = crypto.randomBytes(12).toString('hex');
+  const r = await q('INSERT INTO integration_live_room (class_id, teacher_id, title, stream_key, status) VALUES (?,?,?,?,?)', [classId, req.user.uid, title, streamKey, 'active']);
+  const row = await q1('SELECT * FROM integration_live_room WHERE id=?', [r.insertId]);
+  await addEvent({ userId: req.user.uid, role: 'teacher', classId, eventType: 'live_start', payload: { title } });
+  res.json({ live: liveRoomShape(row, { teacher: true }) });
+}));
+
+app.post('/api/teacher/live/:id/end', auth('teacher'), asyncH(async (req, res) => {
+  const row = await q1('SELECT * FROM integration_live_room WHERE id=?', [Number(req.params.id)]);
+  if (!row) return res.status(404).json({ error: '直播不存在' });
+  const own = await classOwnedBy(row.class_id, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  await q("UPDATE integration_live_room SET status='ended', ended_at=NOW() WHERE id=?", [row.id]);
+  await addEvent({ userId: req.user.uid, role: 'teacher', classId: row.class_id, eventType: 'live_end', payload: { title: row.title } });
+  res.json({ ok: true });
+}));
+
 // ---- 学员端 ----
 app.get('/api/student/overview', auth('student'), asyncH(async (req, res) => {
   const uid = req.user.uid;
@@ -2225,6 +2509,13 @@ app.get('/api/student/overview', auth('student'), asyncH(async (req, res) => {
     readAt: r.read_at || null, createdAt: r.created_at,
     teacherName: displayTeacher(r.teacher_name),
   }));
+  const unreadAnn = await q(
+    `SELECT a.id, a.class_id, a.title, a.content, a.pinned, a.created_at, c.name AS class_name
+       FROM integration_announcement a
+       JOIN integration_class c ON c.id=a.class_id
+       JOIN integration_class_member m ON m.class_id=a.class_id AND m.user_id=?
+      WHERE NOT EXISTS (SELECT 1 FROM integration_announcement_read r WHERE r.announcement_id=a.id AND r.user_id=?)
+      ORDER BY a.pinned DESC, a.id DESC LIMIT 6`, [uid, uid]);
   res.json({
     stats: {
       classCount: classes.length,
@@ -2244,6 +2535,7 @@ app.get('/api/student/overview', auth('student'), asyncH(async (req, res) => {
     pendingHomeworks: pendingHomeworks.map((h) => ({ id: h.id, classId: h.class_id, className: h.class_name, title: h.title, deadline: h.deadline })),
     pendingExams: pendingExams.map((e) => ({ id: e.id, classId: e.class_id, className: e.class_name, title: e.title, endAt: e.end_at })),
     reminders,
+    announcements: unreadAnn.map((a) => ({ id: a.id, classId: a.class_id, className: a.class_name, title: a.title, content: a.content, pinned: !!Number(a.pinned), createdAt: a.created_at })),
     events: await recentEvents({ where: 'WHERE e.user_id=? AND e.actor_role="student"', params: [uid], limit: 8 }),
   });
 }));
@@ -2362,6 +2654,9 @@ app.get('/api/student/classes/:id', auth('student'), asyncH(async (req, res) => 
     const myGroup = gs.groups.find((g) => (g.members || []).some((m) => Number(m.id) === Number(uid)));
     groups = { id: gs.id, title: gs.title, groupCount: gs.groupCount, createdAt: gs.createdAt, groups: gs.groups, myGroupIndex: myGroup ? myGroup.index : null };
   }
+  const resources = await listClassResources(classId);
+  const announcements = await listStudentAnnouncements(classId, uid);
+  const live = await getActiveLive(classId);
   res.json({
     cls,
     courses,
@@ -2372,6 +2667,9 @@ app.get('/api/student/classes/:id', auth('student'), asyncH(async (req, res) => 
     discussions,
     rushes,
     groups,
+    resources,
+    announcements,
+    live,
     signins: signins.map((s) => ({ ...s, mode: s.mode || 'code', placeName: s.place_name || '', radiusM: Number(s.radius_m || 100), expiresAt: s.expires_at, active: !!Number(s.active), signed: !!Number(s.signed) })),
   });
 }));
@@ -4027,6 +4325,10 @@ app.get('/api/teacher/classes/:id', auth('teacher'), asyncH(async (req, res) => 
   const bankRows = await q('SELECT * FROM integration_question WHERE class_id=? ORDER BY id DESC', [classId]);
   const questionBank = bankRows.map(mapQuestionBankRow);
   const questionBankCounts = questionTypeCounts(questionBank);
+  const resources = await listClassResources(classId);
+  const announcements = await listTeacherAnnouncements(classId);
+  const liveRooms = await listLiveRooms(classId, { teacher: true });
+  const live = liveRooms.find((r) => r.status === 'active') || null;
   const events = await recentEvents({ where: 'WHERE e.class_id=?', params: [classId], limit: 20 });
   res.json({
     cls: { id: cls.id, name: cls.name, term: cls.term, inviteCode: cls.invite_code },
@@ -4045,6 +4347,10 @@ app.get('/api/teacher/classes/:id', auth('teacher'), asyncH(async (req, res) => 
     rushes,
     groupSets,
     signins,
+    resources,
+    announcements,
+    liveRooms,
+    live,
     events,
   });
 }));
