@@ -14,6 +14,12 @@
 | RAGFlow | `apps/ragflow` | gitee.com/infiniflow/ragflow | `149f743`（2026-12-23） | Apache-2.0 | 可闭源商用，保留版权与许可声明 |
 | ruoyi-vue-pro（芋道） | `apps/ruoyi-vue-pro` | gitee.com/zhijiantianya/ruoyi-vue-pro | `a7aa39b`（2026-12-24） | MIT | 可闭源商用，保留版权与许可声明即可 |
 | SciFlow（StudyFlow 学习引擎来源） | `apps/ai-engine` | 原 SciFlow 项目（MIT，`Copyright (c) 2026 SciFlow Contributors`） | `f6bb6c4`（2026-12-17） | MIT | 可闭源商用，保留 LICENSE 与版权声明；v0.0.15 已将 700+ 文件科研助手重写为无第三方依赖的轻量学习助手，`LICENSE` 与 `NOTICE` 随源码保留，其他 SciFlow 源码不再随仓库分发 |
+| marked | `integration/web/vendor/marked.umd.js` | github.com/markedjs/marked v18.4.4 | 18.4.4 | MIT | 可闭源商用，保留 `integration/web/vendor/marked.LICENSE` 版权与许可声明；前端本地 vendor，无运行时 CDN |
+| DOMPurify | `integration/web/vendor/purify.min.js` | github.com/cure53/DOMPurify v3.5.2 | 3.5.2 | Apache-2.0 OR MPL-2.0 | 可闭源商用，按 Apache-2.0 保留 `integration/web/vendor/DOMPurify.LICENSE` 与版权声明；与 marked 配合清洗 AI 回答 HTML |
+| helmet | `integration/server`（npm 依赖） | github.com/helmetjs/helmet v8.3.1 | 8.3.1 | MIT | 可闭源商用，npm 锁文件保留依赖与许可证信息；统一 Express 安全响应头 |
+| csv-stringify | `integration/server`（npm 依赖） | github.com/adaltas/node-csv v6.9.0 | 6.9.0 | MIT | 可闭源商用，npm 锁文件保留依赖与许可证信息；CSV 转义 / BOM / CRLF |
+| cookie | `integration/server`（npm 依赖） | github.com/jshttp/cookie v0.7.2 | 0.7.2 | MIT | 可闭源商用；Cookie 解析与序列化 |
+| content-disposition | `integration/server`（npm 依赖） | github.com/jshttp/content-disposition v0.5.4 | 0.5.4 | MIT | 可闭源商用；下载文件名 RFC 5987 编码 |
 
 ## 已排除（GPL / AGPL / 需商业授权，未克隆）
 
@@ -38,3 +44,4 @@
 - [ ] 所有上游仓库的 LICENSE 文件随源码一起保留
 - [ ] 对外产品未移除 SurveyKing / PlayEdu 的版权与许可声明
 - [ ] `apps/ai-engine/LICENSE` 与 `NOTICE` 随源码保留；重构实现保留 SciFlow 原版权与来源说明
+- [ ] `integration/web/vendor/marked.LICENSE` 与 `DOMPurify.LICENSE` 随前端 vendor 保留；`integration/server/package-lock.json` 随仓库保留

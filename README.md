@@ -56,8 +56,9 @@ xuexitong-platform/
 │   ├── v29-ai-code-question-acceptance.md # v0.0.29 AI 自定义出题扩展到编程题验收记录
 │   ├── v30-exam-draw-filters-acceptance.md # v0.0.30 正式考试抽题按知识点 / 难度筛选验收记录
 │   ├── v010-audit-polish.md # v0.1.0 全面检查、去重合并与体验优化验收记录
+│   ├── v011-ecosystem-replace.md # v0.1.1 外部生态替换（marked + DOMPurify / helmet / csv-stringify / cookie / content-disposition）与全站复查验收记录
 │   └── screenshots/          # 验收截图（网关 / 管理后台 / PC / H5 / SurveyKing / 工作台 / AI 助手）
-├── integration/              # 自研教学薄层（v0.1.0 全面检查与体验优化（CSV 导出合并 / 安全响应头 / 常量去重 / 字号与触控 / 助手欢迎区减负）；v0.0.30 题库难度标注 + 正式考试抽题按知识点 / 难度筛选；v0.0.29 AI 自定义出题扩展到编程题，生成正式考试草稿；v0.0.28 编程题代码沙箱自动评测（Python / JS / C / C++ + 测试用例）；v0.0.27 教师 AI 评语模板支持条件分段；v0.0.26 随堂测验扩展到填空 / 计算，AI 自定义出题同步支持；含 v0.0.25 审计收口、v0.0.24 正式考试新题型与 v0.0.23 错题闭环）：统一登录 / 班级 / 任务点 / 签到 / 随机分组 / 随堂测验 2.0（含逐题正确率分析）/ 作业（含附件、批量评分、成绩汇总 CSV）/ 投票（含匿名）/ 讨论 / 抢答 / 正式考试（SurveyKing + 编程题代码沙箱自动评测 + 简答 / 人工阅卷编程题 + 题库选题与随机抽题 + 多次作答取最高 + 选项按次乱序 + 跨考试成绩汇总 CSV）/ 切屏监测 / 学情预警与站内提醒 / 学员错题本（知识点归类 + 已掌握标记 + 重练组卷 / 在线判分 / CSV 导出 + 手动移除 + 薄弱知识点趋势）/ 课堂投屏 / 学习不通 AI 助手（会话 + 学情上下文 + SSE 代理 + 提醒 / 批量评分（含条件分段评语模板）/ 题库或自定义出题（含编程题正式考试草稿）动作提案，教师确认后执行）
+├── integration/              # 自研教学薄层（v0.1.1 外部生态替换（marked + DOMPurify / helmet / csv-stringify / cookie / content-disposition）；v0.1.0 全面检查与体验优化（CSV 导出合并 / 安全响应头 / 常量去重 / 字号与触控 / 助手欢迎区减负）；v0.0.30 题库难度标注 + 正式考试抽题按知识点 / 难度筛选；v0.0.29 AI 自定义出题扩展到编程题，生成正式考试草稿；v0.0.28 编程题代码沙箱自动评测（Python / JS / C / C++ + 测试用例）；v0.0.27 教师 AI 评语模板支持条件分段；v0.0.26 随堂测验扩展到填空 / 计算，AI 自定义出题同步支持；含 v0.0.25 审计收口、v0.0.24 正式考试新题型与 v0.0.23 错题闭环）：统一登录 / 班级 / 任务点 / 签到 / 随机分组 / 随堂测验 2.0（含逐题正确率分析）/ 作业（含附件、批量评分、成绩汇总 CSV）/ 投票（含匿名）/ 讨论 / 抢答 / 正式考试（SurveyKing + 编程题代码沙箱自动评测 + 简答 / 人工阅卷编程题 + 题库选题与随机抽题 + 多次作答取最高 + 选项按次乱序 + 跨考试成绩汇总 CSV）/ 切屏监测 / 学情预警与站内提醒 / 学员错题本（知识点归类 + 已掌握标记 + 重练组卷 / 在线判分 / CSV 导出 + 手动移除 + 薄弱知识点趋势）/ 课堂投屏 / 学习不通 AI 助手（会话 + 学情上下文 + SSE 代理 + 提醒 / 批量评分（含条件分段评语模板）/ 题库或自定义出题（含编程题正式考试草稿）动作提案，教师确认后执行）
 │   ├── server/               # Node 22 + Express + MySQL 服务（端口 9705，含 Dockerfile）
 │   └── web/                  # 无构建单页前端「学习不通 · AI 学习工作台」
 ├── scripts/
@@ -279,6 +280,11 @@ AI 助手默认以**本地演示模式**（`AI_MOCK=1`）启动，无需模型 K
   - [x] 前端合并 11 处局部字母数组与 `BANK_TYPE_LABEL / BANK_LETTERS / typeLabel` 重复常量为全局 `LETTERS / TYPE_LABEL`，删除未调用死函数 `renderChromeError`；补齐任务点删除按钮类型与 `aria-label`
   - [x] 阅读 / 触控收口：品牌副标题 12.5px、角色标记 13px，返回链接 40px 高，任务点删除按钮 36×36px；AI 助手欢迎区长文案收进可展开说明，四张快捷卡片在 1440×960 完整可见，手机展开无溢出
   - [x] 版本对齐 `0.1.0`（`integration/server` 原有 `0.1.0`，StudyFlow 引擎 `package.json / ENGINE_VERSION / 单测` 同步）；验收审计 API 10 / 10、核心业务回归 6 / 6、Playwright 桌面 + 390px 全站 E2E 49 / 49（零 JS 报错、零横向溢出、无 <12.5px 可见文字、桌面无 <36px 按钮）、引擎单测 12 / 12、部署静态预检通过；3 张 `hub-v010-*.png` 截图入库；演示数据恢复基线
+- [x] **v0.1.1 外部生态替换与全站复查**（2026-12-26，见 `docs/v011-ecosystem-replace.md`）：
+  - [x] AI 助手自写 Markdown 解析器（约 85 行）替换为 `marked@18.4.4` + `DOMPurify@3.5.2`，前端本地 vendor 引入（含 LICENSE）；自定义 `Renderer.html` 强制转义原始 HTML，保留标题层级 / 表格滚动容器 / 代码块 `ai-code` 与 `data-lang` / 链接 `noopener` 行为，脚本缺失时回退为转义文本
+  - [x] 5 条 CSV 导出弃用 `csvCell` / 手写拼接，统一改由 `csv-stringify@6.9.0` 生成 BOM + CRLF，保留下载响应头、私有缓存与中文文件名
+  - [x] 手写安全响应头替换为 `helmet@8.3.1`（严格 CSP、COOP、CORP、nosniff、Referrer-Policy、X-Frame-Options）；移除 2 处封面 `onerror` 内联事件并改为捕获阶段监听
+  - [x] Cookie 解析 / 序列化与 `Content-Disposition` 改用 `cookie@0.7.2`、`content-disposition@0.5.4`；版本对齐 `0.1.1`；验收：五条 CSV 导出 BOM / CRLF / 列数一致、Cookie 安全属性、Helmet 响应头、助手 Markdown（含 XSS 清洗 / CSP）桌面 + 390px 渲染通过、教师 / 学员多页面巡检无 JS 报错 / 无 CSP 违规 / 无横向溢出、引擎单测 12 / 12；2 张 `hub-v011-*.png` 截图入库；演示数据恢复基线
 - [ ] 部署主机运行时实测：在安装 Docker 的部署主机执行 compose（含 RustFS、kkFileView / SRS / LiveKit / RAGFlow / ruoyi-vue-pro），绑定真实公网域名并签发 HTTPS 证书上线（本机无 Docker 与公网域名；静态预检、本地 MySQL SurveyKing、本地 HTTPS、备份恢复均已实测）
 
 ## 关键约束（来自许可证）

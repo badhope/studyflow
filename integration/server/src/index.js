@@ -17,6 +17,10 @@ const express = require('express');
 const mysql = require('mysql2/promise');
 const QRCode = require('qrcode');
 const multer = require('multer');
+const helmet = require('helmet');
+const cookie = require('cookie');
+const contentDisposition = require('content-disposition');
+const { stringify: csvStringify } = require('csv-stringify/sync');
 const { CODE_LANGUAGES, CODE_LIMITS, availableCodeLanguages, languageAvailable, runCodeSandbox } = require('./code-sandbox');
 const HUB_VERSION = require('../package.json').version;
 
@@ -567,19 +571,14 @@ function verifySession(token) {
   }
 }
 function parseCookies(req) {
-  const out = {};
-  (req.headers.cookie || '').split(';').forEach((part) => {
-    const i = part.indexOf('=');
-    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
-  });
-  return out;
+  return cookie.parse(req.headers.cookie || '');
 }
 function setSessionCookie(res, user) {
   const token = signSession(user);
-  res.setHeader('Set-Cookie', `hub_session=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${7 * 86400}`);
+  res.setHeader('Set-Cookie', cookie.serialize('hub_session', token, { maxAge: 7 * 86400, path: '/', httpOnly: true, sameSite: 'lax' }));
 }
 function clearSessionCookie(res) {
-  res.setHeader('Set-Cookie', 'hub_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');
+  res.setHeader('Set-Cookie', cookie.serialize('hub_session', '', { maxAge: 0, path: '/', httpOnly: true, sameSite: 'lax' }));
 }
 function auth(role) {
   return (req, res, next) => {
@@ -2039,13 +2038,17 @@ async function recentEvents({ where = '', params = [], limit = 20 } = {}) {
 // Express 应用
 // ---------------------------------------------------------------------------
 const app = express();
-app.disable('x-powered-by');
-app.use((req, res, next) => {
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Referrer-Policy', 'same-origin');
-  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-  next();
-});
+// 安全响应头交给 Helmet 生态维护：保留原 Referrer-Policy，关闭本地 HTTP 下会强制升级的 upgrade-insecure-requests
+app.use(helmet({
+  contentSecurityPolicy: {
+    directives: {
+      ...helmet.contentSecurityPolicy.getDefaultDirectives(),
+      'upgrade-insecure-requests': null,
+    },
+  },
+  crossOriginEmbedderPolicy: false,
+  referrerPolicy: { policy: 'same-origin' },
+}));
 app.use(express.json({ limit: '1mb' }));
 
 // ---- 鉴权 ----
@@ -2743,11 +2746,6 @@ app.patch('/api/student/wrong-book/:id/mastery', auth('student'), asyncH(async (
 // ---- v0.0.22 错题重练组卷与导出 ----
 const WRONG_PRACTICE_LIMIT = 30;
 const WRONG_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
-function csvCell(v) {
-  let x = v == null ? '' : String(v);
-  if (/[\",\n\r]/.test(x)) x = '"' + x.replace(/"/g, '""') + '"';
-  return x;
-}
 function fmtCsvTime(v) {
   if (!v) return '';
   let d;
@@ -2759,14 +2757,14 @@ function fmtCsvTime(v) {
   if (!Number.isFinite(d.getTime())) return String(v);
   return new Date(d.getTime() + 8 * 3600 * 1000).toISOString().slice(0, 19).replace('T', ' ');
 }
-// 统一 CSV 下载响应：UTF-8 BOM、CRLF、私有缓存与中文文件名回退，避免各路由重复拼响应头
-function sendCsvDownload(res, asciiName, displayName, lines) {
-  const csv = '\uFEFF' + lines.join('\r\n') + '\r\n';
+// 统一 CSV 下载响应：csv-stringify 负责转义与 BOM / CRLF，这里只处理下载响应头与中文文件名回退
+function sendCsvDownload(res, asciiName, displayName, rows) {
+  const csv = csvStringify(rows.map((row) => row.map((v) => (v == null ? '' : String(v)))), { bom: true, record_delimiter: 'windows' });
   const ascii = String(asciiName || 'export.csv').replace(/[^A-Za-z0-9._-]/g, '_');
   const display = String(displayName || ascii).replace(/[\\/:*?"<>|]/g, '_');
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Cache-Control', 'private, no-store');
-  res.setHeader('Content-Disposition', `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(display)}`);
+  res.setHeader('Content-Disposition', contentDisposition(display, { fallback: ascii }));
   res.send(csv);
 }
 function shuffleCopy(list) {
@@ -2852,19 +2850,19 @@ app.get('/api/student/wrong-book/export.csv', auth('student'), asyncH(async (req
     return true;
   });
   const header = ['序号', '题型', '知识点', '题干', '选项', '正确答案', '你上次的选择', '解析', '共错次数', '最近来源', '最近出错时间', '掌握状态'];
-  const lines = [header.map(csvCell).join(',')];
+  const rows = [header];
   items.forEach((it, i) => {
     const src = it.latestSource || {};
     const kind = src.kind === 'exam' ? '正式考试' : '随堂测验';
-    lines.push([
+    rows.push([
       i + 1, it.type === 'multiple' ? '多选题' : it.type === 'judge' ? '判断题' : '单选题',
       it.knowledgePoint || WRONG_BOOK_UNCLASSIFIED, it.stem, wrongOptionsText(it.options),
       wrongAnswerLabel(it.correctIndexes, it.options), wrongAnswerLabel(it.myIndexes, it.options),
       it.analysis || '', it.occurrences || 0, `${kind}「${src.title || ''}」`,
       fmtCsvTime(src.submittedAt || it.lastWrongAt), it.mastered ? '已掌握' : '待攻克',
-    ].map(csvCell).join(','));
+    ]);
   });
-  sendCsvDownload(res, 'wrong-book.csv', '学习不通-错题本.csv', lines);
+  sendCsvDownload(res, 'wrong-book.csv', '学习不通-错题本.csv', rows);
 }));
 
 app.get('/api/student/wrong-book/practices', auth('student'), asyncH(async (req, res) => {
@@ -3003,7 +3001,7 @@ app.get('/api/student/wrong-book/practice/:id/export.csv', auth('student'), asyn
   const header = ['序号', '题型', '知识点', '题干', '选项'];
   if (submitted) header.push('正确答案', '你的答案', '是否正确', '解析');
   else header.push('作答区');
-  const lines = [header.map(csvCell).join(',')];
+  const rows = [header];
   questions.forEach((qq, i) => {
     const typeLabel = qq.type === 'multiple' ? '多选题' : qq.type === 'judge' ? '判断题' : '单选题';
     const rowCells = [i + 1, typeLabel, qq.knowledgePoint || WRONG_BOOK_UNCLASSIFIED, qq.stem, wrongOptionsText(qq.options)];
@@ -3016,10 +3014,10 @@ app.get('/api/student/wrong-book/practice/:id/export.csv', auth('student'), asyn
       const box = qq.type === 'multiple' ? '□' : '○';
       rowCells.push((qq.options || []).map((o, j) => `${box} ${WRONG_LETTERS[j] || (j + 1)}`).join('  '));
     }
-    lines.push(rowCells.map(csvCell).join(','));
+    rows.push(rowCells);
   });
   const fn = `${p.title || '错题重练卷'}-${p.id}.csv`;
-  sendCsvDownload(res, `wrong-practice-${p.id}.csv`, fn, lines);
+  sendCsvDownload(res, `wrong-practice-${p.id}.csv`, fn, rows);
 }));
 
 // ---- v0.0.23 错题手动移除与薄弱知识点趋势 ----
@@ -4647,13 +4645,8 @@ app.get('/api/teacher/exams/:id/export.csv', auth('teacher'), asyncH(async (req,
     if (!byUser.has(r.user_id)) byUser.set(r.user_id, { name: r.name, email: r.email, attempts: [] });
     if (r.submission_id != null) byUser.get(r.user_id).attempts.push(r);
   }
-  const cell = (v) => {
-    let x = v == null ? '' : String(v);
-    if (/[",\n\r]/.test(x)) x = '"' + x.replace(/"/g, '""') + '"';
-    return x;
-  };
   const header = ['姓名', '邮箱', '状态', '作答次数', '待批改次数', '总分', '满分', '客观题得分', '主观题得分', '是否及格', '用时(秒)', '切屏次数', '交卷时间', '逐题得分'];
-  const lines = [header.map(cell).join(',')];
+  const rows = [header];
   for (const r of byUser.values()) {
     const attempts = r.attempts;
     const finalized = attempts.filter((a) => Number(a.pending_grade) !== 1);
@@ -4665,17 +4658,17 @@ app.get('/api/teacher/exams/:id/export.csv', auth('teacher'), asyncH(async (req,
     const status = !submitted ? '未交卷' : (finalized.length ? '已批改' : '待批改');
     const detail = best ? ((typeof best.detail_json === 'string' ? safeJson(best.detail_json) : best.detail_json) || {}) : {};
     const perQ = submitted ? questions.map((qq, i) => `${i + 1}:${detail[qq.id] == null ? '待批改' : detail[qq.id]}/${qq.score}`).join('；') : '';
-    lines.push([
+    rows.push([
       r.name, r.email, status, attempts.length, pendingCount,
       submitted ? best.score : '', Number(row.total_score || 0),
       submitted ? best.objective_score : '', submitted ? best.subjective_score : '',
       submitted && Number(best.pending_grade) !== 1 ? (Number(best.passed) === 1 ? '及格' : '未及格') : '',
       submitted ? best.duration_sec : '', submitted ? best.switch_count : '',
       submitted ? best.submitted_at : '', perQ,
-    ].map(cell).join(','));
+    ]);
   }
   const fn = `${row.title}-成绩.csv`;
-  sendCsvDownload(res, `exam-${row.id}-scores.csv`, fn, lines);
+  sendCsvDownload(res, `exam-${row.id}-scores.csv`, fn, rows);
 }));
 
 app.get('/api/teacher/classes/:id/exams-summary.csv', auth('teacher'), asyncH(async (req, res) => {
@@ -4697,13 +4690,8 @@ app.get('/api/teacher/classes/:id/exams-summary.csv', auth('teacher'), asyncH(as
     if (!map.has(k)) map.set(k, []);
     map.get(k).push(x);
   }
-  const cell = (v) => {
-    let x = v == null ? '' : String(v);
-    if (/[",\n\r]/.test(x)) x = '"' + x.replace(/"/g, '""') + '"';
-    return x;
-  };
   const header = ['姓名', '邮箱', ...exams.map((e) => `${e.title}（满分${Number(e.total_score)}）`), '已交卷', '平均分'];
-  const lines = [header.map(cell).join(',')];
+  const rows = [header];
   for (const m of members) {
     let submitted = 0;
     let graded = 0;
@@ -4722,10 +4710,10 @@ app.get('/api/teacher/classes/:id/exams-summary.csv', auth('teacher'), asyncH(as
       sum += Number(best.score);
       return `${Number(best.score)} / ${Number(e.total_score)}（${Number(best.passed) ? '及格' : '未及格'}${list.length > 1 ? ` · 作答${list.length}次` : ''}）`;
     });
-    lines.push([m.name, m.email, ...cells, `${submitted}/${exams.length}`, graded ? Math.round((sum / graded) * 10) / 10 : '—'].map(cell).join(','));
+    rows.push([m.name, m.email, ...cells, `${submitted}/${exams.length}`, graded ? Math.round((sum / graded) * 10) / 10 : '—']);
   }
   const fn = `${own.cls.name}-考试成绩汇总.csv`;
-  sendCsvDownload(res, `class-${classId}-exam-summary.csv`, fn, lines);
+  sendCsvDownload(res, `class-${classId}-exam-summary.csv`, fn, rows);
 }));
 
 app.post('/api/teacher/exams/:id/publish', auth('teacher'), asyncH(async (req, res) => {
@@ -4908,13 +4896,8 @@ app.get('/api/teacher/classes/:id/homeworks/export.csv', auth('teacher'), asyncH
     `SELECT s.homework_id, s.user_id, s.score FROM integration_homework_submission s
        JOIN integration_homework h ON h.id=s.homework_id WHERE h.class_id=?`, [classId]);
   const map = new Map(subs.map((x) => [`${x.homework_id}:${x.user_id}`, x.score]));
-  const cell = (v) => {
-    let x = v == null ? '' : String(v);
-    if (/[",\n\r]/.test(x)) x = '"' + x.replace(/"/g, '""') + '"';
-    return x;
-  };
   const header = ['姓名', '邮箱', ...hws.map((h) => `${h.title}（${Number(h.pass_score)}分及格）`), '已批改', '作业平均分'];
-  const lines = [header.map(cell).join(',')];
+  const rows = [header];
   for (const m of members) {
     let graded = 0;
     let sum = 0;
@@ -4927,10 +4910,10 @@ app.get('/api/teacher/classes/:id/homeworks/export.csv', auth('teacher'), asyncH
       sum += Number(sc);
       return `${Number(sc)}（${Number(sc) >= Number(h.pass_score) ? '及格' : '未及格'}）`;
     });
-    lines.push([m.name, m.email, ...cells, `${graded}/${hws.length}`, graded ? Math.round((sum / graded) * 10) / 10 : '—'].map(cell).join(','));
+    rows.push([m.name, m.email, ...cells, `${graded}/${hws.length}`, graded ? Math.round((sum / graded) * 10) / 10 : '—']);
   }
   const fn = `${own.cls.name}-作业成绩汇总.csv`;
-  sendCsvDownload(res, `class-${classId}-homework-scores.csv`, fn, lines);
+  sendCsvDownload(res, `class-${classId}-homework-scores.csv`, fn, rows);
 }));
 
 app.delete('/api/teacher/homeworks/:id', auth('teacher'), asyncH(async (req, res) => {

@@ -45,6 +45,14 @@
   const greeting = () => { const h = new Date().getHours(); return h < 6 ? '夜深了' : h < 9 ? '早上好' : h < 12 ? '上午好' : h < 14 ? '中午好' : h < 18 ? '下午好' : '晚上好'; };
   const todayText = () => { const d = new Date(); const w = ['日', '一', '二', '三', '四', '五', '六'][d.getDay()]; return `${d.getMonth() + 1} 月 ${d.getDate()} 日 · 星期${w}`; };
   const initial = (name) => (name || '?').trim().slice(0, 1).toUpperCase();
+  // 封面图加载失败时交给捕获阶段监听统一兜底（不再使用内联 onerror，兼容严格 CSP）
+  document.addEventListener('error', (e) => {
+    const img = e.target;
+    if (!img || !img.matches || !img.matches('img.course-cover-img')) return;
+    const box = img.closest('.course-cover');
+    if (box) box.classList.add('no-cover');
+    img.remove();
+  }, true);
 
   // ------------------------------------------------------------------ v0.0.12 工作区：分栏切换与卡片归位
   // 把模板里带 data-panel-card 的卡片按 order 归入对应面板，随后移除原网格容器；
@@ -908,7 +916,7 @@
             ${d.courses.length ? d.courses.map((c) => `
               <article class="course-card">
                 <div class="course-cover">
-                  ${c.coverUrl ? `<img src="${esc(c.coverUrl)}" alt="" onerror="this.closest('.course-cover').classList.add('no-cover'); this.remove()" />` : ''}
+                  ${c.coverUrl ? `<img src="${esc(c.coverUrl)}" alt="" class="course-cover-img" />` : ''}
                   <span class="tag">${c.is_required ? '必修' : '选修'}</span>
                   <span class="t ${c.coverUrl ? 'as-fallback' : ''}">${esc(c.title)}</span>
                 </div>
@@ -4186,7 +4194,7 @@
             ${d.courses.length ? d.courses.map((c) => `
               <div class="course-card" style="margin-bottom:14px">
                 <div class="course-cover" style="height:96px">
-                  ${c.coverUrl ? `<img src="${esc(c.coverUrl)}" alt="" onerror="this.closest('.course-cover').classList.add('no-cover'); this.remove()" />` : ''}
+                  ${c.coverUrl ? `<img src="${esc(c.coverUrl)}" alt="" class="course-cover-img" />` : ''}
                   <span class="t ${c.coverUrl ? 'as-fallback' : ''}">${esc(c.title)}</span>
                 </div>
                 <div class="course-body">
@@ -5067,77 +5075,52 @@
     return sameDay ? fmtClock(v) : `${d.getMonth() + 1}/${d.getDate()}`;
   }
 
-  // 轻量 Markdown 渲染：先转义再匹配，覆盖标题 / 列表 / 引用 / 代码 / 表格 / 加粗 / 行内代码。
+  // AI 回答 Markdown 渲染：marked（GFM 表格 / 代码块 / 列表）+ DOMPurify 清洗，自定义样式类名保持原界面
   function renderAiMarkdown(src) {
-    const inline = (s) => esc(s)
-      .replace(/`([^`]+)`/g, '<code>$1</code>')
-      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-      .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
-    const lines = String(src || '').replace(/\r\n?/g, '\n').split('\n');
-    let out = '';
-    let para = [];
-    const flushPara = () => {
-      if (!para.length) return;
-      out += `<p>${para.map(inline).join('<br/>')}</p>`;
-      para = [];
-    };
-    let i = 0;
-    while (i < lines.length) {
-      const line = lines[i];
-      if (/^\s*```/.test(line)) {
-        flushPara();
-        const lang = line.replace(/^\s*```/, '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
-        const buf = [];
-        i += 1;
-        while (i < lines.length && !/^\s*```/.test(lines[i])) { buf.push(lines[i]); i += 1; }
-        if (i < lines.length) i += 1;
-        out += `<pre class="ai-code"${lang ? ` data-lang="${esc(lang)}"` : ''}><code>${esc(buf.join('\n'))}</code></pre>`;
-        continue;
-      }
-      if (!line.trim()) { flushPara(); i += 1; continue; }
-      const hm = /^(#{1,4})\s+(.+)$/.exec(line);
-      if (hm) {
-        flushPara();
-        const lv = Math.min(4, hm[1].length + 1);
-        out += `<h${lv}>${inline(hm[2])}</h${lv}>`;
-        i += 1; continue;
-      }
-      if (/^\s*>\s?/.test(line)) {
-        flushPara();
-        const buf = [];
-        while (i < lines.length && /^\s*>\s?/.test(lines[i])) { buf.push(lines[i].replace(/^\s*>\s?/, '')); i += 1; }
-        out += `<blockquote>${buf.map(inline).join('<br/>')}</blockquote>`;
-        continue;
-      }
-      if (line.includes('|') && i + 1 < lines.length && /^\s*\|?[\s:|-]+\|[\s:|-]*$/.test(lines[i + 1])) {
-        flushPara();
-        const splitRow = (r) => r.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
-        const head = splitRow(line);
-        i += 2;
-        const rows = [];
-        while (i < lines.length && lines[i].includes('|') && lines[i].trim()) { rows.push(splitRow(lines[i])); i += 1; }
-        out += `<div class="ai-table-wrap"><table><thead><tr>${head.map((c) => `<th>${inline(c)}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${inline(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
-        continue;
-      }
-      if (/^\s*[-*+]\s+/.test(line)) {
-        flushPara();
-        const items = [];
-        while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) { items.push(lines[i].replace(/^\s*[-*+]\s+/, '')); i += 1; }
-        out += `<ul>${items.map((x) => `<li>${inline(x)}</li>`).join('')}</ul>`;
-        continue;
-      }
-      if (/^\s*\d+[.、]\s+/.test(line)) {
-        flushPara();
-        const items = [];
-        while (i < lines.length && /^\s*\d+[.、]\s+/.test(lines[i])) { items.push(lines[i].replace(/^\s*\d+[.、]\s+/, '')); i += 1; }
-        out += `<ol>${items.map((x) => `<li>${inline(x)}</li>`).join('')}</ol>`;
-        continue;
-      }
-      para.push(line);
-      i += 1;
+    const text = String(src || '');
+    if (!window.marked || !window.DOMPurify) {
+      return `<p>${esc(text).replace(/\r\n?/g, '\n').replace(/\n/g, '<br/>')}</p>`;
     }
-    flushPara();
-    return out || '<p></p>';
+    const renderer = new window.marked.Renderer();
+    // 与旧版安全边界一致：AI 回答里的原始 HTML 一律按文本转义，只允许 Markdown 生成的结构进入 DOMPurify
+    renderer.html = (token) => esc(String(token.text ?? token.raw ?? ''));
+    const raw = window.marked.parse(text, { gfm: true, breaks: true, renderer });
+    const clean = window.DOMPurify.sanitize(raw, {
+      USE_PROFILES: { html: true },
+      FORBID_TAGS: ['style', 'form', 'input', 'button', 'textarea', 'select', 'option', 'iframe', 'object', 'embed', 'link', 'meta'],
+      FORBID_ATTR: ['style'],
+    });
+    const tpl = document.createElement('template');
+    tpl.innerHTML = clean;
+    const retag = (from, to) => tpl.content.querySelectorAll(from).forEach((el) => {
+      const next = document.createElement(to);
+      next.innerHTML = el.innerHTML;
+      el.replaceWith(next);
+    });
+    // 对齐原有标题层级：`#` 对应 h2，`##` 对应 h3，`###/####` 对应 h4
+    retag('h3', 'h4');
+    retag('h2', 'h3');
+    retag('h1', 'h2');
+    retag('h5', 'h4');
+    retag('h6', 'h4');
+    tpl.content.querySelectorAll('pre').forEach((pre) => {
+      pre.classList.add('ai-code');
+      const code = pre.querySelector('code');
+      const langClass = code && Array.from(code.classList).find((c) => c.startsWith('language-'));
+      const lang = langClass ? langClass.slice(9).replace(/[^a-zA-Z0-9_-]/g, '') : '';
+      if (lang) pre.dataset.lang = lang;
+    });
+    tpl.content.querySelectorAll('a').forEach((a) => {
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+    });
+    tpl.content.querySelectorAll('table').forEach((table) => {
+      const wrap = document.createElement('div');
+      wrap.className = 'ai-table-wrap';
+      table.parentNode.insertBefore(wrap, table);
+      wrap.appendChild(table);
+    });
+    return tpl.innerHTML || '<p></p>';
   }
 
   function aiQuickPrompts() {
