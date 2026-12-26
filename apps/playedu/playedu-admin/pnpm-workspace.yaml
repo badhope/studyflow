@@ -1,3 +1,4 @@
+# MODIFIED: v0.0.2 本地直跑：允许 pnpm 11 执行 esbuild / @swc/core 构建脚本
 allowBuilds:
   esbuild: true
   '@swc/core': true

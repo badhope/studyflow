@@ -37,6 +37,12 @@ def main():
     sk_env = sk.get('environment', {})
     check('mysql:3306/surveyking' in str(sk_env.get('SPRING_DATASOURCE_URL', '')), 'SurveyKing 数据源指向 mysql:3306/surveyking')
     check(str(sk_env.get('SPRING_DATASOURCE_DRIVER_CLASS_NAME', '')) == 'com.mysql.cj.jdbc.Driver', 'SurveyKing 使用 MySQL 驱动')
+    kk_env = services.get('kkfileview', {}).get('environment', {})
+    kk_prohibit = str(kk_env.get('KK_PROHIBIT', ''))
+    m = re.search(r':-([^}]+)\}', kk_prohibit)
+    blocked = set((m.group(1) if m else kk_prohibit).split(','))
+    cad_types = ['dwg', 'dxf', 'dwf', 'iges', 'igs', 'dwt', 'dng', 'ifc', 'dwfx', 'stl', 'cf2', 'plt']
+    check(all(x in blocked for x in cad_types), 'kkFileView 默认通过 KK_PROHIBIT 禁用全部 CAD 扩展名（合规：未启用 aspose-cad 预览）')
     check('mysql' in (sk.get('depends_on') or {}), 'SurveyKing 依赖 MySQL 健康检查')
     check(gt.get('profiles') == ['tls'], 'gateway-tls 使用 tls profile')
     check(any('prod.conf.template' in str(v) and '/etc/nginx/templates/' in str(v) for v in gt.get('volumes', [])), 'gateway-tls 挂载生产 HTTPS 模板')
@@ -53,6 +59,7 @@ def main():
     env_txt = ENV_EXAMPLE.read_text()
     check('SITE_DOMAIN=' in env_txt and 'TLS_CERT_DIR=' in env_txt, '.env.example 含 SITE_DOMAIN / TLS_CERT_DIR')
     check(CERT_README.exists(), 'deploy/nginx/certs/README.md 存在')
+    check('KKFILEVIEW_PROHIBIT=' in env_txt and 'dwg' in env_txt and 'plt' in env_txt, '.env.example 含 KKFILEVIEW_PROHIBIT 默认禁用 CAD 扩展名')
 
     print('== 本地 nginx 渲染模板语法检查 ==')
     nginx = shutil.which('nginx')
@@ -79,10 +86,10 @@ http {{ include /etc/nginx/mime.types; access_log off; client_body_temp_path {td
     print('== Docker 运行时检查 ==')
     if not shutil.which('docker'):
         print('  SKIP 本机未安装 Docker，无法运行 docker compose config / 启动容器；请在部署主机执行：')
-        print('       docker compose -f deploy/docker-compose.yml --profile core --profile tls config -q')
-        print('       docker compose -f deploy/docker-compose.yml --profile core --profile tls up -d')
+        print('       docker compose -f deploy/docker-compose.yml --env-file deploy/.env.example --profile core --profile live --profile tls config -q')
+        print('       docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d')
     else:
-        r = subprocess.run(['docker','compose','-f',str(COMPOSE),'--profile','core','--profile','tls','config','-q'], capture_output=True, text=True)
+        r = subprocess.run(['docker','compose','-f',str(COMPOSE),'--env-file',str(ENV_EXAMPLE),'--profile','core','--profile','live','--profile','tls','config','-q'], capture_output=True, text=True)
         check(r.returncode == 0, 'docker compose config -q 通过')
         if r.returncode != 0: print((r.stderr or r.stdout)[-600:])
 

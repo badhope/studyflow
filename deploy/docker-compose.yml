@@ -220,6 +220,8 @@ services:
     environment:
       TZ: ${TZ:-Asia/Shanghai}
       KK_BASE_URL: ${KKFILEVIEW_BASE_URL:-http://localhost:8012}
+      # 合规：默认禁用 CAD 预览（kkFileView 4.1.0 默认走 aspose-cad，商用需授权）；已购授权可覆写 KKFILEVIEW_PROHIBIT 去掉 CAD 扩展名
+      KK_PROHIBIT: ${KKFILEVIEW_PROHIBIT:-exe,dll,dat,dwg,dxf,dwf,iges,igs,dwt,dng,ifc,dwfx,stl,cf2,plt}
     ports:
       - "${KKFILEVIEW_PORT:-8012}:8012"
     logging: *default-logging

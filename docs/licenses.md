@@ -1,6 +1,6 @@
 # 许可证台账（逐个核对仓库内 LICENSE 文件）
 
-> 核验时间：2026-12-24。以下结论基于克隆下来的上游源码原始 LICENSE 文件与 README 附加条款，仅作工程记录，不构成法律意见；正式对外商用前建议法务复核。
+> 核验时间：2026-12-24；合规清单逐项复核：2026-12-26（v0.1.4，证据见 `docs/v014-license-compliance.md`）。以下结论基于克隆下来的上游源码原始 LICENSE 文件与 README 附加条款，仅作工程记录，不构成法律意见；正式对外商用前建议法务复核。
 
 ## 可闭源商用（宽松许可）
 
@@ -8,7 +8,7 @@
 |---|---|---|---|---|---|
 | PlayEdu | `apps/playedu` | gitee.com/playeduxyz/playedu | `1d4b22d`（2026-10-11） | Apache-2.0 | 可闭源商用。README「使用须知」额外要求：① 保留版权与开源说明文件；② 页面与代码中必须保留 “Designed By PlayEdu” 版权标识和官网链接；③ 每次修改需在代码中加备注记录改了什么 |
 | SurveyKing 卷王 | `apps/surveyking` | gitee.com/surveyking/surveyking | `d7f3b00`（2026-08-26） | MIT | 可闭源商用，保留版权与许可声明即可 |
-| kkFileView | `apps/kkfileview` | gitee.com/kekingcn/file-online-preview | `3b82689`（2026-10-08） | Apache-2.0 | 可闭源商用。注意：CAD 预览依赖 `aspose-cad` 测试版，商用需自行购买授权或关闭 CAD 预览；bpmn 预览组件保留水印 |
+| kkFileView | `apps/kkfileview` | gitee.com/kekingcn/file-online-preview | `3b82689`（2026-10-08） | Apache-2.0 | 可闭源商用。注意：CAD 预览依赖 `aspose-cad` 测试版，商用需自行购买授权或关闭 CAD 预览；v0.1.4 起 compose 默认通过 `KK_PROHIBIT` 禁用全部 CAD 扩展名（`dwg/dxf/dwf/iges/igs/dwt/dng/ifc/dwfx/stl/cf2/plt`），bpmn 预览组件保留水印 |
 | SRS | `apps/srs` | gitee.com/ossrs/srs | `846bc13`（2025-09-18） | MIT | 可闭源商用；部分第三方依赖按各自协议 |
 | LiveKit | `apps/livekit` | github.com/livekit/livekit | `98929e9`（2026-12-23） | Apache-2.0 | 可闭源商用，保留 LICENSE 与 NOTICE |
 | RAGFlow | `apps/ragflow` | gitee.com/infiniflow/ragflow | `149f743`（2026-12-23） | Apache-2.0 | 可闭源商用，保留版权与许可声明 |
@@ -45,11 +45,11 @@
 
 ## 合规检查清单（交付前逐项过）
 
-- [ ] `apps/playedu` 未删除 / 未篡改任何版权标识、官网链接与 LICENSE
-- [ ] 对 `apps/playedu` 的每处改动都在代码中写了修改备注（可在文件头加 `// MODIFIED: 原因`）
-- [ ] `apps/livekit` 的 `NOTICE` 文件保留
-- [ ] kkFileView 未启用 CAD 预览（或已自购 aspose-cad 授权）
-- [ ] 所有上游仓库的 LICENSE 文件随源码一起保留
-- [ ] 对外产品未移除 SurveyKing / PlayEdu 的版权与许可声明
-- [ ] `apps/ai-engine/LICENSE` 与 `NOTICE` 随源码保留；重构实现保留 SciFlow 原版权与来源说明
-- [ ] `integration/web/vendor/` 下 `marked.LICENSE`、`DOMPurify.LICENSE`、`dayjs.LICENSE`、`eventsource-parser/LICENSE` 随前端保留；`integration/server/package-lock.json` 与 `apps/ai-engine/package-lock.json` 随仓库保留
+- [x] `apps/playedu` 未删除 / 未篡改任何版权标识、官网链接与 LICENSE
+- [x] 对 `apps/playedu` 的每处改动都在代码中写了修改备注（可在文件头加 `// MODIFIED: 原因`）
+- [x] `apps/livekit` 的 `NOTICE` 文件保留
+- [x] kkFileView 未启用 CAD 预览（或已自购 aspose-cad 授权）
+- [x] 所有上游仓库的 LICENSE 文件随源码一起保留
+- [x] 对外产品未移除 SurveyKing / PlayEdu 的版权与许可声明
+- [x] `apps/ai-engine/LICENSE` 与 `NOTICE` 随源码保留；重构实现保留 SciFlow 原版权与来源说明
+- [x] `integration/web/vendor/` 下 `marked.LICENSE`、`DOMPurify.LICENSE`、`dayjs.LICENSE`、`eventsource-parser/LICENSE` 随前端保留；`integration/server/package-lock.json` 与 `apps/ai-engine/package-lock.json` 随仓库保留

@@ -59,8 +59,9 @@ studyflow/
 │   ├── v011-ecosystem-replace.md # v0.1.1 外部生态替换（marked + DOMPurify / helmet / csv-stringify / cookie / content-disposition）与全站复查验收记录
 │   ├── v012-deep-ecosystem.md # v0.1.2 深度生态替换（JWT / dayjs / geolib / seedrandom / eventsource-parser / sanitize-filename / compression / rate-limit）验收记录
 │   ├── v013-fresh-schema.md # v0.1.3 全新 schema 重建、旧兼容彻底删除与全站补丁验收记录
+│   ├── v014-license-compliance.md # v0.1.4 许可证合规清单收口、PlayEdu 备注补齐与 kkFileView CAD 默认禁用
 │   └── screenshots/          # 验收截图（网关 / 管理后台 / PC / H5 / SurveyKing / 工作台 / AI 助手）
-├── integration/              # 自研教学薄层（v0.1.3 全新 schema 重建 + 旧兼容彻底删除 + 全站补丁；v0.1.2 深度生态替换（JWT / dayjs / geolib / seedrandom / eventsource-parser / sanitize-filename / compression / rate-limit）；v0.1.1 外部生态替换（marked + DOMPurify / helmet / csv-stringify / cookie / content-disposition）；v0.1.0 全面检查与体验优化（CSV 导出合并 / 安全响应头 / 常量去重 / 字号与触控 / 助手欢迎区减负）；v0.0.30 题库难度标注 + 正式考试抽题按知识点 / 难度筛选；v0.0.29 AI 自定义出题扩展到编程题，生成正式考试草稿；v0.0.28 编程题代码沙箱自动评测（Python / JS / C / C++ + 测试用例）；v0.0.27 教师 AI 评语模板支持条件分段；v0.0.26 随堂测验扩展到填空 / 计算，AI 自定义出题同步支持；含 v0.0.25 审计收口、v0.0.24 正式考试新题型与 v0.0.23 错题闭环）：统一登录 / 班级 / 任务点 / 签到 / 随机分组 / 随堂测验 2.0（含逐题正确率分析）/ 作业（含附件、批量评分、成绩汇总 CSV）/ 投票（含匿名）/ 讨论 / 抢答 / 正式考试（SurveyKing + 编程题代码沙箱自动评测 + 简答 / 人工阅卷编程题 + 题库选题与随机抽题 + 多次作答取最高 + 选项按次乱序 + 跨考试成绩汇总 CSV）/ 切屏监测 / 学情预警与站内提醒 / 学员错题本（知识点归类 + 已掌握标记 + 重练组卷 / 在线判分 / CSV 导出 + 手动移除 + 薄弱知识点趋势）/ 课堂投屏 / 学习不通 AI 助手（会话 + 学情上下文 + SSE 代理 + 提醒 / 批量评分（含条件分段评语模板）/ 题库或自定义出题（含编程题正式考试草稿）动作提案，教师确认后执行）
+├── integration/              # 自研教学薄层（v0.1.4 许可证合规收口 + CAD 默认禁用；v0.1.3 全新 schema 重建 + 旧兼容彻底删除 + 全站补丁；v0.1.2 深度生态替换（JWT / dayjs / geolib / seedrandom / eventsource-parser / sanitize-filename / compression / rate-limit）；v0.1.1 外部生态替换（marked + DOMPurify / helmet / csv-stringify / cookie / content-disposition）；v0.1.0 全面检查与体验优化（CSV 导出合并 / 安全响应头 / 常量去重 / 字号与触控 / 助手欢迎区减负）；v0.0.30 题库难度标注 + 正式考试抽题按知识点 / 难度筛选；v0.0.29 AI 自定义出题扩展到编程题，生成正式考试草稿；v0.0.28 编程题代码沙箱自动评测（Python / JS / C / C++ + 测试用例）；v0.0.27 教师 AI 评语模板支持条件分段；v0.0.26 随堂测验扩展到填空 / 计算，AI 自定义出题同步支持；含 v0.0.25 审计收口、v0.0.24 正式考试新题型与 v0.0.23 错题闭环）：统一登录 / 班级 / 任务点 / 签到 / 随机分组 / 随堂测验 2.0（含逐题正确率分析）/ 作业（含附件、批量评分、成绩汇总 CSV）/ 投票（含匿名）/ 讨论 / 抢答 / 正式考试（SurveyKing + 编程题代码沙箱自动评测 + 简答 / 人工阅卷编程题 + 题库选题与随机抽题 + 多次作答取最高 + 选项按次乱序 + 跨考试成绩汇总 CSV）/ 切屏监测 / 学情预警与站内提醒 / 学员错题本（知识点归类 + 已掌握标记 + 重练组卷 / 在线判分 / CSV 导出 + 手动移除 + 薄弱知识点趋势）/ 课堂投屏 / 学习不通 AI 助手（会话 + 学情上下文 + SSE 代理 + 提醒 / 批量评分（含条件分段评语模板）/ 题库或自定义出题（含编程题正式考试草稿）动作提案，教师确认后执行）
 │   ├── server/               # Node 22 + Express + MySQL 服务（端口 9705，含 Dockerfile）
 │   └── web/                  # 无构建单页前端「学习不通 · AI 学习工作台」
 ├── scripts/
@@ -296,11 +297,17 @@ AI 助手默认以**本地演示模式**（`AI_MOCK=1`）启动，无需模型 K
   - [x] 删除旧接口兼容：测验不再回退旧 `integration_quiz_submission`、教师阅卷只接受 `attemptId`（旧 `userId` 载荷 400）、任务点只读规范 camelCase 字段、静态前端只保留 hash 入口 `/`；清理旧 `xuexitong` 命名（compose 项目名 / 默认密钥 / S3 临时目录 / 本地目录与文档统一 `studyflow`）
   - [x] 完整策略补丁：生产环境 `SESSION_SECRET` 强校验、compose 强制填写密钥、`/api/*` 统一 JSON 404、非法 JSON 400 / 请求过大 413、hub `SIGTERM/SIGINT` 优雅退出、`/api/health` 返回 `schemaVersion`
   - [x] 验收：全新空库 33 张表安装成功、旧结构启动 exit 1、生产弱密钥 exit 1、本地数据 1223 行恢复且新列 / 基线校验通过、接口契约与五条 CSV / 真实 AI 全链路 / 桌面 + 手机 18 页巡检 / 引擎单测 12 / 12 / 静态预检全部通过；无新增依赖与环境变量
-- [ ] 部署主机运行时实测：在安装 Docker 的部署主机执行 compose（含 RustFS、kkFileView / SRS / LiveKit / RAGFlow / ruoyi-vue-pro），绑定真实公网域名并签发 HTTPS 证书上线（本机无 Docker 与公网域名；静态预检、本地 MySQL SurveyKing、本地 HTTPS、备份恢复均已实测）
+- [x] **v0.1.4 许可证合规清单收口与 kkFileView CAD 默认禁用**（2026-12-26，见 `docs/v014-license-compliance.md`）：
+  - [x] 逐项复核 `docs/licenses.md` 的 8 项合规清单并全部勾选：7 个上游 LICENSE、LiveKit NOTICE、ai-engine LICENSE/NOTICE、4 个前端 vendor LICENSE、两份 package-lock 均在仓库；PlayEdu 版权页/页脚与 SurveyKing 版权页未移除
+  - [x] 补齐 `apps/playedu` 4 处本地构建改动的 `MODIFIED` 备注（3 个 `pnpm-workspace.yaml` + `vite.local.config.ts`，均为构建兼容而非业务代码改动）
+  - [x] 合规修复：kkFileView 4.1.0 默认 `cad.conversionmodule=1` 会走 aspose-cad 商用授权组件；compose 与 `.env.example` 新增 `KK_PROHIBIT` 默认禁用全部 CAD 扩展名（`dwg/dxf/dwf/iges/igs/dwt/dng/ifc/dwfx/stl/cf2/plt`，并保留默认 `exe/dll/dat`），`DownloadUtils` 会在下载/预览前拦截；已购授权可显式覆写该变量
+  - [x] 部署预检补强：`scripts/verify-docker-deploy.py` 新增 CAD 禁用断言、`.env.example` 断言，并用 `--env-file deploy/.env.example --profile core --profile live --profile tls config -q` 校验完整 compose 配置；版本号统一 `0.1.4`
+  - [x] 部署运行时尝试：本机便携安装 Docker 29.10.2 + Compose v5.8.1，守护进程在 `vfs + 无桥接` 下可启动，但当前沙箱缺少 network namespace 权限，容器启动失败（`failed to enter network namespace: operation not permitted`）；已纳管服务器（HK / 上海等）只读探测均未安装 Docker，因此「部署主机运行时实测 + 真实公网域名 HTTPS 上线」仍需一台可运行 Docker 的部署主机
+- [ ] 部署主机运行时实测：在安装 Docker 的部署主机执行 compose（core 含 RustFS / kkFileView，`live` 含 SRS / LiveKit；RAGFlow、ruoyi-vue-pro 按 runbook 各自官方 compose 单独启动），绑定真实公网域名并签发 HTTPS 证书上线（2026-12-26 本机已用 Docker 29.10.2 + Compose v5.8.1 验证 `compose config`；守护进程可在 `vfs + --iptables=false --bridge=none` 启动，但沙箱无 network namespace 权限，容器启动报 `failed to enter network namespace: operation not permitted`；只读抽查香港 / 上海服务器均未装 Docker（未改动其它生产服务器）；静态预检、本地 MySQL SurveyKing、本地 HTTPS、备份恢复均已实测）
 
 ## 关键约束（来自许可证）
 
 - PlayEdu：必须保留 “Designed By PlayEdu” 版权标识与官网链接；每处修改在代码中加备注
-- kkFileView：不要启用 CAD 预览（aspose-cad 需自购授权），或已购授权
+- kkFileView：不要启用 CAD 预览（aspose-cad 需自购授权），或已购授权；v0.1.4 起 compose / `.env.example` 默认通过 `KK_PROHIBIT` 禁用全部 CAD 扩展名
 - LiveKit：保留 `NOTICE`
 - 所有上游的 LICENSE 文件不得删除
