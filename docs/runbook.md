@@ -337,3 +337,12 @@ v0.3.0 教师首页课程中心改版：教师登录后的首页改为学习通�
 - **前端**：教师班级页「课堂互动」与学员班级页「课堂互动」新增班级群聊卡片（3 秒轮询，隐藏页签不轮询不写已读）；首页未读提醒与 `?tab=interact&focus=chat` 深链；资源中心 `#/resources` 增加分类筛选与关键词搜索（4 类 23 个官方入口）。
 - **PWA**：`/sw.js` 仅缓存同源静态壳资源，`/api/` 与 `/download/` 不缓存；`index.html` 加 iOS 主屏幕 meta，manifest 加 3 个快捷方式；HTTPS 下浏览器自动注册 Service Worker，离线时回退 `index.html`。
 - **验收**：`docs/v050-chat-pwa-resources.md`；线上 `GET /api/health` 返回 `0.5.0` / `schemaVersion 1`。
+
+### 8.6 v0.6.0 内置课程中心
+
+- **入口**：`https://study.badhope.top/#/learn`（游客免登录）；登录后全局顶栏「内置课程」、教师首页侧栏 / 手机账号抽屉「内置课程中心」、学员首页快捷入口；登录页提供「不登录先逛逛内置课程 →」。
+- **内容**：`integration/web/builtin-courses.js` 本地打包 3 门 10 节原创图文课（Python 零基础起步 4 节 / 用 AI 学会学习 3 节 / 数据分析第一课 3 节），每节含正文、示例代码、关键点和 2 道即时自测。
+- **进度**：保存在浏览器 `localStorage`，键为 `studyflow_builtin_progress_v1_<role>_<id>`（游客为 `_guest`）；不写入服务端，不新增数据库表。
+- **AI 联动**：登录后每节「问 AI 助教这一课 →」通过 `sessionStorage('studyflow_ai_prefill')` 把课程名、节名、关键点带入助手输入框。
+- **PWA**：Service Worker 缓存升级 `studyflow-v0.6.0-1` 并预缓存 `/builtin-courses.js`；manifest 增加「内置课程」快捷方式。
+- **验收**：`docs/v060-builtin-courses.md`；线上 `GET /api/health` 返回 `0.6.0` / `schemaVersion 1`。

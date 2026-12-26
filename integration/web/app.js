@@ -1,5 +1,6 @@
 /* 学习不通 · AI 学习工作台 前端（无构建，原生 ES Module + 本地 vendor 库） */
 import { createParser as createSseParser } from './vendor/eventsource-parser/index.js';
+import { BUILTIN_COURSES } from './builtin-courses.js';
 (() => {
   'use strict';
   if (window.dayjs && window.dayjs_plugin_utc) window.dayjs.extend(window.dayjs_plugin_utc);
@@ -346,6 +347,7 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
           </div>
         </div>
         <div class="topbar-spacer"></div>
+        <a class="link-btn" href="#/learn"${location.hash.startsWith('#/learn') ? ' aria-current="page"' : ''}>内置课程</a>
         <a class="link-btn" href="#/resources"${location.hash === '#/resources' ? ' aria-current="page"' : ''}>资源中心</a>
         <a class="link-btn assistant-link" href="#/assistant"${location.hash.startsWith('#/assistant') ? ' aria-current="page"' : ''}><span class="assistant-full">AI 助手</span><span class="assistant-short">AI</span></a>
         <a class="link-btn" href="${esc(state.links.pc)}" target="_blank" rel="noopener">学习端 ↗</a>
@@ -599,12 +601,19 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
   async function copyText(text, okMsg = '已复制') {
     const val = String(text || '');
     if (!val) return;
+    const legacyCopy = () => {
+      const ta = document.createElement('textarea');
+      ta.value = val; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      let ok = false;
+      try { ok = document.execCommand('copy'); } finally { ta.remove(); }
+      if (!ok) throw new Error('copy failed');
+    };
     try {
-      if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(val);
-      else {
-        const ta = document.createElement('textarea');
-        ta.value = val; ta.style.position = 'fixed'; ta.style.opacity = '0';
-        document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
+      if (navigator.clipboard && window.isSecureContext) {
+        try { await navigator.clipboard.writeText(val); } catch { legacyCopy(); }
+      } else {
+        legacyCopy();
       }
       toast(okMsg, 'ok');
     } catch { toast(val, ''); }
@@ -840,6 +849,8 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
             </div>
           </div>
           <div class="topbar-spacer"></div>
+          <a class="link-btn" href="#/learn">内置课程</a>
+          <a class="link-btn" href="#/resources" aria-current="page">资源中心</a>
           <a class="link-btn" href="#/">登录</a>
         </div>
       </header>`;
@@ -916,6 +927,242 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
     }
   }
 
+  // ------------------------------------------------------------------ v0.6.0 内置课程中心
+  const learnStoreKey = () => `studyflow_builtin_progress_v1_${state.me ? `${state.me.role}_${state.me.id}` : 'guest'}`;
+  function readLearnProgress() {
+    try { return JSON.parse(localStorage.getItem(learnStoreKey()) || '{}') || {}; } catch { return {}; }
+  }
+  function writeLearnProgress(all) {
+    try { localStorage.setItem(learnStoreKey(), JSON.stringify(all)); } catch { /* 隐私模式下只保留当前页状态 */ }
+  }
+  function courseDoneIndexes(course) {
+    const all = readLearnProgress();
+    const raw = all[course.id] && Array.isArray(all[course.id].done) ? all[course.id].done : [];
+    return [...new Set(raw.map(Number).filter((i) => Number.isInteger(i) && i >= 0 && i < course.lessons.length))].sort((a, b) => a - b);
+  }
+  function setLessonDone(courseId, idx, done = true) {
+    const all = readLearnProgress();
+    const rec = all[courseId] && Array.isArray(all[courseId].done) ? all[courseId].done.map(Number) : [];
+    const set = new Set(rec);
+    if (done) set.add(Number(idx)); else set.delete(Number(idx));
+    all[courseId] = { ...(all[courseId] || {}), done: [...set].filter((i) => Number.isInteger(i) && i >= 0).sort((a, b) => a - b), last: Number(idx) };
+    writeLearnProgress(all);
+  }
+  function learnInline(text) {
+    return esc(text).replace(/`([^`]+)`/g, '<code>$1</code>');
+  }
+  function learnPublicHeader() {
+    return `<header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand" id="brand-public">
+          <div class="brand-mark">学</div>
+          <div><div class="brand-name">学习不通</div><div class="brand-sub">AI Learning Workspace</div></div>
+        </div>
+        <div class="topbar-spacer"></div>
+        <a class="link-btn" href="#/learn" aria-current="page">内置课程</a>
+        <a class="link-btn" href="#/resources">资源中心</a>
+        <a class="link-btn" href="#/">登录</a>
+      </div>
+    </header>`;
+  }
+  function learnHeader() { return state.me ? topbar() : learnPublicHeader(); }
+  function bindLearnHeader() {
+    if (state.me) { bindTopbar(); return; }
+    const b = $('#brand-public');
+    if (b) b.addEventListener('click', () => { location.hash = '#/'; });
+  }
+  function renderLearnHome() {
+    const totalLessons = BUILTIN_COURSES.reduce((n, c) => n + c.lessons.length, 0);
+    const doneTotal = BUILTIN_COURSES.reduce((n, c) => n + courseDoneIndexes(c).length, 0);
+    const isTeacher = state.me && state.me.role === 'teacher';
+    appEl.innerHTML = `
+      ${learnHeader()}
+      <main class="page learn-page">
+        <div class="hero">
+          <div>
+            <div class="eyebrow">内置课程中心 · 打开就能学</div>
+            <h1>先学一点真东西</h1>
+            <p class="sub">3 门原创短课、10 节内容：Python 入门、AI 学习法与数据分析常识。每节 6–9 分钟，带可运行示例和即时自测；学习进度自动保存在当前浏览器。</p>
+          </div>
+          <div class="hero-actions">
+            ${state.me
+              ? (isTeacher ? `<a class="btn primary" href="#/teacher">回到教学首页 →</a>` : `<a class="btn primary" href="#/student">回到学员首页 →</a><a class="btn" href="#/assistant">问 AI 助教 →</a>`)
+              : `<a class="btn primary" href="#/">登录学习不通 →</a><a class="btn" href="#/resources">开放资源中心 →</a>`}
+          </div>
+        </div>
+        <div class="learn-overview">
+          <span><b>${BUILTIN_COURSES.length}</b> 门原创短课</span><i></i>
+          <span><b>${totalLessons}</b> 节图文 + 练习</span><i></i>
+          <span><b>${doneTotal}</b> 节已学完</span>
+          ${state.me ? '' : '<em>游客也能直接学，记在本机；登录后按账号单独记进度</em>'}
+        </div>
+        <div class="learn-grid">
+          ${BUILTIN_COURSES.map((c, ci) => {
+            const done = courseDoneIndexes(c).length;
+            const pct = Math.round((done / c.lessons.length) * 100);
+            return `<a class="learn-course-card tone-${ci % 3}" href="#/learn/${c.id}">
+              <div class="learn-card-top"><span class="tag teal">${esc(c.tag)}</span><span class="learn-level">${esc(c.level)} · ${c.lessons.length} 节 · 约 ${c.minutes} 分钟</span></div>
+              <h2>${esc(c.title)}</h2>
+              <p class="learn-card-sub">${esc(c.subtitle)}</p>
+              <p class="learn-card-summary">${esc(c.summary)}</p>
+              <div class="learn-card-progress">
+                <div class="bar-row"><div class="bar"><i style="width:${pct}%"></i></div><span class="pct">${done} / ${c.lessons.length}</span></div>
+                <span class="learn-go">${done === 0 ? '开始学习 →' : done === c.lessons.length ? '已学完 · 再复习 →' : '继续学习 →'}</span>
+              </div>
+            </a>`;
+          }).join('')}
+        </div>
+        <div class="card res-note"><b>怎么学更有效</b><p class="small muted" style="margin-top:6px">每节先读正文与代码示例，再做小测，最后点「学完这一节」；建议隔天回来重做一次自测。登录后可以让 AI 助教围绕这一课继续解释、出变式题或检查你的理解。</p></div>
+      </main>`;
+    bindLearnHeader();
+  }
+  function renderLearnCourse(course) {
+    const done = courseDoneIndexes(course);
+    const doneSet = new Set(done);
+    const pct = Math.round((done.length / course.lessons.length) * 100);
+    const nextIdx = course.lessons.findIndex((_, i) => !doneSet.has(i));
+    const startIdx = nextIdx >= 0 ? nextIdx : 0;
+    appEl.innerHTML = `
+      ${learnHeader()}
+      <main class="page learn-page">
+        <a class="back-link" href="#/learn">← 全部内置课程</a>
+        <div class="hero learn-course-hero">
+          <div>
+            <div class="eyebrow">${esc(course.tag)} · ${esc(course.level)} · 约 ${course.minutes} 分钟</div>
+            <h1>${esc(course.title)}</h1>
+            <p class="sub">${esc(course.subtitle)}</p>
+          </div>
+          <div class="hero-actions"><a class="btn primary" id="learn-continue-btn" href="#/learn/${course.id}/${startIdx}">${done.length ? '继续学习 →' : '从第一课开始 →'}</a></div>
+        </div>
+        <div class="card learn-course-intro">
+          <p>${esc(course.summary)}</p>
+          <div class="bar-row" style="margin-top:14px"><div class="bar"><i style="width:${pct}%"></i></div><span class="pct">${done.length} / ${course.lessons.length} 已学完</span></div>
+        </div>
+        <div class="learn-lesson-list">
+          ${course.lessons.map((l, i) => `<a class="learn-lesson-row${doneSet.has(i) ? ' done' : ''}" href="#/learn/${course.id}/${i}">
+            <span class="learn-lesson-num">${doneSet.has(i) ? '✓' : i + 1}</span>
+            <span class="learn-lesson-main"><b>第 ${i + 1} 课 · ${esc(l.title)}</b><small>${esc(l.intro)}</small></span>
+            <span class="learn-lesson-meta">${l.minutes} 分钟${doneSet.has(i) ? ' · 已学完' : ''} →</span>
+          </a>`).join('')}
+        </div>
+        <div class="card res-note"><b>想换个方式学？</b><p class="small muted" style="margin-top:6px">${state.me ? '<button type="button" class="link-btn" id="learn-course-ask" style="padding:0;min-height:0;color:var(--primary);font-weight:600">让 AI 助教帮我规划这门课的学习顺序 →</button>' : '登录后可以让 AI 助教围绕课程出题、解释难点。'}</p></div>
+      </main>`;
+    bindLearnHeader();
+    const ask = $('#learn-course-ask');
+    if (ask) ask.addEventListener('click', () => {
+      try { sessionStorage.setItem('studyflow_ai_prefill', `请帮我安排内置课程「${course.title}」的学习顺序，并告诉我每天 20 分钟该怎么学。`); } catch { /* ignore */ }
+      location.hash = '#/assistant';
+    });
+  }
+  function renderLearnLesson(course, idx) {
+    const lesson = course.lessons[idx];
+    if (!lesson) return renderLearnCourse(course);
+    const done = courseDoneIndexes(course);
+    const doneSet = new Set(done);
+    const isDone = doneSet.has(idx);
+    const prevIdx = idx > 0 ? idx - 1 : null;
+    const nextIdx = idx < course.lessons.length - 1 ? idx + 1 : null;
+    const pct = Math.round((done.length / course.lessons.length) * 100);
+    appEl.innerHTML = `
+      ${learnHeader()}
+      <main class="page learn-page learn-reader-page">
+        <div class="learn-crumb"><a class="back-link" href="#/learn/${course.id}">← ${esc(course.title)}</a><span>第 ${idx + 1} / ${course.lessons.length} 课</span></div>
+        <div class="learn-progress-line"><div class="bar"><i style="width:${pct}%"></i></div><span>${done.length} / ${course.lessons.length} 已学完</span></div>
+        <header class="learn-reader-head">
+          <div class="eyebrow">第 ${idx + 1} 课 · 约 ${lesson.minutes} 分钟</div>
+          <h1>${esc(lesson.title)}</h1>
+          <p class="sub">${esc(lesson.intro)}</p>
+        </header>
+        <article class="learn-article">
+          ${lesson.sections.map((sec) => `<section class="learn-section">
+            <h2>${esc(sec.heading)}</h2>
+            ${(sec.paragraphs || []).map((p) => `<p>${learnInline(p)}</p>`).join('')}
+            ${sec.bullets && sec.bullets.length ? `<ul>${sec.bullets.map((b) => `<li>${learnInline(b)}</li>`).join('')}</ul>` : ''}
+            ${sec.code ? `<div class="learn-code"><div class="learn-code-head"><span>示例代码</span><button type="button" data-learn-copy="${esc(sec.code)}">复制代码</button></div><pre><code>${esc(sec.code)}</code></pre></div>` : ''}
+          </section>`).join('')}
+        </article>
+        <section class="card learn-keypoints">
+          <div class="eyebrow">这一节记住三件事</div>
+          <ul>${lesson.keyPoints.map((k) => `<li>${learnInline(k)}</li>`).join('')}</ul>
+        </section>
+        <section class="learn-quiz" aria-label="随堂自测">
+          <div class="learn-quiz-head"><div><div class="eyebrow">随堂自测</div><h2>先想一想，再点选项</h2></div><span class="learn-quiz-hint" id="learn-quiz-state">共 ${lesson.quiz.length} 题</span></div>
+          ${lesson.quiz.map((q, qi) => `<div class="card learn-quiz-card" data-quiz-card="${qi}">
+            <div class="learn-quiz-q"><span>${qi + 1}</span><b>${learnInline(q.q)}</b></div>
+            <div class="learn-quiz-options">${q.options.map((opt, oi) => `<button type="button" class="learn-option" data-quiz-opt="${oi}">${String.fromCharCode(65 + oi)}. ${learnInline(opt)}</button>`).join('')}</div>
+            <div class="learn-quiz-explain" hidden></div>
+          </div>`).join('')}
+        </section>
+        <div class="learn-reader-actions">
+          <div class="learn-reader-nav">
+            ${prevIdx == null ? '<span></span>' : `<a class="btn" href="#/learn/${course.id}/${prevIdx}">← 上一节</a>`}
+            ${nextIdx == null ? '' : `<a class="btn" href="#/learn/${course.id}/${nextIdx}">下一节 →</a>`}
+          </div>
+          <div class="learn-reader-main-actions">
+            ${state.me ? `<button type="button" class="btn" id="learn-ask-btn">问 AI 助教这一课 →</button>` : `<a class="btn" href="#/">登录后问 AI 助教 →</a>`}
+            <button type="button" class="btn primary${isDone ? ' is-done' : ''}" id="learn-complete-btn" data-lesson-idx="${idx}">${isDone ? '✓ 已学完（点击可取消）' : `学完这一节${nextIdx == null ? '，完成本课' : ''} →`}</button>
+          </div>
+        </div>
+      </main>`;
+    bindLearnHeader();
+
+    // 自测：答对高亮，答错提示再想想，并显示解析
+    let solved = 0;
+    $$('.learn-quiz-card', appEl).forEach((card, qi) => {
+      const q = lesson.quiz[qi];
+      const opts = $$('.learn-option', card);
+      const explain = $('.learn-quiz-explain', card);
+      let done = false;
+      opts.forEach((btn, oi) => btn.addEventListener('click', () => {
+        if (done) return;
+        if (oi === q.answer) {
+          done = true; solved += 1;
+          opts.forEach((b, bi) => { b.disabled = true; if (bi === q.answer) b.classList.add('correct'); });
+          explain.hidden = false;
+          explain.className = 'learn-quiz-explain correct';
+          explain.innerHTML = `<b>答对了。</b>${esc(q.explain)}`;
+          const st = $('#learn-quiz-state'); if (st) st.textContent = `已答对 ${solved} / ${lesson.quiz.length}`;
+        } else {
+          btn.classList.add('wrong');
+          explain.hidden = false;
+          explain.className = 'learn-quiz-explain';
+          explain.innerHTML = '<b>再想一想。</b>换个选项试试，答对后会显示解析。';
+        }
+      }));
+    });
+
+    $$('[data-learn-copy]', appEl).forEach((b) => b.addEventListener('click', () => copyText(b.dataset.learnCopy, '代码已复制')));
+    const ask = $('#learn-ask-btn');
+    if (ask) ask.addEventListener('click', () => {
+      try {
+        sessionStorage.setItem('studyflow_ai_prefill', `请用更通俗的话帮我复习内置课程「${course.title}」第 ${idx + 1} 课「${lesson.title}」，重点讲：${lesson.keyPoints.join('；')}。最后出 2 道练习题，先别给答案。`);
+      } catch { /* ignore */ }
+      location.hash = '#/assistant';
+    });
+    const completeBtn = $('#learn-complete-btn');
+    if (completeBtn) completeBtn.addEventListener('click', () => {
+      const nowDone = !doneSet.has(idx);
+      setLessonDone(course.id, idx, nowDone);
+      toast(nowDone ? (nextIdx == null ? '这门课已学完，真不错！' : '已标记学完，继续下一节') : '已取消这一节的完成标记', 'ok');
+      if (nowDone && nextIdx != null) { location.hash = `#/learn/${course.id}/${nextIdx}`; }
+      else renderLearnPage(course.id, idx, true);
+    });
+  }
+  function renderLearnPage(courseId = '', lessonIdx = '') {
+    clearTimer();
+    window.scrollTo(0, 0);
+    if (!courseId) { renderLearnHome(); return; }
+    const course = BUILTIN_COURSES.find((c) => c.id === courseId);
+    if (!course) {
+      appEl.innerHTML = `${learnHeader()}<main class="page learn-page"><a class="back-link" href="#/learn">← 全部内置课程</a><div class="card"><div class="empty"><div class="big">◌</div>没有找到这门内置课程</div></div></main>`;
+      bindLearnHeader(); return;
+    }
+    if (lessonIdx === '' || lessonIdx == null) { renderLearnCourse(course); return; }
+    const idx = Number(lessonIdx);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= course.lessons.length) { renderLearnCourse(course); return; }
+    renderLearnLesson(course, idx);
+  }
+
   async function renderLivePage(id) {
     clearTimer();
     appEl.innerHTML = `<div class="live-public-wrap"><div class="live-public-card"><div class="empty">正在进入直播课堂…</div></div></div>`;
@@ -976,6 +1223,7 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
             <button class="btn primary" type="submit" style="width:100%;padding:15px 22px;font-size:16px;min-height:52px">进入工作台 →</button>
           </form>
           <div class="login-download"><a href="/download/studyflow-android.apk" download>下载安卓客户端 APK ↓</a><span>Android 手机也可直接用浏览器访问 H5</span></div>
+          <div class="login-learn-link"><a href="#/learn">不登录先逛逛内置课程 →</a><span>3 门原创短课 · 10 节内容 · 打开就能学</span></div>
         </section>
       </div>
     </div>`;
@@ -1170,6 +1418,7 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
                 <a class="btn" style="width:100%;justify-content:space-between" href="${esc(state.links.pc)}" target="_blank" rel="noopener"><span>PC 学习端 · 看课 / 看视频</span><span>↗</span></a>
                 <a class="btn" style="width:100%;justify-content:space-between" href="${esc(state.links.h5)}" target="_blank" rel="noopener"><span>手机 H5 · 随身学习</span><span>↗</span></a>
                 <a class="btn" style="width:100%;justify-content:space-between" href="${esc(state.links.exam)}" target="_blank" rel="noopener"><span>SurveyKing · 考试与题库</span><span>↗</span></a>
+                <a class="btn" style="width:100%;justify-content:space-between" href="#/learn"><span>内置课程中心 · Python / AI 学习法 / 数据分析</span><span>→</span></a>
                 <a class="btn" style="width:100%;justify-content:space-between" href="#/resources"><span>开放资源中心 · 公开课 / 电子书 / 期刊</span><span>→</span></a>
               </div>
             </div>
@@ -3011,6 +3260,7 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
       <a class="th-sheet-link" href="${esc(state.links.pc)}" target="_blank" rel="noopener">学习端 <span>↗</span></a>
       <a class="th-sheet-link" href="${esc(state.links.admin)}" target="_blank" rel="noopener">管理后台 <span>↗</span></a>
       <a class="th-sheet-link" href="${esc(state.links.exam)}" target="_blank" rel="noopener">考试引擎 <span>↗</span></a>
+      <a class="th-sheet-link" href="#/learn">内置课程中心 <span>→</span></a>
       <a class="th-sheet-link" href="#/resources">开放资源中心 <span>→</span></a>
       <button type="button" class="th-sheet-link th-sheet-logout" id="th-sheet-logout">退出登录</button>
     </div>`;
@@ -3196,6 +3446,7 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
             <a href="${esc(state.links.pc)}" target="_blank" rel="noopener">${thIcon('clock')}<span>学习端</span><span class="th-arr">↗</span></a>
             <a href="${esc(state.links.admin)}" target="_blank" rel="noopener">${thIcon('info')}<span>管理后台</span><span class="th-arr">↗</span></a>
             <a href="${esc(state.links.exam)}" target="_blank" rel="noopener">${thIcon('exam')}<span>考试引擎</span><span class="th-arr">↗</span></a>
+            <a href="#/learn">${thIcon('book')}<span>内置课程</span><span class="th-arr">→</span></a>
             <a href="#/resources">${thIcon('book')}<span>开放资源</span><span class="th-arr">↗</span></a>
             <button type="button" class="th-side-logout" id="th-logout-btn">${thIcon('close')}<span>退出登录</span></button>
           </nav>
@@ -6700,6 +6951,8 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
     const liveMatch = /^#\/live\/(\d+)$/.exec(hash);
     if (liveMatch) return renderLivePage(Number(liveMatch[1]));
     if (hash === '#/resources') return renderResourcesPage();
+    const learnMatch = /^#\/learn(?:\/([a-z0-9-]+)(?:\/(\d+))?)?$/.exec(hash);
+    if (learnMatch) return renderLearnPage(learnMatch[1] || '', learnMatch[2] == null ? '' : learnMatch[2]);
     if (!state.me) { renderLogin(); return; }
     if (hash === '#/assistant') return renderAssistant();
     const isTeacher = state.me.role === 'teacher';
@@ -6739,7 +6992,10 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
       state.links = d.links;
       route();
     } catch {
-      if ((location.hash || '') === '#/resources') { renderResourcesPage(); }
+      const bootHash = location.hash || '';
+      const bootLearn = /^#\/learn(?:\/([a-z0-9-]+)(?:\/(\d+))?)?$/.exec(bootHash);
+      if (bootLearn) renderLearnPage(bootLearn[1] || '', bootLearn[2] == null ? '' : bootLearn[2]);
+      else if (bootHash === '#/resources') renderResourcesPage();
       else renderLogin();
     }
     if ('serviceWorker' in navigator && window.isSecureContext) {
