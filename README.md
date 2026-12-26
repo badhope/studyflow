@@ -63,8 +63,9 @@ studyflow/
 │   ├── v020-production-deploy.md # v0.2.0 Docker 核心栈生产部署、香港 TLS 中转与真实域名 HTTPS 上线验收
 │   ├── v030-teacher-home-redesign.md # v0.3.0 教师首页重新设计（课程中心 + 教学通式导航）与真实交互验收
 │   ├── v040-android-live-resources-acceptance.md # v0.4.0 安卓 APK / 直播课堂 / 资料预览 / 课程通知 / 开放资源 / PlayEdu 示范数据验收
+│   ├── v050-chat-pwa-resources.md # v0.5.0 班级群聊 / 未读提醒 / 资源中心筛选 / PWA Service Worker 验收
 │   └── screenshots/          # 验收截图（网关 / 管理后台 / PC / H5 / SurveyKing / 工作台 / AI 助手）
-├── integration/              # 自研教学薄层（v0.4.0 课程资料在线预览 / 课程通知已读 / 直播课堂 / 开放资源中心 / 安卓 APK 下载 + PWA；v0.3.0 教师首页课程中心改版 + 工具深链 + AI 预填；v0.2.0 生产部署 + 中转源站网关；v0.1.4 许可证合规收口 + CAD 默认禁用；v0.1.3 全新 schema 重建 + 旧兼容彻底删除 + 全站补丁；v0.1.2 深度生态替换（JWT / dayjs / geolib / seedrandom / eventsource-parser / sanitize-filename / compression / rate-limit）；v0.1.1 外部生态替换（marked + DOMPurify / helmet / csv-stringify / cookie / content-disposition）；v0.1.0 全面检查与体验优化（CSV 导出合并 / 安全响应头 / 常量去重 / 字号与触控 / 助手欢迎区减负）；v0.0.30 题库难度标注 + 正式考试抽题按知识点 / 难度筛选；v0.0.29 AI 自定义出题扩展到编程题，生成正式考试草稿；v0.0.28 编程题代码沙箱自动评测（Python / JS / C / C++ + 测试用例）；v0.0.27 教师 AI 评语模板支持条件分段；v0.0.26 随堂测验扩展到填空 / 计算，AI 自定义出题同步支持；含 v0.0.25 审计收口、v0.0.24 正式考试新题型与 v0.0.23 错题闭环）：统一登录 / 班级 / 任务点 / 签到 / 随机分组 / 随堂测验 2.0（含逐题正确率分析）/ 作业（含附件、批量评分、成绩汇总 CSV）/ 投票（含匿名）/ 讨论 / 抢答 / 正式考试（SurveyKing + 编程题代码沙箱自动评测 + 简答 / 人工阅卷编程题 + 题库选题与随机抽题 + 多次作答取最高 + 选项按次乱序 + 跨考试成绩汇总 CSV）/ 切屏监测 / 学情预警与站内提醒 / 学员错题本（知识点归类 + 已掌握标记 + 重练组卷 / 在线判分 / CSV 导出 + 手动移除 + 薄弱知识点趋势）/ 课堂投屏 / 学习不通 AI 助手（会话 + 学情上下文 + SSE 代理 + 提醒 / 批量评分（含条件分段评语模板）/ 题库或自定义出题（含编程题正式考试草稿）动作提案，教师确认后执行）
+├── integration/              # 自研教学薄层（v0.5.0 班级群聊 + 未读提醒 + 资源中心筛选 + PWA 离线壳；v0.4.0 课程资料在线预览 / 课程通知已读 / 直播课堂 / 开放资源中心 / 安卓 APK 下载 + PWA；v0.3.0 教师首页课程中心改版 + 工具深链 + AI 预填；v0.2.0 生产部署 + 中转源站网关；v0.1.4 许可证合规收口 + CAD 默认禁用；v0.1.3 全新 schema 重建 + 旧兼容彻底删除 + 全站补丁；v0.1.2 深度生态替换（JWT / dayjs / geolib / seedrandom / eventsource-parser / sanitize-filename / compression / rate-limit）；v0.1.1 外部生态替换（marked + DOMPurify / helmet / csv-stringify / cookie / content-disposition）；v0.1.0 全面检查与体验优化（CSV 导出合并 / 安全响应头 / 常量去重 / 字号与触控 / 助手欢迎区减负）；v0.0.30 题库难度标注 + 正式考试抽题按知识点 / 难度筛选；v0.0.29 AI 自定义出题扩展到编程题，生成正式考试草稿；v0.0.28 编程题代码沙箱自动评测（Python / JS / C / C++ + 测试用例）；v0.0.27 教师 AI 评语模板支持条件分段；v0.0.26 随堂测验扩展到填空 / 计算，AI 自定义出题同步支持；含 v0.0.25 审计收口、v0.0.24 正式考试新题型与 v0.0.23 错题闭环）：统一登录 / 班级 / 任务点 / 签到 / 随机分组 / 随堂测验 2.0（含逐题正确率分析）/ 作业（含附件、批量评分、成绩汇总 CSV）/ 投票（含匿名）/ 讨论 / 抢答 / 正式考试（SurveyKing + 编程题代码沙箱自动评测 + 简答 / 人工阅卷编程题 + 题库选题与随机抽题 + 多次作答取最高 + 选项按次乱序 + 跨考试成绩汇总 CSV）/ 切屏监测 / 学情预警与站内提醒 / 学员错题本（知识点归类 + 已掌握标记 + 重练组卷 / 在线判分 / CSV 导出 + 手动移除 + 薄弱知识点趋势）/ 课堂投屏 / 学习不通 AI 助手（会话 + 学情上下文 + SSE 代理 + 提醒 / 批量评分（含条件分段评语模板）/ 题库或自定义出题（含编程题正式考试草稿）动作提案，教师确认后执行）
 │   ├── server/               # Node 22 + Express + MySQL 服务（端口 9705，含 Dockerfile）
 │   └── web/                  # 无构建单页前端「学习不通 · AI 学习工作台」
 ├── scripts/
@@ -330,6 +331,13 @@ AI 助手默认以**本地演示模式**（`AI_MOCK=1`）启动，无需模型 K
   - [x] PlayEdu 资源上传打通：RustFS 开启 `RUSTFS_SERVER_DOMAINS=s3.study.badhope.top`，证书 / 网关 / 香港中转覆盖 `playedu.s3`；S3 桶策略仅开放 `images/*` 只读；创建 2 名示范学员、1 门 2 课时示范课程（含封面 / 视频）并加入班级 1
   - [x] 验收中修复：`PUBLIC_LINK_BASE_FOR_UI` 未定义、CSP 拦截 SRS HLS、香港 Nginx 重复 CORS 头、游客资源中心路由、`/api/media` 封面 404、登录页示例账号失效
   - [x] 验收：线上健康 0.4.0 / schemaVersion 1；引擎单测 12/12；部署静态预检通过；Playwright 实测教师资料 / 通知 / 直播、学员首页未读 / 班级直播与资源、公开直播 HLS `readyState=4`、游客资源中心 12 卡、手机 390px 零横向溢出；PlayEdu 学员登录 / 课程 / 视频签名 206；9 张 `hub-v040-*.png` 截图入库
+- [x] **v0.5.0 班级群聊、未读提醒、资源中心筛选与 PWA 离线壳**（2026-12-26，见 `docs/v050-chat-pwa-resources.md`）：
+  - [x] 新增 `integration_chat_message` / `integration_chat_read`，师生共用班级群聊 API 与已读游标；按班级归属 / 成员身份鉴权，空消息 / 超 1000 字 / 越权分别返回 400 / 401 / 403
+  - [x] 教师班级页、学员班级页新增「班级群聊」卡片：消息气泡区分本人与教师、Ctrl/⌘+Enter 发送、3 秒轮询、隐藏页签不轮询不写已读；支持 `?tab=interact&focus=chat` 直达
+  - [x] 未读提醒：教师首页课程卡「班级群聊有 N 条新消息」、学员首页群聊未读横幅与课程卡提示；打开群聊自动推进已读游标（排除自己发给自己的消息）
+  - [x] 开放资源中心扩充到 4 类 23 个正版官方入口（新增公开课、开放电子书、开放期刊与编程学习），支持分类切换、关键词搜索、数量统计与空结果提示
+  - [x] PWA：新增 `/sw.js` 缓存同源静态资源并支持离线壳（不缓存 `/api/` 与下载文件），`index.html` 增加 iOS 主屏幕 meta，manifest 增加快捷方式；Service Worker 注册激活并建立 `studyflow-v0.5.0-1` 缓存
+  - [x] 验收：线上健康 0.5.0 / schemaVersion 1；Playwright 公网真实登录交互 31/32（余下 1 项 Service Worker 在代理证书环境改用忽略证书参数单独验证通过）；390px 手机端与资源中心零横向溢出；页面业务 JS 零报错；引擎单测 12/12；截图 7 张 `hub-v050-*.png` 入库
 - [x] 可选扩展栈运行时实测（v0.4.0 起）：`kkFileView`（PDF 在线预览）、`SRS`（香港入口机直播推流 + HLS）已启用；`LiveKit` / `RAGFlow` / `ruoyi-vue-pro` 仍未在生产启用（按需按 runbook 追加）
 
 ## 关键约束（来自许可证）

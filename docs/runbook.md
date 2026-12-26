@@ -329,3 +329,11 @@ v0.3.0 教师首页课程中心改版：教师登录后的首页改为学习通�
 - **kkFileView**：compose `kkfileview` 设置 `KK_JAVA_OPTS=-Xms128m -Xmx384m`，`PUBLIC_PREVIEW_URL=https://preview.study.badhope.top`；先启动 `kkfileview` 并确认 `preview.` 证书有效，再重建 integration。
 - **安卓 APK**：`cd android && ./build.sh`（需要 Android SDK build-tools 34.0.0 / platform android-35、Java 编译工具与本地签名 keystore；签名密码通过 `ANDROID_KS_PASS` / `ANDROID_KEY_PASS` 环境变量传入，keystore 私有不入库）；产物复制到 `integration/web/download/studyflow-android.apk` 后重建 integration 即上线 `/download/studyflow-android.apk`。未提供 iOS IPA（需 macOS / Xcode）。
 - **验收**：`docs/v040-android-live-resources-acceptance.md`。
+
+### 8.5 v0.5.0 班级群聊、未读提醒与 PWA 离线壳
+
+- **表结构**：启动自动建 `integration_chat_message`（班级群消息，`class_id + id` 索引）与 `integration_chat_read`（用户已读游标），无需手工迁移；`schemaVersion` 仍为 1。
+- **群聊接口**：`GET /api/classes/:id/chat?afterId=&limit=`、`POST /api/classes/:id/chat`、`POST /api/classes/:id/chat/read`，均需登录并按班级归属（教师）或成员（学员）校验；消息最长 1000 字，单次拉取最多 100 条。
+- **前端**：教师班级页「课堂互动」与学员班级页「课堂互动」新增班级群聊卡片（3 秒轮询，隐藏页签不轮询不写已读）；首页未读提醒与 `?tab=interact&focus=chat` 深链；资源中心 `#/resources` 增加分类筛选与关键词搜索（4 类 23 个官方入口）。
+- **PWA**：`/sw.js` 仅缓存同源静态壳资源，`/api/` 与 `/download/` 不缓存；`index.html` 加 iOS 主屏幕 meta，manifest 加 3 个快捷方式；HTTPS 下浏览器自动注册 Service Worker，离线时回退 `index.html`。
+- **验收**：`docs/v050-chat-pwa-resources.md`；线上 `GET /api/health` 返回 `0.5.0` / `schemaVersion 1`。

@@ -15,7 +15,7 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
     const qs = bootParams.toString();
     history.replaceState(null, '', location.pathname + (qs ? `?${qs}` : '') + location.hash);
   }
-  const state = { me: null, links: null, timer: null, rushTimer: null, pickResult: null, modal: null, gestureDraft: [], pendingSignin: scannedSignin };
+  const state = { me: null, links: null, timer: null, rushTimer: null, chatTimer: null, pickResult: null, modal: null, gestureDraft: [], pendingSignin: scannedSignin };
   const PUBLIC_LINK_BASE_FOR_UI = `${location.origin}/#/live/`;
   const TYPE_LABEL = Object.freeze({ single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', calc: '计算题', code: '编程题', subjective: '简答题' });
   const LETTERS = Object.freeze(['A', 'B', 'C', 'D', 'E', 'F']);
@@ -324,6 +324,7 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
   function clearTimer() {
     if (state.timer) { clearInterval(state.timer); state.timer = null; }
     if (state.rushTimer) { clearInterval(state.rushTimer); state.rushTimer = null; }
+    if (state.chatTimer) { clearInterval(state.chatTimer); state.chatTimer = null; }
     if (state.examGuard) { try { state.examGuard(); } catch { /* ignore */ } state.examGuard = null; }
   }
   function closeModal() {
@@ -659,6 +660,100 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
     </div>`;
   }
 
+  // ------------------------------------------------------------------ v0.5.0 班级群聊
+  function chatMessageItemHtml(m, me = state.me) {
+    const mine = me && Number(m.senderId) === Number(me.id) && m.role === me.role;
+    return `<div class="v5-msg${mine ? ' mine' : ''}" data-chat-msg="${Number(m.id)}">
+      <div class="v5-msg-meta"><b>${esc(m.senderName || '成员')}</b>${m.role === 'teacher' ? '<span class="tag amber">教师</span>' : ''}<time>${fmtDateTime(m.createdAt)}</time></div>
+      <div class="v5-msg-bubble">${esc(m.content).replace(/\n/g, '<br/>')}</div>
+    </div>`;
+  }
+  function chatMessagesHtml(messages, me = state.me) {
+    const list = messages || [];
+    if (!list.length) return '<div class="v5-chat-empty" id="chat-empty">还没有人发言，发第一条消息打个招呼吧。</div>';
+    return list.map((m) => chatMessageItemHtml(m, me)).join('');
+  }
+  function chatPanelHtml({ classId, messages = [], role = 'student' }) {
+    return `<div class="v5-chat-wrap" data-chat-class-id="${Number(classId)}">
+      <div class="v5-chat-list" id="chat-list" aria-live="polite">${chatMessagesHtml(messages, state.me)}</div>
+      <form class="v5-chat-form" id="chat-form">
+        <textarea class="input v5-chat-input" id="chat-input" rows="2" maxlength="1000" placeholder="写一句话发到班级群…（Ctrl / ⌘ + Enter 发送）" aria-label="班级群聊消息"></textarea>
+        <button class="btn primary" type="submit">发送</button>
+      </form>
+    </div>`;
+  }
+  function mountChat({ classId, initialMessages = [], initialLatestId = 0 } = {}) {
+    const list = $('#chat-list');
+    const form = $('#chat-form');
+    if (!list || !form) return;
+    const input = $('#chat-input');
+    const countEl = $('#chat-count');
+    let latestId = Number(initialLatestId) || (initialMessages.length ? Math.max(...initialMessages.map((m) => Number(m.id) || 0)) : 0);
+    let lastReadAck = 0;
+    let busy = false;
+    const seen = new Set((initialMessages || []).map((m) => String(m.id)));
+    const box = list.parentElement;
+    const atBottom = () => !box || (box.scrollHeight - box.scrollTop - box.clientHeight < 90);
+    const scrollBottom = () => { if (box) box.scrollTop = box.scrollHeight; };
+    const append = (msgs) => {
+      if (!msgs || !msgs.length) return;
+      const stick = atBottom();
+      for (const m of msgs) {
+        const id = String(m.id);
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const el = document.createElement('div');
+        el.className = `v5-msg${state.me && Number(m.senderId) === Number(state.me.id) && m.role === state.me.role ? ' mine' : ''}`;
+        el.dataset.chatMsg = id;
+        el.innerHTML = `<div class="v5-msg-meta"><b>${esc(m.senderName || '成员')}</b>${m.role === 'teacher' ? '<span class="tag amber">教师</span>' : ''}<time>${fmtDateTime(m.createdAt)}</time></div><div class="v5-msg-bubble">${esc(m.content).replace(/\n/g, '<br/>')}</div>`;
+        list.appendChild(el);
+        latestId = Math.max(latestId, Number(m.id) || 0);
+      }
+      const empty = $('#chat-empty');
+      if (empty) empty.remove();
+      if (countEl) countEl.textContent = String(list.querySelectorAll('.v5-msg').length);
+      if (stick) scrollBottom();
+    };
+    const markRead = async (force = false) => {
+      if (!latestId || (!force && latestId <= lastReadAck)) return;
+      try {
+        await api(`/api/classes/${classId}/chat/read`, { method: 'POST', body: { lastId: latestId } });
+        lastReadAck = latestId;
+      } catch { /* 忽略偶发失败，下次轮询重试 */ }
+    };
+    const visible = () => list.offsetParent !== null;
+    const poll = async () => {
+      if (busy || !visible()) return;
+      busy = true;
+      try {
+        const r = await api(`/api/classes/${classId}/chat?afterId=${latestId}&limit=100`);
+        if (Array.isArray(r.messages) && r.messages.length) append(r.messages);
+        if (r.latestId && Number(r.latestId) > latestId) latestId = Number(r.latestId);
+        await markRead();
+      } catch { /* 断网或退出登录时忽略，下次轮询重试 */ } finally { busy = false; }
+    };
+    form.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const text = (input && input.value || '').trim();
+      if (!text) { toast('请输入消息内容', 'error'); return; }
+      const btn = form.querySelector('button[type=submit]');
+      if (btn) btn.disabled = true;
+      try {
+        const r = await api(`/api/classes/${classId}/chat`, { method: 'POST', body: { content: text } });
+        if (input) input.value = '';
+        if (r.message) append([r.message]);
+        await markRead(true);
+        scrollBottom();
+        if (input) input.focus();
+      } catch (e) { toast(e.message, 'error'); } finally { if (btn) btn.disabled = false; }
+    });
+    if (input) input.addEventListener('keydown', (ev) => {
+      if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') form.requestSubmit();
+    });
+    setTimeout(() => { if (visible()) { scrollBottom(); markRead(); } }, 180);
+    state.chatTimer = setInterval(poll, 3000);
+  }
+
   function initLivePlayers() {
     $$('.live-video[data-hls-url]').forEach((video) => {
       const url = video.dataset.hlsUrl || '';
@@ -687,21 +782,25 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
 
   const RESOURCE_CATEGORIES = [
     {
-      title: '公开课与课程', subtitle: '国内官方 / 高校开放课程平台',
+      title: '公开课与课程', subtitle: '官方 / 高校开放课程平台',
       items: [
         { name: '国家高等教育智慧教育平台', desc: '教育部主办的国家级高等教育资源平台，汇集高校在线开放课程。', url: 'https://www.smartedu.cn/' },
         { name: '中国大学 MOOC', desc: '高校课程与慕课堂，可免费试听大量本科课程。', url: 'https://www.icourse163.org/' },
         { name: '学堂在线', desc: '清华大学发起的中文慕课平台，覆盖计算机、理工、经管等课程。', url: 'https://www.xuetangx.com/' },
         { name: '国家职业教育智慧教育平台', desc: '职业教育专业教学资源库与在线课程。', url: 'https://vocational.smartedu.cn/' },
+        { name: '网易公开课', desc: '国内外高校公开课、TED 演讲与纪录片课程视频。', url: 'https://open.163.com/' },
+        { name: 'MIT OpenCourseWare', desc: '麻省理工学院公开课程资料与讲义，支持按学科浏览。', url: 'https://ocw.mit.edu/' },
       ],
     },
     {
-      title: '电子书与古籍', subtitle: '公共图书馆与开放阅读资源',
+      title: '电子书与开放阅读', subtitle: '公共图书馆与正版开放阅读',
       items: [
         { name: '国家数字图书馆', desc: '中国国家图书馆数字资源门户，可检索电子书、期刊与古籍。', url: 'https://www.nlc.cn/' },
         { name: '中华古籍资源库', desc: '国家图书馆公开的古籍影像与目录资源。', url: 'https://www.nlc.cn/pcab/zhgy/' },
         { name: '国家中小学智慧教育平台 · 电子教材', desc: '官方中小学教材与课程资源，支持在线阅读。', url: 'https://basic.smartedu.cn/' },
         { name: '书香中国 · 全民阅读', desc: '公共数字阅读与阅读推广资源。', url: 'https://www.chineseall.cn/' },
+        { name: 'Project Gutenberg', desc: '公共领域外文电子书与经典文学开放阅读。', url: 'https://www.gutenberg.org/' },
+        { name: 'OpenStax', desc: '开放许可的高等教育教材，覆盖数学、计算机、理工与经管。', url: 'https://openstax.org/' },
       ],
     },
     {
@@ -711,6 +810,18 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
         { name: '国家科技图书文献中心 NSTL', desc: '国家级科技文献信息服务机构，可检索中外文期刊与会议文献。', url: 'https://www.nstl.gov.cn/' },
         { name: '中国科技论文在线', desc: '教育部主管的开放获取论文发布与检索平台。', url: 'https://www.paper.edu.cn/' },
         { name: '国家图书馆 · 文津搜索', desc: '国家图书馆馆藏目录与数字资源统一检索入口。', url: 'https://www.nlc.cn/' },
+        { name: 'DOAJ 开放获取期刊目录', desc: '全球开放获取同行评审期刊与文章检索目录。', url: 'https://doaj.org/' },
+        { name: 'arXiv 预印本库', desc: '物理学、数学、计算机科学、统计学等学科的开放预印本论文。', url: 'https://arxiv.org/' },
+      ],
+    },
+    {
+      title: '编程与技能学习', subtitle: '教程、文档与动手练习',
+      items: [
+        { name: 'Python 官方中文文档', desc: 'Python 3 官方教程、标准库与语言参考。', url: 'https://docs.python.org/zh-cn/3/' },
+        { name: '廖雪峰的官方网站', desc: 'Python、JavaScript、Git、SQL 等中文入门与进阶教程。', url: 'https://liaoxuefeng.com/' },
+        { name: 'freeCodeCamp 中文', desc: '免费编程课程与认证项目，边写代码边完成练习。', url: 'https://www.freecodecamp.org/chinese/' },
+        { name: 'Kaggle Learn', desc: '数据科学、Python、机器学习与 SQL 的短课程与练习。', url: 'https://www.kaggle.com/learn' },
+        { name: 'GitHub Skills', desc: 'GitHub 官方交互式练习，学习 Git、GitHub Actions 与代码协作。', url: 'https://skills.github.com/' },
       ],
     },
   ];
@@ -732,6 +843,7 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
           <a class="link-btn" href="#/">登录</a>
         </div>
       </header>`;
+    const totalResources = RESOURCE_CATEGORIES.reduce((n, c) => n + c.items.length, 0);
     appEl.innerHTML = `
       ${header}
       <main class="page res-page">
@@ -739,26 +851,68 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
           <div>
             <div class="eyebrow">开放资源中心</div>
             <h1>课程资源与学习资料</h1>
-            <p class="sub">本班资料在班级页「课程资料」上传与在线预览；这里整理了国内公开课、电子书与学术文献的官方获取入口，版权内容请走官方平台。</p>
+            <p class="sub">本班资料在班级页「课程资料」上传与在线预览；这里整理了国内公开课、电子书、期刊与编程学习资源的官方入口，版权内容请走官方平台。</p>
           </div>
           <div class="hero-actions">
             ${!state.me ? `<a class="btn primary" href="#/">登录学习不通 →</a>` : isTeacher ? `<a class="btn primary" href="#/teacher">回到教学首页 →</a>` : `<a class="btn primary" href="#/student">回到学员首页 →</a>`}
           </div>
         </div>
+        <div class="res-tools" role="search" aria-label="资源筛选">
+          <div class="res-chips" role="tablist" aria-label="资源分类">
+            <button type="button" class="res-chip active" data-res-cat="all" role="tab" aria-selected="true">全部资源 <span>${totalResources}</span></button>
+            ${RESOURCE_CATEGORIES.map((cat, i) => `<button type="button" class="res-chip" data-res-cat="${i}" role="tab" aria-selected="false">${esc(cat.title)} <span>${cat.items.length}</span></button>`).join('')}
+          </div>
+          <label class="res-search" for="res-search">
+            ${thIcon('search')}
+            <input id="res-search" type="search" autocomplete="off" placeholder="搜索公开课、电子书、期刊…" aria-label="搜索开放资源" />
+          </label>
+        </div>
+        <div class="res-count" id="res-count" aria-live="polite">显示 ${totalResources} / ${totalResources} 个官方入口 · 只导航到官方平台，不收录盗版全文</div>
         <div class="res-grid">
-          ${RESOURCE_CATEGORIES.map((cat) => `<section class="res-section">
+          ${RESOURCE_CATEGORIES.map((cat, i) => `<section class="res-section" data-res-category="${i}">
             <div class="res-head"><h2>${esc(cat.title)}</h2><span>${esc(cat.subtitle)}</span></div>
             <div class="res-links">
-              ${cat.items.map((x) => `<a class="res-card" href="${esc(x.url)}" target="_blank" rel="noopener"><b>${esc(x.name)} <span>↗</span></b><span>${esc(x.desc)}</span></a>`).join('')}
+              ${cat.items.map((x) => `<a class="res-card" href="${esc(x.url)}" target="_blank" rel="noopener" data-res-search="${esc(`${x.name} ${x.desc} ${cat.title} ${cat.subtitle}`.toLowerCase())}"><b>${esc(x.name)} <span>↗</span></b><span>${esc(x.desc)}</span></a>`).join('')}
             </div>
           </section>`).join('')}
         </div>
+        <div class="card res-note hidden" id="res-empty"><div class="empty" style="padding:18px 10px"><div class="big">◌</div>没有找到匹配的资源，换个关键词或分类试试</div></div>
         <div class="card res-note"><b>关于班级资料</b><p class="small muted" style="margin-top:6px">课程资料由任课教师在班级页「课堂工具 → 课程资料」上传（PDF / Word / Excel / PPT / 文本 / 图片，单文件 ≤ 10MB）；上传后可生成在线预览与下载入口，学员在班级页直接查看。本站不收录盗版电子书或未授权期刊全文。</p></div>
       </main>`;
     if (state.me) bindTopbar();
     else {
       const b = $('#brand-public');
       if (b) b.addEventListener('click', () => { location.hash = '#/'; });
+    }
+    const filterResources = () => {
+      const q = ($('#res-search')?.value || '').trim().toLowerCase();
+      const activeBtn = $('.res-chip.active');
+      const active = activeBtn ? activeBtn.dataset.resCat : 'all';
+      let visible = 0;
+      $$('.res-section', appEl).forEach((sec) => {
+        let secVisible = 0;
+        $$('.res-card', sec).forEach((card) => {
+          const matchQ = !q || (card.dataset.resSearch || '').includes(q);
+          const matchCat = active === 'all' || sec.dataset.resCategory === active;
+          const show = matchQ && matchCat;
+          card.classList.toggle('hidden', !show);
+          if (show) { visible += 1; secVisible += 1; }
+        });
+        sec.classList.toggle('hidden', secVisible === 0);
+      });
+      const countEl = $('#res-count');
+      if (countEl) countEl.textContent = `显示 ${visible} / ${totalResources} 个官方入口 · 只导航到官方平台，不收录盗版全文`;
+      const emptyEl = $('#res-empty');
+      if (emptyEl) emptyEl.classList.toggle('hidden', visible > 0);
+    };
+    $$('.res-chip', appEl).forEach((b) => b.addEventListener('click', () => {
+      $$('.res-chip', appEl).forEach((x) => { const on = x === b; x.classList.toggle('active', on); x.setAttribute('aria-selected', on ? 'true' : 'false'); });
+      filterResources();
+    }));
+    const resSearch = $('#res-search');
+    if (resSearch) {
+      resSearch.addEventListener('input', filterResources);
+      resSearch.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') { resSearch.value = ''; filterResources(); resSearch.blur(); } });
     }
   }
 
@@ -933,6 +1087,17 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
               </div>`).join('')}
           </div>
         </div>` : '';
+      const chatUnread = ov.chatUnread || { total: 0, items: [] };
+      const chatBanner = (chatUnread.items || []).length ? `
+        <div class="reminder-card card v5-chat-banner" id="student-chat-banner">
+          <div class="reminder-head"><div><span class="reminder-badge">班级群聊</span><b>${chatUnread.total} 条新消息</b></div></div>
+          <div class="reminder-list">
+            ${chatUnread.items.map((c) => `<div class="reminder-item">
+              <div class="reminder-main"><div class="reminder-meta"><b>${esc(c.className)}</b><span>${c.count} 条未读</span></div></div>
+              <a class="btn small primary" href="#/student/class/${c.classId}?tab=interact&focus=chat">进入群聊 →</a>
+            </div>`).join('')}
+          </div>
+        </div>` : '';
       const annList = ov.announcements || [];
       const annBanner = annList.length ? `
         <div class="reminder-card card v4-home-notice" id="student-announcements">
@@ -969,6 +1134,7 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
         ${quizBanner}
         ${hwBanner}
         ${annBanner}
+        ${chatBanner}
         ${reminderCard}
         <div class="stat-grid">
           <div class="stat"><div class="k">在学班级</div><div class="v">${s.classCount}</div><div class="note">已加入的教学班</div></div>
@@ -985,6 +1151,7 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
                 <div class="flex items-center justify-between"><h3>${esc(c.name)}</h3><span class="tag teal">${esc(c.term || '本学期')}</span></div>
                 <div class="meta"><span>任课教师：${esc(c.teacher_name || '—')}</span><span>·</span><span>${c.member_count} 名学员</span></div>
                 <div class="nums"><span><b>${c.course_count}</b>门课程</span><span><b>${c.taskDone}</b>/ ${c.taskTotal} 个任务点</span></div>
+                ${Number(c.unreadChat) > 0 ? `<div class="small" style="margin-top:6px;color:var(--amber);font-weight:600">班级群聊有 ${Number(c.unreadChat)} 条新消息 →</div>` : ''}
                 <div class="bar-row"><div class="bar"><i style="width:${pct}%"></i></div><span class="pct">${pct}%</span></div>
                 <div class="foot"><span class="muted small">点击进入班级查看课程</span><button class="btn small primary" data-class-id="${c.id}">进入班级 →</button></div>
               </div>`;
@@ -1065,7 +1232,7 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
     }
   }
 
-  async function renderStudentClass(id) {
+  async function renderStudentClass(id, params = new URLSearchParams()) {
     clearTimer();
     try {
       const d = await api(`/api/student/classes/${id}`);
@@ -1251,9 +1418,14 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
             }).join('')}</div>` : `<div class="card"><div class="empty"><div class="big">◌</div>老师还没有发布作业</div></div>`}
             </div>
 
-            <div class="student-block" data-panel-card="study" data-panel-order="5">
+            <div class="student-block" data-panel-card="study" data-panel-order="5" id="student-resources">
               <div class="section-title">课程资料 <span class="count">${(d.resources || []).length}</span></div>
               <div class="card">${resourceItemsHtml(d.resources || [], { teacher: false })}</div>
+            </div>
+
+            <div class="card" id="chat-card" data-panel-card="interact" data-panel-order="1">
+              <div class="card-head"><h2>班级群聊 <span class="muted small" style="font-family:var(--sans)">消息 <span id="chat-count">${(d.chatMessages || []).length}</span></span></h2><span class="hint">老师与同学都在这里 · 每 3 秒自动刷新</span></div>
+              ${chatPanelHtml({ classId: cls.id, messages: d.chatMessages || [], role: 'student' })}
             </div>
 
             <div class="student-block" data-panel-card="interact" data-panel-order="4">
@@ -1311,9 +1483,38 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
         </div>
       </main>`;
       mountPanelCards();
-      setupWorkspaceTabs('xt-tab-student-' + id, 'study');
+      const studentTabStorageKey = 'xt-tab-student-' + id;
+      const studentRequestedTab = String(params.get('tab') || '');
+      if (['study', 'interact', 'checkin'].includes(studentRequestedTab)) {
+        try { sessionStorage.setItem(studentTabStorageKey, studentRequestedTab); } catch { /* ignore */ }
+      }
+      setupWorkspaceTabs(studentTabStorageKey, 'study');
+      const studentFocusKey = String(params.get('focus') || '');
+      if (studentFocusKey) {
+        const targets = {
+          chat: ['#chat-card', '#chat-input'],
+          notice: ['#student-notices', ''],
+          live: ['#student-live-card', ''],
+          resources: ['#student-resources', ''],
+          discussion: ['#discussion-card', '#student-new-discussion'],
+        };
+        const pair = targets[studentFocusKey];
+        if (pair) {
+          const target = $(pair[0]);
+          if (target) {
+            const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+            setTimeout(() => {
+              target.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
+              const focusEl = pair[1] ? $(pair[1]) : null;
+              if (focusEl) setTimeout(() => focusEl.focus({ preventScroll: true }), reduce ? 0 : 320);
+            }, 60);
+          }
+        }
+        try { history.replaceState(null, '', `#/student/class/${id}`); } catch { /* ignore */ }
+      }
       bindTopbar();
       initLivePlayers();
+      mountChat({ classId: Number(id), initialMessages: d.chatMessages || [], initialLatestId: d.chatLatestId || 0 });
       $$('[data-announcement-read]').forEach((b) => b.addEventListener('click', async () => {
         b.disabled = true;
         try {
@@ -2724,6 +2925,7 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
           <button type="button" class="th-copy-btn" data-copy-code="${esc(c.inviteCode)}" aria-label="复制班级码 ${esc(c.inviteCode)}" title="复制班级码">${thIcon('copy')}</button>
           <span>创建于 ${esc(created)}</span>
         </div>
+        ${Number(c.unreadChat) > 0 ? `<a class="th-chat-unread" href="#/teacher/class/${c.id}?tab=interact&focus=chat"><i></i>班级群聊有 ${Number(c.unreadChat)} 条新消息 →</a>` : ''}
         <div class="th-course-foot">
           <span class="th-mini-stats"><b>${Number(c.member_count) || 0}</b> 学员 · <b>${Number(c.course_count) || 0}</b> 门课程 · <b>${Number(c.signin_count) || 0}</b> 次签到</span>
           <a class="th-enter-btn" href="#/teacher/class/${c.id}">进入课堂 →</a>
@@ -4868,6 +5070,11 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
             ${resourceItemsHtml(d.resources || [], { teacher: true })}
           </div>
 
+          <div class="card" id="chat-card" data-panel-card="interact" data-panel-order="0.5">
+            <div class="card-head"><h2>班级群聊 <span class="muted small" style="font-family:var(--sans)">消息 <span id="chat-count">${(d.chatMessages || []).length}</span></span></h2><span class="hint">老师与同学都在这里 · 每 3 秒自动刷新</span></div>
+            ${chatPanelHtml({ classId: cls.id, messages: d.chatMessages || [], role: 'teacher' })}
+          </div>
+
           <div class="card" id="notice-card" data-panel-card="interact" data-panel-order="0">
             <div class="card-head"><h2>课程通知 <span class="muted small" style="font-family:var(--sans)">${(d.announcements || []).length}</span></h2><span class="hint">发布后学员首页收到未读提醒</span></div>
             <form id="notice-form" class="stack">
@@ -5171,6 +5378,7 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
         course: ['#course-bind-card', '#course-select'],
         resources: ['#resources-card', '#resource-file'],
         notice: ['#notice-card', '#notice-title'],
+        chat: ['#chat-card', '#chat-input'],
         discussion: ['#discussion-card', '#new-disc-btn'],
         member: ['#member-card', '#add-member-btn'],
         analytics: ['#analytics-card', ''],
@@ -5193,6 +5401,7 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
       try { history.replaceState(null, '', `#/teacher/class/${id}`); } catch { /* ignore */ }
     }
     bindTopbar();
+    mountChat({ classId: Number(id), initialMessages: d.chatMessages || [], initialLatestId: d.chatLatestId || 0 });
     $('#back-home').addEventListener('click', () => { location.hash = '#/teacher'; });
     $('#back-top').addEventListener('click', () => { location.hash = '#/teacher'; });
 
@@ -6510,8 +6719,8 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
     if (em) return renderStudentExam(Number(em[1]));
     const hm = /^#\/student\/homework\/(\d+)$/.exec(hash);
     if (hm) return renderStudentHomework(Number(hm[1]));
-    const m = /^#\/student\/class\/(\d+)$/.exec(hash);
-    if (m) return renderStudentClass(Number(m[1]));
+    const m = /^#\/student\/class\/(\d+)(?:\?(.*))?$/.exec(hash);
+    if (m) return renderStudentClass(Number(m[1]), new URLSearchParams(m[2] || ''));
     if (hash !== '#/student') { history.replaceState(null, '', '#/student'); }
     return renderStudentHome();
   }
@@ -6530,8 +6739,11 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
       state.links = d.links;
       route();
     } catch {
-      if ((location.hash || '') === '#/resources') { renderResourcesPage(); return; }
-      renderLogin();
+      if ((location.hash || '') === '#/resources') { renderResourcesPage(); }
+      else renderLogin();
+    }
+    if ('serviceWorker' in navigator && window.isSecureContext) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
     }
   })();
 })();

@@ -1,0 +1,45 @@
+/* 学习不通 StudyFlow · PWA Service Worker（v0.5.0）
+   仅缓存同源静态资源；/api/ 一律直连网络，不缓存登录态与学情数据。 */
+const CACHE = 'studyflow-v0.5.0-1';
+const PRECACHE = [
+  '/index.html', '/app.css', '/app.js', '/manifest.webmanifest',
+  '/vendor/marked.umd.js', '/vendor/purify.min.js', '/vendor/dayjs.min.js',
+  '/vendor/dayjs.utc.js', '/vendor/hls.min.js',
+  '/icons/icon-192.png', '/icons/icon-512.png',
+];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches.open(CACHE).then((cache) => cache.addAll(PRECACHE)).then(() => self.skipWaiting())
+  );
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener('fetch', (event) => {
+  const req = event.request;
+  if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/download/')) return;
+  if (req.mode === 'navigate') {
+    event.respondWith(
+      fetch(req).then((res) => {
+        if (res && res.ok) caches.open(CACHE).then((c) => c.put('/index.html', res.clone())).catch(() => {});
+        return res;
+      }).catch(() => caches.match('/index.html').then((r) => r || caches.match('/')))
+    );
+    return;
+  }
+  event.respondWith(
+    fetch(req).then((res) => {
+      if (res && res.ok) caches.open(CACHE).then((c) => c.put(req, res.clone())).catch(() => {});
+      return res;
+    }).catch(() => caches.match(req))
+  );
+});

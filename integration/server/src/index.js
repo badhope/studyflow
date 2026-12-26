@@ -535,6 +535,23 @@ async function ensureSchema() {
       UNIQUE KEY uk_live_stream (stream_key),
       KEY idx_live_class (class_id, status)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·班级直播课堂（v0.4.0）'`,
+    `CREATE TABLE IF NOT EXISTS integration_chat_message (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      class_id INT UNSIGNED NOT NULL,
+      sender_role VARCHAR(16) NOT NULL,
+      sender_id INT NOT NULL,
+      content VARCHAR(1000) NOT NULL,
+      created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+      KEY idx_chat_class (class_id, id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·班级群聊消息（v0.5.0）'`,
+    `CREATE TABLE IF NOT EXISTS integration_chat_read (
+      class_id INT UNSIGNED NOT NULL,
+      user_role VARCHAR(16) NOT NULL,
+      user_id INT NOT NULL,
+      last_read_id INT UNSIGNED NOT NULL DEFAULT 0,
+      updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+      PRIMARY KEY (class_id, user_role, user_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·班级群聊已读游标（v0.5.0）'`,
     `CREATE TABLE IF NOT EXISTS integration_schema_meta (
       k VARCHAR(32) NOT NULL PRIMARY KEY,
       v VARCHAR(64) NOT NULL,
@@ -2158,6 +2175,57 @@ async function getActiveLive(classId, { teacher = false } = {}) {
   const r = await q1("SELECT * FROM integration_live_room WHERE class_id=? AND status='active' ORDER BY id DESC LIMIT 1", [classId]);
   return r ? liveRoomShape(r, { teacher }) : null;
 }
+
+// v0.5.0 班级群聊（班级内教师与学员均可发言；按用户记录最后已读消息 ID）
+const CHAT_MAX_LEN = 1000;
+const mapChatMessage = (r) => ({
+  id: Number(r.id), classId: Number(r.class_id), role: r.sender_role, senderId: Number(r.sender_id),
+  senderName: r.sender_role === 'teacher' ? displayTeacher(r.sender_name) : (r.sender_name || '学员'),
+  content: r.content, createdAt: r.created_at,
+});
+const CHAT_SELECT_SQL = `SELECT m.*, COALESCE(u.name, au.name) AS sender_name
+  FROM integration_chat_message m
+  LEFT JOIN users u ON m.sender_role='student' AND u.id=m.sender_id
+  LEFT JOIN admin_users au ON m.sender_role='teacher' AND au.id=m.sender_id`;
+async function listChatMessages(classId, afterId = 0, limit = 60) {
+  const rows = await q(`${CHAT_SELECT_SQL} WHERE m.class_id=? AND m.id > ? ORDER BY m.id ASC LIMIT ?`, [classId, Number(afterId) || 0, Number(limit) || 60]);
+  return rows.map(mapChatMessage);
+}
+async function getChatMessage(id) {
+  const row = await q1(`${CHAT_SELECT_SQL} WHERE m.id=?`, [Number(id)]);
+  return row ? mapChatMessage(row) : null;
+}
+async function chatUnreadCount(classId, role, uid) {
+  const r = await q1(
+    `SELECT COUNT(*) AS n FROM integration_chat_message m
+       LEFT JOIN integration_chat_read cr ON cr.class_id=m.class_id AND cr.user_role=? AND cr.user_id=?
+      WHERE m.class_id=? AND m.id > COALESCE(cr.last_read_id, 0) AND NOT (m.sender_role=? AND m.sender_id=?)`,
+    [role, uid, classId, role, uid]);
+  return Number(r?.n || 0);
+}
+async function markChatRead(classId, role, uid, lastId) {
+  const latestRow = await q1('SELECT COALESCE(MAX(id), 0) AS mx FROM integration_chat_message WHERE class_id=?', [classId]);
+  const mx = Number(latestRow?.mx || 0);
+  const target = lastId == null || lastId === '' ? mx : Math.min(mx, Math.max(0, Number(lastId) || 0));
+  await q(
+    `INSERT INTO integration_chat_read (class_id, user_role, user_id, last_read_id) VALUES (?,?,?,?)
+     ON DUPLICATE KEY UPDATE last_read_id=GREATEST(last_read_id, VALUES(last_read_id)), updated_at=NOW(3)`,
+    [classId, role, uid, target]);
+  return target;
+}
+async function assertChatAccess(user, classId) {
+  if (user.role === 'teacher') {
+    const own = await classOwnedBy(classId, user.uid);
+    if (!own.ok) return { ok: false, status: own.status, msg: own.msg };
+    return { ok: true };
+  }
+  if (user.role === 'student') {
+    const m = await q1('SELECT 1 AS ok FROM integration_class_member WHERE class_id=? AND user_id=?', [classId, user.uid]);
+    if (!m) return { ok: false, status: 403, msg: '你不在该班级中' };
+    return { ok: true };
+  }
+  return { ok: false, status: 403, msg: '没有权限访问班级群聊' };
+}
 const resourceUploadMw = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_FILE_SIZE, files: 1 } }).single('file');
 function parseResourceUpload(req, res, next) {
   if (!req.is('multipart/form-data')) return next(new HttpError(400, '请选择要上传的文件'));
@@ -2389,6 +2457,44 @@ app.post('/api/student/announcements/:id/read', auth('student'), asyncH(async (r
   res.json({ ok: true });
 }));
 
+// ---- v0.5.0 班级群聊（师生共用接口，按班级成员身份校验） ----
+app.get('/api/classes/:id/chat', auth(), asyncH(async (req, res) => {
+  const classId = Number(req.params.id);
+  const acc = await assertChatAccess(req.user, classId);
+  if (!acc.ok) return res.status(acc.status).json({ error: acc.msg });
+  const afterId = Math.max(0, Number(req.query.afterId) || 0);
+  const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 60));
+  const messages = await listChatMessages(classId, afterId, limit);
+  const latestRow = await q1('SELECT COALESCE(MAX(id), 0) AS mx FROM integration_chat_message WHERE class_id=?', [classId]);
+  res.json({
+    messages,
+    latestId: Number(latestRow?.mx || 0),
+    unread: await chatUnreadCount(classId, req.user.role, req.user.uid),
+  });
+}));
+
+app.post('/api/classes/:id/chat', auth(), asyncH(async (req, res) => {
+  const classId = Number(req.params.id);
+  const acc = await assertChatAccess(req.user, classId);
+  if (!acc.ok) return res.status(acc.status).json({ error: acc.msg });
+  const content = String(req.body?.content || '').replace(/\r\n?/g, '\n').trim();
+  if (!content) return res.status(400).json({ error: '请输入消息内容' });
+  if ([...content].length > CHAT_MAX_LEN) return res.status(400).json({ error: `消息不能超过 ${CHAT_MAX_LEN} 字` });
+  const r = await q(
+    'INSERT INTO integration_chat_message (class_id, sender_role, sender_id, content) VALUES (?,?,?,?)',
+    [classId, req.user.role, req.user.uid, content]);
+  const message = await getChatMessage(r.insertId);
+  res.json({ message, latestId: Number(message?.id || 0) });
+}));
+
+app.post('/api/classes/:id/chat/read', auth(), asyncH(async (req, res) => {
+  const classId = Number(req.params.id);
+  const acc = await assertChatAccess(req.user, classId);
+  if (!acc.ok) return res.status(acc.status).json({ error: acc.msg });
+  const lastReadId = await markChatRead(classId, req.user.role, req.user.uid, req.body?.lastId);
+  res.json({ ok: true, lastReadId });
+}));
+
 // ---- v0.4.0 直播课堂（SRS RTMP 推流 + HLS/HTTP-FLV 观看 + 发布鉴权） ----
 app.post('/api/srs/on_publish', asyncH(async (req, res) => {
   const stream = String(req.body?.stream || req.query?.stream || '').trim();
@@ -2516,6 +2622,15 @@ app.get('/api/student/overview', auth('student'), asyncH(async (req, res) => {
        JOIN integration_class_member m ON m.class_id=a.class_id AND m.user_id=?
       WHERE NOT EXISTS (SELECT 1 FROM integration_announcement_read r WHERE r.announcement_id=a.id AND r.user_id=?)
       ORDER BY a.pinned DESC, a.id DESC LIMIT 6`, [uid, uid]);
+  let chatUnreadTotal = 0;
+  const unreadChats = [];
+  for (const c of classes) {
+    const n = await chatUnreadCount(c.id, 'student', uid);
+    if (n > 0) {
+      chatUnreadTotal += n;
+      unreadChats.push({ classId: c.id, className: c.name, count: n });
+    }
+  }
   res.json({
     stats: {
       classCount: classes.length,
@@ -2536,6 +2651,7 @@ app.get('/api/student/overview', auth('student'), asyncH(async (req, res) => {
     pendingExams: pendingExams.map((e) => ({ id: e.id, classId: e.class_id, className: e.class_name, title: e.title, endAt: e.end_at })),
     reminders,
     announcements: unreadAnn.map((a) => ({ id: a.id, classId: a.class_id, className: a.class_name, title: a.title, content: a.content, pinned: !!Number(a.pinned), createdAt: a.created_at })),
+    chatUnread: { total: chatUnreadTotal, items: unreadChats },
     events: await recentEvents({ where: 'WHERE e.user_id=? AND e.actor_role="student"', params: [uid], limit: 8 }),
   });
 }));
@@ -2568,6 +2684,7 @@ app.get('/api/student/classes', auth('student'), asyncH(async (req, res) => {
     c.taskTotal = tps.length;
     c.taskDone = tps.filter((t) => t.done).length;
     c.teacher_name = displayTeacher(c.teacher_name);
+    c.unreadChat = await chatUnreadCount(c.id, 'student', uid);
   }
   res.json({ classes });
 }));
@@ -2656,6 +2773,9 @@ app.get('/api/student/classes/:id', auth('student'), asyncH(async (req, res) => 
   }
   const resources = await listClassResources(classId);
   const announcements = await listStudentAnnouncements(classId, uid);
+  const chatMessages = await listChatMessages(classId, 0, 60);
+  const chatLatestRow = await q1('SELECT COALESCE(MAX(id), 0) AS mx FROM integration_chat_message WHERE class_id=?', [classId]);
+  const chatUnread = await chatUnreadCount(classId, 'student', uid);
   const live = await getActiveLive(classId);
   res.json({
     cls,
@@ -2669,6 +2789,9 @@ app.get('/api/student/classes/:id', auth('student'), asyncH(async (req, res) => 
     groups,
     resources,
     announcements,
+    chatMessages,
+    chatLatestId: Number(chatLatestRow?.mx || 0),
+    chatUnread,
     live,
     signins: signins.map((s) => ({ ...s, mode: s.mode || 'code', placeName: s.place_name || '', radiusM: Number(s.radius_m || 100), expiresAt: s.expires_at, active: !!Number(s.active), signed: !!Number(s.signed) })),
   });
@@ -4146,6 +4269,13 @@ app.get('/api/teacher/overview', auth('teacher'), asyncH(async (req, res) => {
         `SELECT COUNT(*) AS n FROM integration_signin_record r JOIN integration_signin s ON s.id=r.signin_id
           WHERE s.class_id IN (?) AND DATE(r.signed_at)=CURDATE()`, [classIds])
     : { n: 0 };
+  const chatUnreadMap = {};
+  let chatUnreadTotal = 0;
+  for (const c of classes) {
+    const n = await chatUnreadCount(c.id, 'teacher', tid);
+    chatUnreadMap[c.id] = n;
+    chatUnreadTotal += n;
+  }
   res.json({
     stats: {
       classCount: classes.length,
@@ -4156,11 +4286,13 @@ app.get('/api/teacher/overview', auth('teacher'), asyncH(async (req, res) => {
       taskCompletionRate: taskAssignedTotal ? Math.round((taskDoneTotal / taskAssignedTotal) * 100) : 0,
       avgScore: scoreN ? Math.round(scoreSum / scoreN) : 0,
       riskCount,
+      chatUnread: chatUnreadTotal,
     },
     classes: classes.map((c) => ({
       id: c.id, name: c.name, term: c.term, inviteCode: c.invite_code, invite_code: c.invite_code,
       member_count: c.member_count, course_count: c.course_count, signin_count: c.signin_count, created_at: c.created_at,
       avgScore: classMeta[c.id]?.avgScore ?? 0, riskTotal: classMeta[c.id]?.riskTotal ?? 0,
+      unreadChat: chatUnreadMap[c.id] || 0,
     })),
     events: await recentEvents({ where: "WHERE e.event_type <> 'login'", limit: 8 }),
   });
@@ -4327,6 +4459,9 @@ app.get('/api/teacher/classes/:id', auth('teacher'), asyncH(async (req, res) => 
   const questionBankCounts = questionTypeCounts(questionBank);
   const resources = await listClassResources(classId);
   const announcements = await listTeacherAnnouncements(classId);
+  const chatMessages = await listChatMessages(classId, 0, 60);
+  const chatLatestRow = await q1('SELECT COALESCE(MAX(id), 0) AS mx FROM integration_chat_message WHERE class_id=?', [classId]);
+  const chatUnread = await chatUnreadCount(classId, 'teacher', req.user.uid);
   const liveRooms = await listLiveRooms(classId, { teacher: true });
   const live = liveRooms.find((r) => r.status === 'active') || null;
   const events = await recentEvents({ where: 'WHERE e.class_id=?', params: [classId], limit: 20 });
@@ -4349,6 +4484,9 @@ app.get('/api/teacher/classes/:id', auth('teacher'), asyncH(async (req, res) => 
     signins,
     resources,
     announcements,
+    chatMessages,
+    chatLatestId: Number(chatLatestRow?.mx || 0),
+    chatUnread,
     liveRooms,
     live,
     events,

@@ -1,15 +1,24 @@
 {
+  "id": "/",
   "name": "学习不通 · AI 学习工作台",
   "short_name": "学习不通",
-  "description": "学习不通 StudyFlow：课程、课堂、考试与 AI 助教一体化教学工作台",
+  "description": "学习不通 StudyFlow：课程、课堂、考试、直播与 AI 助教一体化教学工作台",
   "lang": "zh-CN",
+  "dir": "ltr",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
+  "orientation": "any",
   "background_color": "#f4f0e7",
   "theme_color": "#12332b",
+  "categories": ["education", "productivity"],
   "icons": [
     { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
     { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+  ],
+  "shortcuts": [
+    { "name": "教学首页", "short_name": "教学", "url": "/#/teacher", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }] },
+    { "name": "学员首页", "short_name": "学习", "url": "/#/student", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }] },
+    { "name": "开放资源中心", "short_name": "资源", "url": "/#/resources", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }] }
   ]
 }
