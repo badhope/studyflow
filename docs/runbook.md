@@ -357,3 +357,12 @@ v0.3.0 教师首页课程中心改版：教师登录后的首页改为学习通�
 - **掌握规则**：课时标记学完 + 该节自测全部答对 = 已掌握；访问过 / 部分答对 / 学完但自测未全对 = 学习中；否则未开始。教师班级图谱以「≥60% 参与学员掌握」记为已掌握颜色。
 - **PWA**：Service Worker 缓存版本 `studyflow-v0.7.0-2`，预缓存 `/builtin-courses.js`、`/app.js`、`/app.css`。
 - **验收与文档**：`docs/v070-deep-learning-graph-analysis.md`；线上 `GET /api/health` 应返回 `0.7.0` / `schemaVersion 1`。
+
+### 8.8 v0.8.0 真实 WebGL 3D 知识星图与夜间天文台
+
+- **页面范围**：`#/learn`（课程中心 3D 神经网络星云主视觉）、`#/learn/deep-learning`（3D 课程知识星图）、`#/learn/<course>/<lesson>`（深色玻璃阅读器）、`#/analysis`（学员 / 教师 3D 学习分析）。这些页面自动挂 `body.theme-observatory`，离开后移除。
+- **前端资源**：`star-map.js`（Three.js 场景 / 交互 / WebGL 回退），`vendor/three.module.min.js`（Three.js r160 MIT，附 `three.LICENSE`），`assets/nebula-bg.webp`（AI 生成无文字星云背景贴图），`docs/design/mockups-v080/`（四张设计示意图）。
+- **交互验收点**：真实 3D 节点点击（Raycaster）、拖拽旋转、滚轮 / 双指缩放、自动旋转 / 放大 / 缩小 / 重置视角、点击关联节点、节点悬浮标签、详情联动「进入这一课 / 问 AI 助教」；切页自动释放 WebGL 上下文。
+- **WebGL 回退**：`--disable-webgl` 或动态 import 失败时，星图舞台显示 15 个可点击知识点列表（仍可联动详情），控制按钮隐藏；课程中心显示 CSS 发光球回退。
+- **PWA**：Service Worker 缓存 `studyflow-v0.8.0-1`，预缓存 `/star-map.js`、`/vendor/three.module.min.js`、`/assets/nebula-bg.webp`。
+- **验收与文档**：`docs/v080-3d-star-map-observatory.md`；线上 `GET /api/health` 应返回 `0.8.0` / `schemaVersion 1`；headless Playwright 需加 `--enable-webgl --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader`（真实浏览器无需）。
