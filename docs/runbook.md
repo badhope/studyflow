@@ -18,6 +18,8 @@ docker compose --profile core up -d --build
 
 首次启动 PlayEdu 会自己建表（`MigrationCheck` 自动执行），MySQL 首次初始化建 `playedu` 库。
 
+> v0.2.0 生产实测：官方 `surveyking/surveyking:v1.13.2` 镜像内置 profile 为 `h2 / dev / mysql`；compose 已固定 `PROFILE=${SURVEYKING_PROFILE:-mysql}` 与 `SK_DATABASE_INITIALIZED=true`，不要改回 `pro` 或 `h2`（否则卷王回落内置 H2，`/api/system` 不返回 `publicKey`，integration 建卷失败）。中转部署使用 `gateway-http`（`--profile relay`），见 `docs/v020-production-deploy.md`。
+
 | 入口 | 地址 | 默认账号 |
 |---|---|---|
 | PlayEdu 管理后台 | http://localhost:9900 | `admin@playedu.xyz` / `playedu` |

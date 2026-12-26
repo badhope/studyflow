@@ -200,6 +200,11 @@ services:
         condition: service_healthy
     environment:
       TZ: ${TZ:-Asia/Shanghai}
+      # 官方镜像 v1.13.2 内置 application-{h2,dev,mysql}.yml，用 --spring.profiles.active=${PROFILE} 启动；
+      # 必须传 PROFILE=mysql（MySQL 数据源 + 1991 端口），默认 h2 会让卷王使用内置 H2，与 MySQL 初始化 SQL 脱节
+      PROFILE: ${SURVEYKING_PROFILE:-mysql}
+      # 官方镜像默认 sk.database.initialized=false 时 /api/system 只返回 dbInitialized:false，不暴露公钥；MySQL 已由初始化 SQL 建库后必须显式打开
+      SK_DATABASE_INITIALIZED: "true"
       JAVA_OPTS: ${SURVEYKING_JAVA_OPTS:--Xms256m -Xmx768m}
       # v0.0.24 生产化：SurveyKing 改用 MySQL（不再依赖内置 H2 文件库）
       SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/surveyking?rewriteBatchedStatements=true&useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
@@ -262,6 +267,21 @@ services:
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
       - ./nginx/index.html:/usr/share/nginx/html/index.html:ro
+    logging: *default-logging
+
+  # 中转部署源站 HTTP 网关（v0.2.0）：公网 TLS 由入口机（如香港中转）终结后回源到此端口
+  # 用法：docker compose --profile relay up -d gateway-http；未知 Host 直接断开
+  gateway-http:
+    profiles: ["relay"]
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      SITE_DOMAIN: ${SITE_DOMAIN:-study.example.com}
+    ports:
+      - "${RELAY_GATEWAY_PORT:-18088}:80"
+    volumes:
+      - ./nginx/http-gateway.conf.template:/etc/nginx/templates/default.conf.template:ro
     logging: *default-logging
 
   # 生产 HTTPS 网关（v0.0.24）：把 SITE_DOMAIN 与 *.SITE_DOMAIN 收口到 HTTPS，HTTP 自动跳转

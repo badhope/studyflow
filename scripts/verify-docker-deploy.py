@@ -29,9 +29,9 @@ def main():
     print('== Compose 静态预检 ==')
     data = yaml.safe_load(COMPOSE.read_text())
     services = data.get('services', {})
-    for name in ['mysql', 's3', 'playedu', 'ai-engine', 'integration', 'surveyking', 'kkfileview', 'gateway', 'gateway-tls']:
+    for name in ['mysql', 's3', 'playedu', 'ai-engine', 'integration', 'surveyking', 'kkfileview', 'gateway', 'gateway-http', 'gateway-tls']:
         check(name in services, f'包含服务 {name}')
-    mysql = services.get('mysql', {}); sk = services.get('surveyking', {}); gt = services.get('gateway-tls', {})
+    mysql = services.get('mysql', {}); sk = services.get('surveyking', {}); gt = services.get('gateway-tls', {}); gh = services.get('gateway-http', {})
     check(any('mysql/init' in str(v) and 'docker-entrypoint-initdb.d' in str(v) for v in mysql.get('volumes', [])), 'mysql 挂载 deploy/mysql/init 到初始化目录')
     check(INIT_SQL.exists() and 'CREATE DATABASE IF NOT EXISTS `surveyking`' in INIT_SQL.read_text() and 'CREATE TABLE' in INIT_SQL.read_text(), '20-surveyking.sql 含建库建表内容')
     sk_env = sk.get('environment', {})
@@ -44,7 +44,12 @@ def main():
     cad_types = ['dwg', 'dxf', 'dwf', 'iges', 'igs', 'dwt', 'dng', 'ifc', 'dwfx', 'stl', 'cf2', 'plt']
     check(all(x in blocked for x in cad_types), 'kkFileView 默认通过 KK_PROHIBIT 禁用全部 CAD 扩展名（合规：未启用 aspose-cad 预览）')
     check('mysql' in (sk.get('depends_on') or {}), 'SurveyKing 依赖 MySQL 健康检查')
+    check(str(sk_env.get('PROFILE', '')) == '${SURVEYKING_PROFILE:-mysql}', 'SurveyKing 通过镜像 ENTRYPOINT 使用的 PROFILE 激活 mysql（MySQL 数据源，避免回落到内置 H2）')
+    check(str(sk_env.get('SK_DATABASE_INITIALIZED', '')) == 'true', 'SurveyKing 设置 SK_DATABASE_INITIALIZED=true，避免 /api/system 只返回 dbInitialized:false')
     check(gt.get('profiles') == ['tls'], 'gateway-tls 使用 tls profile')
+    check(gh.get('profiles') == ['relay'], 'gateway-http 使用 relay profile')
+    check(any('http-gateway.conf.template' in str(v) and '/etc/nginx/templates/' in str(v) for v in gh.get('volumes', [])), 'gateway-http 挂载中转源站 HTTP 模板')
+    check(any('SITE_DOMAIN' in str(k) for k in (gh.get('environment') or {})), 'gateway-http 注入 SITE_DOMAIN')
     check(any('prod.conf.template' in str(v) and '/etc/nginx/templates/' in str(v) for v in gt.get('volumes', [])), 'gateway-tls 挂载生产 HTTPS 模板')
     check(any(':443' in str(p) for p in gt.get('ports', [])), 'gateway-tls 暴露 443 端口')
 
@@ -59,6 +64,11 @@ def main():
     env_txt = ENV_EXAMPLE.read_text()
     check('SITE_DOMAIN=' in env_txt and 'TLS_CERT_DIR=' in env_txt, '.env.example 含 SITE_DOMAIN / TLS_CERT_DIR')
     check(CERT_README.exists(), 'deploy/nginx/certs/README.md 存在')
+    relay_tpl = (ROOT / 'deploy/nginx/http-gateway.conf.template').read_text() if (ROOT / 'deploy/nginx/http-gateway.conf.template').exists() else ''
+    check('server_name ${SITE_DOMAIN};' in relay_tpl, '中转源站模板以根域 ${SITE_DOMAIN} 作为工作台主入口')
+    for sub in ['pc', 'h5', 'admin', 'exam', 'preview', 'livekit', 'srs']:
+        check(f'{sub}.${{SITE_DOMAIN}}' in relay_tpl, f'中转源站模板包含 {sub}.${{SITE_DOMAIN}} 站点')
+    check('return 444;' in relay_tpl and 'X-Forwarded-Proto $forwarded_proto' in relay_tpl, '中转源站模板未知 Host 返回 444 并透传 X-Forwarded-Proto')
     check('KKFILEVIEW_PROHIBIT=' in env_txt and 'dwg' in env_txt and 'plt' in env_txt, '.env.example 含 KKFILEVIEW_PROHIBIT 默认禁用 CAD 扩展名')
 
     print('== 本地 nginx 渲染模板语法检查 ==')
@@ -82,6 +92,17 @@ http {{ include /etc/nginx/mime.types; access_log off; client_body_temp_path {td
             r = subprocess.run([nginx, '-t', '-c', str(td / 'main.conf')], capture_output=True, text=True)
             check(r.returncode == 0, '渲染后的 prod.conf.template 通过 nginx -t')
             if r.returncode != 0: print((r.stderr or r.stdout)[-500:])
+            relay_src = ROOT / 'deploy/nginx/http-gateway.conf.template'
+            if relay_src.exists():
+                relay_rendered = relay_src.read_text().replace('${SITE_DOMAIN}', 'study.example.com').replace('listen 80', 'listen 18082')
+                (td / 'relay.conf').write_text(relay_rendered)
+                main_relay = f'''worker_processes 1; pid {td}/nginx-relay.pid; error_log {td}/logs/relay-error.log; events {{ worker_connections 64; }}
+http {{ include /etc/nginx/mime.types; access_log off; client_body_temp_path {td}/tmp; proxy_temp_path {td}/tmp; fastcgi_temp_path {td}/tmp; uwsgi_temp_path {td}/tmp; scgi_temp_path {td}/tmp; include {td}/relay.conf; }}
+'''
+                (td / 'main-relay.conf').write_text(main_relay)
+                rr = subprocess.run([nginx, '-t', '-c', str(td / 'main-relay.conf')], capture_output=True, text=True)
+                check(rr.returncode == 0, '渲染后的 http-gateway.conf.template 通过 nginx -t')
+                if rr.returncode != 0: print((rr.stderr or rr.stdout)[-500:])
 
     print('== Docker 运行时检查 ==')
     if not shutil.which('docker'):

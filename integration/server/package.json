@@ -1,6 +1,6 @@
 {
   "name": "integration-hub",
-  "version": "0.1.4",
+  "version": "0.2.0",
   "private": true,
   "description": "学习不通 · AI 学习工作台自研薄层：统一登录 / 班级 / 任务点 / 课堂互动 / 作业 / 考试 / AI 助手（StudyFlow） / 学情事件",
   "main": "src/index.js",
