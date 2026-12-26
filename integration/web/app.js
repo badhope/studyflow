@@ -16,7 +16,7 @@ import { BUILTIN_COURSES } from './builtin-courses.js';
     const qs = bootParams.toString();
     history.replaceState(null, '', location.pathname + (qs ? `?${qs}` : '') + location.hash);
   }
-  const state = { me: null, links: null, timer: null, rushTimer: null, chatTimer: null, pickResult: null, modal: null, gestureDraft: [], pendingSignin: scannedSignin };
+  const state = { me: null, links: null, timer: null, rushTimer: null, chatTimer: null, pickResult: null, modal: null, gestureDraft: [], pendingSignin: scannedSignin, learnHydratedFor: '', analysisClassId: null };
   const PUBLIC_LINK_BASE_FOR_UI = `${location.origin}/#/live/`;
   const TYPE_LABEL = Object.freeze({ single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', calc: '计算题', code: '编程题', subjective: '简答题' });
   const LETTERS = Object.freeze(['A', 'B', 'C', 'D', 'E', 'F']);
@@ -348,6 +348,7 @@ import { BUILTIN_COURSES } from './builtin-courses.js';
         </div>
         <div class="topbar-spacer"></div>
         <a class="link-btn" href="#/learn"${location.hash.startsWith('#/learn') ? ' aria-current="page"' : ''}>内置课程</a>
+        <a class="link-btn analysis-top-link" href="#/analysis"${location.hash === '#/analysis' ? ' aria-current="page"' : ''}>学习分析</a>
         <a class="link-btn" href="#/resources"${location.hash === '#/resources' ? ' aria-current="page"' : ''}>资源中心</a>
         <a class="link-btn assistant-link" href="#/assistant"${location.hash.startsWith('#/assistant') ? ' aria-current="page"' : ''}><span class="assistant-full">AI 助手</span><span class="assistant-short">AI</span></a>
         <a class="link-btn" href="${esc(state.links.pc)}" target="_blank" rel="noopener">学习端 ↗</a>
@@ -368,6 +369,7 @@ import { BUILTIN_COURSES } from './builtin-courses.js';
     if (out) out.addEventListener('click', async () => {
       try { await api('/api/auth/logout', { method: 'POST' }); } catch { /* ignore */ }
       state.me = null;
+      state.learnHydratedFor = '';
       renderLogin();
     });
   }
@@ -935,21 +937,233 @@ import { BUILTIN_COURSES } from './builtin-courses.js';
   function writeLearnProgress(all) {
     try { localStorage.setItem(learnStoreKey(), JSON.stringify(all)); } catch { /* 隐私模式下只保留当前页状态 */ }
   }
+  const learnIntList = (arr, max = 500) => [...new Set((Array.isArray(arr) ? arr : []).map(Number).filter((i) => Number.isInteger(i) && i >= 0 && i <= max))].sort((a, b) => a - b);
+  function normalizeLearnRecord(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const quiz = {};
+    if (src.quiz && typeof src.quiz === 'object') {
+      for (const [k, v] of Object.entries(src.quiz)) {
+        const idx = Number(k);
+        if (!Number.isInteger(idx) || idx < 0 || idx > 500) continue;
+        if (v && typeof v === 'object') quiz[idx] = { correct: Math.max(0, Number(v.correct) || 0), total: Math.max(0, Number(v.total) || 0) };
+        else quiz[idx] = { correct: Math.max(0, Number(v) || 0), total: 0 };
+      }
+    }
+    const last = Number(src.last);
+    return { done: learnIntList(src.done), visited: learnIntList(src.visited), quiz, last: Number.isInteger(last) && last >= 0 ? last : null };
+  }
+  function mergeLearnRecords(a, b) {
+    const ra = normalizeLearnRecord(a), rb = normalizeLearnRecord(b);
+    const quiz = {};
+    for (const k of new Set([...Object.keys(ra.quiz), ...Object.keys(rb.quiz)])) {
+      const qa = ra.quiz[k] || { correct: 0, total: 0 }, qb = rb.quiz[k] || { correct: 0, total: 0 };
+      quiz[k] = { correct: Math.max(qa.correct, qb.correct), total: Math.max(qa.total, qb.total) };
+    }
+    return {
+      done: learnIntList([...ra.done, ...rb.done]),
+      visited: learnIntList([...ra.visited, ...rb.visited]),
+      quiz,
+      last: rb.last != null ? rb.last : ra.last,
+    };
+  }
+  function syncLearnCourseToServer(courseId) {
+    if (!state.me) return;
+    const rec = readLearnProgress()[courseId];
+    if (!rec) return;
+    api('/api/learn/progress', { method: 'POST', body: { courseId, progress: rec } }).catch(() => {});
+  }
+  async function hydrateLearnProgressFromServer() {
+    if (!state.me) return false;
+    const key = `${state.me.role}_${state.me.id}`;
+    if (state.learnHydratedFor === key) return false;
+    state.learnHydratedFor = key;
+    try {
+      const d = await api('/api/learn/progress');
+      const local = readLearnProgress();
+      let changed = false;
+      for (const [cid, remote] of Object.entries(d.items || {})) {
+        const before = normalizeLearnRecord(local[cid]);
+        const merged = mergeLearnRecords(before, remote);
+        if (JSON.stringify(merged) !== JSON.stringify(before)) { local[cid] = merged; changed = true; }
+      }
+      if (changed) writeLearnProgress(local);
+      return changed;
+    } catch { return false; }
+  }
   function courseDoneIndexes(course) {
     const all = readLearnProgress();
     const raw = all[course.id] && Array.isArray(all[course.id].done) ? all[course.id].done : [];
-    return [...new Set(raw.map(Number).filter((i) => Number.isInteger(i) && i >= 0 && i < course.lessons.length))].sort((a, b) => a - b);
+    return learnIntList(raw).filter((i) => i < course.lessons.length);
+  }
+  function courseVisitedIndexes(course) {
+    const all = readLearnProgress();
+    const raw = all[course.id] && Array.isArray(all[course.id].visited) ? all[course.id].visited : [];
+    return learnIntList(raw).filter((i) => i < course.lessons.length);
+  }
+  function markLessonVisited(courseId, idx) {
+    const all = readLearnProgress();
+    const rec = normalizeLearnRecord(all[courseId]);
+    if (rec.visited.includes(Number(idx))) return;
+    rec.visited = [...new Set([...rec.visited, Number(idx)])].sort((a, b) => a - b);
+    if (rec.last == null) rec.last = Number(idx);
+    all[courseId] = rec;
+    writeLearnProgress(all);
+    syncLearnCourseToServer(courseId);
   }
   function setLessonDone(courseId, idx, done = true) {
     const all = readLearnProgress();
-    const rec = all[courseId] && Array.isArray(all[courseId].done) ? all[courseId].done.map(Number) : [];
-    const set = new Set(rec);
-    if (done) set.add(Number(idx)); else set.delete(Number(idx));
-    all[courseId] = { ...(all[courseId] || {}), done: [...set].filter((i) => Number.isInteger(i) && i >= 0).sort((a, b) => a - b), last: Number(idx) };
+    const rec = normalizeLearnRecord(all[courseId]);
+    const set = new Set(rec.done);
+    if (done) { set.add(Number(idx)); rec.visited = [...new Set([...rec.visited, Number(idx)])].sort((a, b) => a - b); }
+    else set.delete(Number(idx));
+    rec.done = [...set].filter((i) => Number.isInteger(i) && i >= 0).sort((a, b) => a - b);
+    rec.last = Number(idx);
+    all[courseId] = rec;
     writeLearnProgress(all);
+    syncLearnCourseToServer(courseId);
+  }
+  function setLessonQuiz(courseId, idx, correct, total) {
+    const all = readLearnProgress();
+    const rec = normalizeLearnRecord(all[courseId]);
+    const prev = rec.quiz[idx] || { correct: 0, total: 0 };
+    rec.quiz[idx] = { correct: Math.max(prev.correct, Number(correct) || 0), total: Math.max(prev.total, Number(total) || 0) };
+    rec.visited = [...new Set([...rec.visited, Number(idx)])].sort((a, b) => a - b);
+    all[courseId] = rec;
+    writeLearnProgress(all);
+    syncLearnCourseToServer(courseId);
+  }
+  function getCourseGraph(course) {
+    if (course.graph && Array.isArray(course.graph.nodes) && course.graph.nodes.length) return course.graph;
+    const nodes = course.lessons.map((l, i) => ({ id: `l${i}`, name: l.title, desc: l.intro, lesson: i, row: 0 }));
+    const edges = nodes.slice(1).map((n, i) => [`l${i}`, n.id]);
+    return { nodes, edges };
+  }
+  function lessonNodeState(course, lessonIdx, rec) {
+    const lesson = course.lessons[lessonIdx];
+    const r = normalizeLearnRecord(rec);
+    const done = r.done.includes(lessonIdx);
+    const visited = r.visited.includes(lessonIdx);
+    const quiz = r.quiz[lessonIdx];
+    const quizTotal = lesson && Array.isArray(lesson.quiz) ? lesson.quiz.length : 0;
+    if (done && (quizTotal === 0 || (quiz && quiz.correct >= quizTotal))) return 'mastered';
+    if (done || visited || (quiz && quiz.correct > 0)) return 'learning';
+    return 'todo';
+  }
+  function courseProgressStats(course, rawRec) {
+    const rec = normalizeLearnRecord(rawRec);
+    const doneList = rec.done.filter((i) => i < course.lessons.length);
+    const visitedList = rec.visited.filter((i) => i < course.lessons.length);
+    let quizCorrect = 0, quizTotal = 0;
+    const nodeStates = {};
+    course.lessons.forEach((l, i) => {
+      const total = Array.isArray(l.quiz) ? l.quiz.length : 0;
+      quizTotal += total;
+      quizCorrect += Math.min(total, rec.quiz[i]?.correct || 0);
+    });
+    const graph = getCourseGraph(course);
+    graph.nodes.forEach((n) => { nodeStates[n.id] = lessonNodeState(course, n.lesson, rec); });
+    const masteredNodes = Object.values(nodeStates).filter((x) => x === 'mastered').length;
+    const learningNodes = Object.values(nodeStates).filter((x) => x === 'learning').length;
+    const started = doneList.length > 0 || visitedList.length > 0 || quizCorrect > 0;
+    return {
+      rec, done: doneList, visited: visitedList, doneCount: doneList.length,
+      totalLessons: course.lessons.length, quizCorrect, quizTotal,
+      accuracy: quizTotal ? Math.round((quizCorrect / quizTotal) * 100) : 0,
+      nodeStates, masteredNodes, learningNodes, totalNodes: graph.nodes.length, started,
+    };
   }
   function learnInline(text) {
     return esc(text).replace(/`([^`]+)`/g, '<code>$1</code>');
+  }
+  // ------------------------------------------------------------------ v0.7.0 知识图谱与学习分析
+  function graphLabelLines(name) {
+    const raw = String(name || '').trim();
+    if (!raw) return ['知识点'];
+    const tokens = raw.split(/\s+/);
+    const lines = [];
+    let cur = '';
+    const visibleLen = (x) => Array.from(x).length;
+    for (const tok of tokens) {
+      if (!cur) { cur = tok; continue; }
+      const joined = `${cur} ${tok}`;
+      if (visibleLen(joined) <= 10) { cur = joined; continue; }
+      lines.push(cur); cur = tok;
+    }
+    if (cur) lines.push(cur);
+    const out = [];
+    for (const line of lines) {
+      const chars = Array.from(line);
+      const asciiOnly = /^[\x20-\x7e]+$/.test(line);
+      const limit = asciiOnly ? 13 : line.includes(' ') ? 10 : 8;
+      if (chars.length <= limit) { out.push(line); continue; }
+      for (let i = 0; i < chars.length; i += 7) out.push(chars.slice(i, i + 7).join(''));
+    }
+    if (out.length > 3) { const rest = out.slice(2).join(''); out.length = 2; out.push(rest.length > 7 ? rest.slice(0, 6) + '…' : rest); }
+    return out;
+  }
+  function learnGraphLegend() {
+    return `<div class="learn-graph-legend"><span><i class="lg-key mastered"></i>已掌握</span><span><i class="lg-key learning"></i>学习中</span><span><i class="lg-key todo"></i>未开始</span></div>`;
+  }
+  function renderLearnGraph(course, { idPrefix = 'course', statusOf = null, hrefOf = null, tooltipOf = null } = {}) {
+    const graph = getCourseGraph(course);
+    const nodeW = 118, nodeH = 58, x0 = 82, y0 = 64, gapX = 136, gapY = 108;
+    const maxLesson = Math.max(...graph.nodes.map((n) => Number(n.lesson) || 0), 0);
+    const maxRow = Math.max(...graph.nodes.map((n) => Number(n.row) || 0), 0);
+    const width = Math.max(740, x0 + maxLesson * gapX + nodeW / 2 + 26);
+    const height = Math.max(300, y0 + maxRow * gapY + nodeH + 26);
+    const pos = {};
+    graph.nodes.forEach((n) => { pos[n.id] = { x: x0 + (Number(n.lesson) || 0) * gapX, y: y0 + (Number(n.row) || 0) * gapY }; });
+    const defs = `<defs><marker id="${idPrefix}-lg-arrow" viewBox="0 0 8 8" refX="6.5" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0.5,0.8 L7.5,4 L0.5,7.2 Z" class="lg-arrow"></path></marker></defs>`;
+    const edges = (graph.edges || []).map(([a, b]) => {
+      const pa = pos[a], pb = pos[b];
+      if (!pa || !pb) return '';
+      const forward = pb.x > pa.x;
+      let sx, sy, tx, ty, d;
+      if (forward) {
+        sx = pa.x + nodeW / 2; sy = pa.y; tx = pb.x - nodeW / 2 - 2; ty = pb.y;
+        d = `M ${sx} ${sy} C ${sx + 34} ${sy}, ${tx - 34} ${ty}, ${tx} ${ty}`;
+      } else {
+        sx = pa.x; sy = pa.y + nodeH / 2; tx = pb.x; ty = pb.y + nodeH / 2;
+        d = `M ${sx} ${sy} C ${sx} ${sy + 42}, ${tx} ${ty + 42}, ${tx} ${ty + 2}`;
+      }
+      return `<path class="learn-graph-edge" d="${d}" marker-end="url(#${idPrefix}-lg-arrow)"></path>`;
+    }).join('');
+    const nodes = graph.nodes.map((n) => {
+      const st = statusOf ? statusOf(n) : lessonNodeState(course, n.lesson, readLearnProgress()[course.id] || {});
+      const p = pos[n.id];
+      const lines = graphLabelLines(n.name);
+      const lineH = 13.5;
+      const firstY = nodeH / 2 - ((lines.length - 1) * lineH) / 2 + 4;
+      const href = hrefOf ? hrefOf(n) : `#/learn/${course.id}/${n.lesson}`;
+      const tip = tooltipOf ? tooltipOf(n) : `第 ${Number(n.lesson) + 1} 课 · ${n.desc || n.name}`;
+      const stateLabel = st === 'mastered' ? '已掌握' : st === 'learning' ? '学习中' : '未开始';
+      const x = p.x - nodeW / 2, y = p.y - nodeH / 2;
+      return `<a class="lg-link" href="${esc(href)}" aria-label="${esc(n.name)}，${stateLabel}，${esc(tip)}">
+        <g class="lg-node ${st}" transform="translate(${x},${y})" tabindex="0" role="link">
+          <title>${esc(n.name)} · ${stateLabel} · ${esc(tip)}</title>
+          <rect width="${nodeW}" height="${nodeH}" rx="14"></rect>
+          <circle class="lg-dot" cx="${nodeW - 13}" cy="12" r="4"></circle>
+          <text class="lg-label" text-anchor="middle">${lines.map((ln, i) => `<tspan x="${nodeW / 2}" y="${firstY + i * lineH}">${esc(ln)}</tspan>`).join('')}</text>
+        </g>
+      </a>`;
+    }).join('');
+    return `<div class="learn-graph-scroll"><svg class="learn-graph-svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" aria-label="${esc(course.title)} 知识图谱">
+      ${defs}<g class="learn-graph-edges">${edges}</g><g class="learn-graph-nodes">${nodes}</g>
+    </svg></div>`;
+  }
+  function renderLearnNodeChips(course, lesson, idx) {
+    const graph = getCourseGraph(course);
+    const ids = Array.isArray(lesson.knowledgePoints) ? lesson.knowledgePoints : [];
+    const nodes = graph.nodes.filter((n) => ids.includes(n.id));
+    if (!nodes.length) return '';
+    const rec = readLearnProgress()[course.id] || {};
+    return `<div class="learn-node-chips" aria-label="本节知识点">
+      ${nodes.map((n) => {
+        const st = lessonNodeState(course, n.lesson, rec);
+        const label = st === 'mastered' ? '已掌握' : st === 'learning' ? '学习中' : '待学习';
+        return `<a class="learn-node-chip ${st}" href="#/learn/${course.id}" title="${esc(n.desc || '')}"><span class="chip-dot"></span>${esc(n.name)}<em>${label}</em></a>`;
+      }).join('')}
+    </div>`;
   }
   function learnPublicHeader() {
     return `<header class="topbar">
@@ -980,31 +1194,32 @@ import { BUILTIN_COURSES } from './builtin-courses.js';
       <main class="page learn-page">
         <div class="hero">
           <div>
-            <div class="eyebrow">内置课程中心 · 打开就能学</div>
-            <h1>先学一点真东西</h1>
-            <p class="sub">3 门原创短课、10 节内容：Python 入门、AI 学习法与数据分析常识。每节 6–9 分钟，带可运行示例和即时自测；学习进度自动保存在当前浏览器。</p>
+            <div class="eyebrow">内置课程中心 · 知识图谱 · 学习分析</div>
+            <h1>从深度学习开始，把知识学成一张图</h1>
+            <p class="sub">${BUILTIN_COURSES.length} 门原创课程、${totalLessons} 节内容：以「深度学习核心课」为主干，配 Python 入门、AI 学习法与数据分析。每节有讲解、示例和即时自测；登录后进度同步云端，可查看知识图谱掌握情况与个人学习分析。</p>
           </div>
           <div class="hero-actions">
             ${state.me
-              ? (isTeacher ? `<a class="btn primary" href="#/teacher">回到教学首页 →</a>` : `<a class="btn primary" href="#/student">回到学员首页 →</a><a class="btn" href="#/assistant">问 AI 助教 →</a>`)
+              ? (isTeacher ? `<a class="btn primary" href="#/analysis">班级学习分析 →</a><a class="btn" href="#/teacher">回到教学首页 →</a>` : `<a class="btn primary" href="#/analysis">我的学习分析 →</a><a class="btn" href="#/student">回到学员首页 →</a><a class="btn" href="#/assistant">问 AI 助教 →</a>`)
               : `<a class="btn primary" href="#/">登录学习不通 →</a><a class="btn" href="#/resources">开放资源中心 →</a>`}
           </div>
         </div>
         <div class="learn-overview">
-          <span><b>${BUILTIN_COURSES.length}</b> 门原创短课</span><i></i>
-          <span><b>${totalLessons}</b> 节图文 + 练习</span><i></i>
+          <span><b>${BUILTIN_COURSES.length}</b> 门原创课程</span><i></i>
+          <span><b>${totalLessons}</b> 节图文 + 自测</span><i></i>
           <span><b>${doneTotal}</b> 节已学完</span>
-          ${state.me ? '' : '<em>游客也能直接学，记在本机；登录后按账号单独记进度</em>'}
+          ${state.me ? '<em>进度已同步云端，可在「学习分析」查看知识图谱与薄弱点</em>' : '<em>游客也能直接学，记在本机；登录后同步云端并生成学习分析</em>'}
         </div>
         <div class="learn-grid">
           ${BUILTIN_COURSES.map((c, ci) => {
             const done = courseDoneIndexes(c).length;
             const pct = Math.round((done / c.lessons.length) * 100);
-            return `<a class="learn-course-card tone-${ci % 3}" href="#/learn/${c.id}">
-              <div class="learn-card-top"><span class="tag teal">${esc(c.tag)}</span><span class="learn-level">${esc(c.level)} · ${c.lessons.length} 节 · 约 ${c.minutes} 分钟</span></div>
+            return `<a class="learn-course-card tone-${ci % 3}${c.featured ? ' featured' : ''}" href="#/learn/${c.id}">
+              <div class="learn-card-top"><span class="tag teal">${esc(c.tag)}</span>${c.featured ? '<span class="learn-core-pill">核心课程</span>' : ''}<span class="learn-level">${esc(c.level)} · ${c.lessons.length} 节 · 约 ${c.minutes} 分钟</span></div>
               <h2>${esc(c.title)}</h2>
               <p class="learn-card-sub">${esc(c.subtitle)}</p>
               <p class="learn-card-summary">${esc(c.summary)}</p>
+              ${c.graph ? `<div class="learn-card-graph-meta">知识图谱 · ${c.graph.nodes.length} 个知识点 · ${c.graph.edges.length} 条关联</div>` : ''}
               <div class="learn-card-progress">
                 <div class="bar-row"><div class="bar"><i style="width:${pct}%"></i></div><span class="pct">${done} / ${c.lessons.length}</span></div>
                 <span class="learn-go">${done === 0 ? '开始学习 →' : done === c.lessons.length ? '已学完 · 再复习 →' : '继续学习 →'}</span>
@@ -1038,6 +1253,18 @@ import { BUILTIN_COURSES } from './builtin-courses.js';
           <p>${esc(course.summary)}</p>
           <div class="bar-row" style="margin-top:14px"><div class="bar"><i style="width:${pct}%"></i></div><span class="pct">${done.length} / ${course.lessons.length} 已学完</span></div>
         </div>
+        ${(() => {
+          const g = getCourseGraph(course);
+          const stats = courseProgressStats(course, readLearnProgress()[course.id] || {});
+          return `<section class="card learn-graph-card" id="learn-graph">
+            <div class="learn-graph-head">
+              <div><div class="eyebrow">知识图谱</div><h2>这门课的知识点关系</h2><p class="small muted">点任意节点直达对应课时；学完课时并把自测答对，节点会变成「已掌握」。</p></div>
+              <div class="learn-graph-side"><b>${stats.masteredNodes} / ${stats.totalNodes}</b><span>知识点已掌握</span></div>
+            </div>
+            ${renderLearnGraph(course, { idPrefix: 'course' })}
+            <div class="learn-graph-foot">${learnGraphLegend()}<span class="hint">共 ${g.nodes.length} 个知识点 · ${(g.edges || []).length} 条先修 / 关联关系</span></div>
+          </section>`;
+        })()}
         <div class="learn-lesson-list">
           ${course.lessons.map((l, i) => `<a class="learn-lesson-row${doneSet.has(i) ? ' done' : ''}" href="#/learn/${course.id}/${i}">
             <span class="learn-lesson-num">${doneSet.has(i) ? '✓' : i + 1}</span>
@@ -1057,6 +1284,7 @@ import { BUILTIN_COURSES } from './builtin-courses.js';
   function renderLearnLesson(course, idx) {
     const lesson = course.lessons[idx];
     if (!lesson) return renderLearnCourse(course);
+    markLessonVisited(course.id, idx);
     const done = courseDoneIndexes(course);
     const doneSet = new Set(done);
     const isDone = doneSet.has(idx);
@@ -1072,6 +1300,7 @@ import { BUILTIN_COURSES } from './builtin-courses.js';
           <div class="eyebrow">第 ${idx + 1} 课 · 约 ${lesson.minutes} 分钟</div>
           <h1>${esc(lesson.title)}</h1>
           <p class="sub">${esc(lesson.intro)}</p>
+          ${renderLearnNodeChips(course, lesson, idx)}
         </header>
         <article class="learn-article">
           ${lesson.sections.map((sec) => `<section class="learn-section">
@@ -1117,11 +1346,12 @@ import { BUILTIN_COURSES } from './builtin-courses.js';
         if (done) return;
         if (oi === q.answer) {
           done = true; solved += 1;
+          setLessonQuiz(course.id, idx, solved, lesson.quiz.length);
           opts.forEach((b, bi) => { b.disabled = true; if (bi === q.answer) b.classList.add('correct'); });
           explain.hidden = false;
           explain.className = 'learn-quiz-explain correct';
           explain.innerHTML = `<b>答对了。</b>${esc(q.explain)}`;
-          const st = $('#learn-quiz-state'); if (st) st.textContent = `已答对 ${solved} / ${lesson.quiz.length}`;
+          const st = $('#learn-quiz-state'); if (st) st.textContent = `已答对 ${solved} / ${lesson.quiz.length} · 已记入学习分析`;
         } else {
           btn.classList.add('wrong');
           explain.hidden = false;
@@ -1148,9 +1378,15 @@ import { BUILTIN_COURSES } from './builtin-courses.js';
       else renderLearnPage(course.id, idx, true);
     });
   }
-  function renderLearnPage(courseId = '', lessonIdx = '') {
+  async function renderLearnPage(courseId = '', lessonIdx = '') {
     clearTimer();
     window.scrollTo(0, 0);
+    const enteredHash = location.hash;
+    if (state.me) {
+      await hydrateLearnProgressFromServer();
+      if (location.hash !== enteredHash) return;
+      window.scrollTo(0, 0);
+    }
     if (!courseId) { renderLearnHome(); return; }
     const course = BUILTIN_COURSES.find((c) => c.id === courseId);
     if (!course) {
@@ -1161,6 +1397,243 @@ import { BUILTIN_COURSES } from './builtin-courses.js';
     const idx = Number(lessonIdx);
     if (!Number.isInteger(idx) || idx < 0 || idx >= course.lessons.length) { renderLearnCourse(course); return; }
     renderLearnLesson(course, idx);
+  }
+
+  // ------------------------------------------------------------------ v0.7.0 用户分析 / 学情画像
+  function analysisLoading(text) {
+    return `${topbar()}<main class="page analysis-page"><div class="card"><div class="empty">${esc(text)}</div></div></main>`;
+  }
+  function analysisStatCards(cards) {
+    return `<div class="analysis-stats">${cards.map((c) => `<div class="card analysis-stat"><span>${esc(c.label)}</span><b>${c.value}</b><small>${esc(c.sub || '')}</small></div>`).join('')}</div>`;
+  }
+  async function renderStudentAnalysis() {
+    clearTimer();
+    window.scrollTo(0, 0);
+    appEl.innerHTML = analysisLoading('正在汇总你的学习数据…');
+    bindTopbar();
+    let d;
+    try { d = await api('/api/learn/profile'); }
+    catch (e) { appEl.innerHTML = `${topbar()}<main class="page analysis-page"><div class="card"><div class="empty">${esc(e.message || '加载失败')}</div></div></main>`; bindTopbar(); return; }
+    const all = readLearnProgress();
+    let changed = false;
+    for (const [cid, remote] of Object.entries(d.items || {})) {
+      const before = normalizeLearnRecord(all[cid]);
+      const merged = mergeLearnRecords(before, remote);
+      if (JSON.stringify(before) !== JSON.stringify(merged)) { all[cid] = merged; changed = true; }
+    }
+    if (changed) writeLearnProgress(all);
+    const deep = BUILTIN_COURSES.find((c) => c.id === 'deep-learning') || BUILTIN_COURSES[0];
+    const stats = courseProgressStats(deep, all[deep.id] || {});
+    const graph = getCourseGraph(deep);
+    const weakNodes = graph.nodes.filter((n) => stats.nodeStates[n.id] !== 'mastered')
+      .sort((a, b) => (stats.nodeStates[a.id] === 'learning' ? 0 : 1) - (stats.nodeStates[b.id] === 'learning' ? 0 : 1) || a.lesson - b.lesson);
+    const nextLesson = deep.lessons.findIndex((_, i) => !stats.done.includes(i));
+    const courseRows = BUILTIN_COURSES.map((c) => {
+      const st = courseProgressStats(c, all[c.id] || {});
+      const pct = Math.round((st.doneCount / st.totalLessons) * 100);
+      return `<a class="analysis-course-row" href="#/learn/${c.id}">
+        <div><b>${esc(c.title)}</b><small>${st.doneCount} / ${st.totalLessons} 节${c.graph ? ` · 知识点 ${st.masteredNodes}/${st.totalNodes}` : ''}</small></div>
+        <div class="analysis-course-bar"><div class="bar"><i style="width:${pct}%"></i></div><span>${pct}%</span></div>
+        <span class="analysis-arrow">→</span>
+      </a>`;
+    }).join('');
+    appEl.innerHTML = `
+      ${topbar()}
+      <main class="page analysis-page">
+        <a class="back-link" href="#/student">← 回到学员首页</a>
+        <div class="hero analysis-hero">
+          <div>
+            <div class="eyebrow">学习分析 · ${esc(state.me.name || d.name || '')}</div>
+            <h1>看清自己学到哪了</h1>
+            <p class="sub">这份画像根据你在内置课程里的课时进度与自测结果实时计算，并同步到云端。先看知识图谱，再决定下一节学什么。</p>
+          </div>
+          <div class="hero-actions">
+            <a class="btn primary" href="#/learn/${deep.id}/${nextLesson >= 0 ? nextLesson : 0}">${stats.started ? '继续深度学习 →' : '开始深度学习 →'}</a>
+            <a class="btn" href="#/learn/${deep.id}">查看课程与知识图谱 →</a>
+          </div>
+        </div>
+        ${analysisStatCards([
+          { label: '深度学习课时', value: `${stats.doneCount}<small> / ${stats.totalLessons} 节</small>`, sub: stats.started ? '按「学完这一节」统计' : '还没开始，先学第一课' },
+          { label: '自测正确率', value: stats.quizCorrect > 0 ? `${stats.accuracy}<small>%</small>` : '—', sub: `已答对 ${stats.quizCorrect} / ${stats.quizTotal} 题` },
+          { label: '知识点掌握', value: `${stats.masteredNodes}<small> / ${stats.totalNodes}</small>`, sub: `${stats.learningNodes} 个正在学习` },
+          { label: '云端同步', value: '已开启', sub: '教师端班级分析可见你的进度' },
+        ])}
+        <div class="analysis-grid">
+          <section class="card learn-graph-card analysis-graph-card" id="profile-graph">
+            <div class="learn-graph-head">
+              <div><div class="eyebrow">我的知识图谱</div><h2>${esc(deep.title)}</h2><p class="small muted">颜色代表你的掌握状态：学完课时并答对自测才会点亮；点节点可以直接去对应课时。</p></div>
+              <div class="learn-graph-side"><b>${stats.masteredNodes} / ${stats.totalNodes}</b><span>已掌握知识点</span></div>
+            </div>
+            ${renderLearnGraph(deep, { idPrefix: 'profile', statusOf: (n) => stats.nodeStates[n.id] || 'todo' })}
+            <div class="learn-graph-foot">${learnGraphLegend()}<span class="hint">共 ${graph.nodes.length} 个知识点 · ${(graph.edges || []).length} 条关联</span></div>
+          </section>
+          <aside class="stack analysis-side">
+            <section class="card analysis-next">
+              <div class="eyebrow">下一步怎么学</div>
+              <h2>${nextLesson >= 0 ? `第 ${nextLesson + 1} 课 · ${esc(deep.lessons[nextLesson].title)}` : '课时已全部学完'}</h2>
+              <p class="small muted">${nextLesson >= 0 ? '先读完这一节，再完成下面的即时自测。' : '现在可以回头重做自测，把还没掌握的知识点补齐。'}</p>
+              <a class="btn primary" style="width:100%;justify-content:space-between" href="#/learn/${deep.id}/${nextLesson >= 0 ? nextLesson : 0}"><span>${nextLesson >= 0 ? '去学这一课' : '复习第 1 课'}</span><span>→</span></a>
+              <div class="analysis-weak-list">
+                <b>还需要补的知识点</b>
+                ${weakNodes.length ? weakNodes.slice(0, 4).map((n) => `<a href="#/learn/${deep.id}/${n.lesson}"><span>${esc(n.name)}</span><em class="${stats.nodeStates[n.id]}">${stats.nodeStates[n.id] === 'learning' ? '学习中' : '未开始'}</em></a>`).join('') : '<p class="small muted">全部知识点都已掌握，很棒。</p>'}
+              </div>
+              <button type="button" class="btn" id="ana-ai-btn" style="width:100%;justify-content:center">让 AI 帮我制定补弱计划 →</button>
+            </section>
+            <section class="card">
+              <div class="card-head"><h2>我的其他课程</h2><span class="hint">${BUILTIN_COURSES.length} 门</span></div>
+              <div class="analysis-course-list">${courseRows}</div>
+            </section>
+          </aside>
+        </div>
+      </main>`;
+    bindTopbar();
+    const aiBtn = $('#ana-ai-btn');
+    if (aiBtn) aiBtn.addEventListener('click', () => {
+      const weakNames = weakNodes.slice(0, 3).map((n) => n.name).join('、') || '无（已全部掌握）';
+      try {
+        sessionStorage.setItem('studyflow_ai_prefill', `我在学习不通的深度学习核心课，已学完 ${stats.doneCount}/${stats.totalLessons} 节，自测答对 ${stats.quizCorrect}/${stats.quizTotal} 题，还需要补的知识点：${weakNames}。请帮我制定一个 3 天补弱计划，并先讲清第一个薄弱点。`);
+      } catch { /* ignore */ }
+      location.hash = '#/assistant';
+    });
+  }
+
+  async function renderTeacherAnalysis() {
+    clearTimer();
+    window.scrollTo(0, 0);
+    appEl.innerHTML = analysisLoading('正在汇总班级学习数据…');
+    bindTopbar();
+    let classes = [];
+    try { classes = (await api('/api/teacher/classes')).classes || []; }
+    catch (e) { appEl.innerHTML = `${topbar()}<main class="page analysis-page"><div class="card"><div class="empty">${esc(e.message || '加载失败')}</div></div></main>`; bindTopbar(); return; }
+    if (!classes.length) {
+      appEl.innerHTML = `${topbar()}<main class="page analysis-page"><a class="back-link" href="#/teacher">← 回到教学首页</a><div class="card"><div class="empty"><div class="big">◌</div>还没有班级，先建一间班级再来看学习分析。<div style="margin-top:14px"><a class="btn primary" href="#/teacher">去教学首页 →</a></div></div></div></main>`;
+      bindTopbar(); return;
+    }
+    const classId = state.analysisClassId && classes.some((c) => Number(c.id) === Number(state.analysisClassId)) ? Number(state.analysisClassId) : Number(classes[0].id);
+    state.analysisClassId = classId;
+    let data;
+    try { data = await api(`/api/teacher/classes/${classId}/learning-analysis?courseId=deep-learning`); }
+    catch (e) { appEl.innerHTML = `${topbar()}<main class="page analysis-page"><div class="card"><div class="empty">${esc(e.message || '加载失败')}</div></div></main>`; bindTopbar(); return; }
+    const deep = BUILTIN_COURSES.find((c) => c.id === 'deep-learning') || BUILTIN_COURSES[0];
+    const graph = getCourseGraph(deep);
+    const rows = (data.students || []).map((st) => ({ ...st, stats: courseProgressStats(deep, st.builtin || {}) }));
+    const learners = rows.filter((st) => st.stats.started);
+    const classMastery = {};
+    graph.nodes.forEach((n) => { classMastery[n.id] = learners.filter((st) => st.stats.nodeStates[n.id] === 'mastered').length; });
+    const classStatus = (n) => {
+      if (!learners.length) return 'todo';
+      const count = classMastery[n.id] || 0;
+      if (count >= Math.max(1, Math.ceil(learners.length * 0.6))) return 'mastered';
+      return count > 0 ? 'learning' : 'todo';
+    };
+    const avgDone = learners.length ? Math.round((learners.reduce((sum, st) => sum + st.stats.doneCount, 0) / learners.length) * 10) / 10 : 0;
+    const totalQuiz = learners.reduce((sum, st) => sum + st.stats.quizTotal, 0);
+    const totalCorrect = learners.reduce((sum, st) => sum + st.stats.quizCorrect, 0);
+    const avgAccuracy = totalQuiz ? Math.round((totalCorrect / totalQuiz) * 100) : 0;
+    const avgMastered = learners.length ? Math.round((learners.reduce((sum, st) => sum + st.stats.masteredNodes, 0) / learners.length) * 10) / 10 : 0;
+    const weakNodes = graph.nodes.map((n) => ({ ...n, count: classMastery[n.id] || 0 })).sort((a, b) => a.count - b.count || a.lesson - b.lesson).slice(0, 4);
+    const cls = data.class || classes.find((c) => Number(c.id) === classId) || { id: classId, name: '班级' };
+    const selectHtml = classes.length > 1 ? `<label class="analysis-class-select"><span>选择班级</span><select id="analysis-class-select">${classes.map((c) => `<option value="${c.id}"${Number(c.id) === classId ? ' selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>` : `<span class="tag teal">${esc(cls.name)}</span>`;
+    const studentCards = rows.map((st) => {
+      const s = st.stats;
+      const pct = Math.round((s.doneCount / s.totalLessons) * 100);
+      const firstNotDone = deep.lessons.findIndex((_, i) => !s.done.includes(i));
+      const weakest = graph.nodes.filter((n) => s.nodeStates[n.id] !== 'mastered')
+        .sort((a, b) => (s.nodeStates[a.id] === 'learning' ? 0 : 1) - (s.nodeStates[b.id] === 'learning' ? 0 : 1) || a.lesson - b.lesson)[0];
+      let suggestion = '';
+      if (!s.started) suggestion = '尚未开始深度学习，建议从第 1 课「从感知机到多层感知机」开始。';
+      else if (firstNotDone >= 0) suggestion = `下一步先学第 ${firstNotDone + 1} 课${weakest ? `；重点补「${weakest.name}」。` : '。'}`;
+      else suggestion = s.masteredNodes >= s.totalNodes ? '课时全部完成且知识点已掌握，可以尝试综合项目或给同学讲题。' : `课时已学完，建议重做自测巩固「${weakest ? weakest.name : '薄弱知识点'}」。`;
+      const statusTag = s.started ? (s.doneCount >= s.totalLessons && s.masteredNodes >= s.totalNodes ? '已掌握全部' : '学习中') : '未开始';
+      const statusTagClass = s.started ? 'teal' : 'grey';
+      return `<article class="card analysis-user-card">
+        <div class="ana-user-head">
+          <div class="ana-avatar">${esc(initial(st.name))}</div>
+          <div class="ana-user-id"><b>${esc(st.name)}</b><span>${esc(st.email || '')}</span></div>
+          <span class="tag ${statusTagClass}">${statusTag}</span>
+        </div>
+        <div class="ana-user-metrics">
+          <div class="ana-metric"><span>深度学习课时</span><b>${s.doneCount} / ${s.totalLessons}</b><div class="ana-mini-bar"><i style="width:${pct}%"></i></div></div>
+          <div class="ana-metric"><span>自测正确率</span><b>${s.quizCorrect > 0 ? `${s.accuracy}%` : '—'}</b><div class="ana-mini-bar"><i style="width:${s.accuracy}%"></i></div></div>
+          <div class="ana-metric"><span>知识点掌握</span><b>${s.masteredNodes} / ${s.totalNodes}</b><div class="ana-mini-bar"><i style="width:${Math.round((s.masteredNodes / s.totalNodes) * 100)}%"></i></div></div>
+        </div>
+        <p class="ana-user-suggestion"><b>学习建议：</b>${esc(suggestion)}</p>
+        <div class="ana-user-foot">
+          <span>${st.builtin?.updatedAt ? `最近同步 ${fmtDateTime(st.builtin.updatedAt)}` : '暂无云端学习进度'} · ${(st.taskTotal > 0 || st.signinTotal > 0 || st.examGradedCount > 0) ? `班级综合学情 ${st.riskLabel || '正常'}（${st.score ?? '—'} 分） · 任务点 ${st.doneCount ?? 0}/${st.taskTotal ?? 0}` : '班级任务 / 签到 / 考试暂未录入，按深度学习进度单独观察'}</span>
+          <a href="#/learn/${deep.id}/${firstNotDone >= 0 ? firstNotDone : 0}">查看课程 →</a>
+        </div>
+      </article>`;
+    }).join('');
+    appEl.innerHTML = `
+      ${topbar()}
+      <main class="page analysis-page">
+        <a class="back-link" href="#/teacher">← 回到教学首页</a>
+        <div class="hero analysis-hero">
+          <div>
+            <div class="eyebrow">教师端 · 用户分析与知识图谱</div>
+            <h1>${esc(cls.name)} · 深度学习学习画像</h1>
+            <p class="sub">把学员的内置课进度、自测正确率、知识点掌握和班级学情指标放在一起看：先看图谱找全班薄弱点，再看每位学员下一步该学什么。</p>
+          </div>
+          <div class="hero-actions">
+            ${selectHtml}
+            <a class="btn primary" href="#/teacher/class/${classId}">进入班级 →</a>
+            <a class="btn" href="#/learn/${deep.id}">查看课程与图谱 →</a>
+          </div>
+        </div>
+        ${analysisStatCards([
+          { label: '参与深度学习', value: `${learners.length}<small> / ${rows.length} 人</small>`, sub: learners.length ? `有 ${rows.length - learners.length} 人尚未开始` : '还没有学员开始学习' },
+          { label: '平均完成课时', value: `${avgDone}<small> / ${deep.lessons.length} 节</small>`, sub: '按参与学习的学员统计' },
+          { label: '自测正确率', value: learners.length ? `${avgAccuracy}<small>%</small>` : '—', sub: `共答对 ${totalCorrect} / ${totalQuiz} 题` },
+          { label: '知识点平均掌握', value: `${avgMastered}<small> / ${graph.nodes.length}</small>`, sub: '学完课时并答对自测记为掌握' },
+        ])}
+        <div class="analysis-grid">
+          <section class="card learn-graph-card analysis-graph-card" id="teacher-graph">
+            <div class="learn-graph-head">
+              <div><div class="eyebrow">班级知识图谱</div><h2>${esc(deep.title)}</h2><p class="small muted">节点颜色按班级掌握情况着色：至少 60% 参与学员掌握记为已掌握；点节点可查看对应课时。</p></div>
+              <div class="learn-graph-side"><b>${learners.length ? `${learners.length} 人` : '—'}</b><span>参与学员</span></div>
+            </div>
+            ${renderLearnGraph(deep, {
+              idPrefix: 'teacher',
+              statusOf: classStatus,
+              tooltipOf: (n) => `第 ${Number(n.lesson) + 1} 课 · ${classMastery[n.id] || 0} / ${learners.length} 名参与学员已掌握`,
+            })}
+            <div class="learn-graph-foot">${learnGraphLegend()}<span class="hint">共 ${graph.nodes.length} 个知识点 · 按班级掌握人数着色</span></div>
+          </section>
+          <aside class="stack analysis-side">
+            <section class="card analysis-next">
+              <div class="eyebrow">班级薄弱点</div>
+              <h2>先补这几个知识点</h2>
+              <p class="small muted">按全班已掌握人数从少到多排序，点进去可以查看对应课时，再决定是否安排统一讲解。</p>
+              <div class="analysis-weak-list">
+                ${weakNodes.map((n) => `<a href="#/learn/${deep.id}/${n.lesson}"><span>${esc(n.name)}</span><em class="todo">${n.count} / ${learners.length} 人掌握</em></a>`).join('')}
+              </div>
+              <button type="button" class="btn" id="teacher-ana-ai" style="width:100%;justify-content:center">让 AI 生成班级补弱建议 →</button>
+            </section>
+            <section class="card analysis-note">
+              <b>这份分析怎么来的</b>
+              <p class="small muted">学员登录后，内置课程进度会同步到云端；这里合并了班级原有的任务点、签到、测验和考试学情分。所有指标都由真实数据计算，没有手动填分。</p>
+            </section>
+          </aside>
+        </div>
+        <section class="analysis-users">
+          <div class="analysis-users-head">
+            <div><div class="eyebrow">用户分析</div><h2>每位学员的下一步</h2></div>
+            <span class="hint">共 ${rows.length} 名学员 · 点「查看课程」可预览学员看到的课时</span>
+          </div>
+          ${rows.length ? `<div class="analysis-user-grid">${studentCards}</div>` : '<div class="card"><div class="empty">班级里还没有学员，先把班级码发给学员加入吧。</div></div>'}
+        </section>
+      </main>`;
+    bindTopbar();
+    const sel = $('#analysis-class-select');
+    if (sel) sel.addEventListener('change', () => { state.analysisClassId = Number(sel.value); renderTeacherAnalysis(); });
+    const aiBtn = $('#teacher-ana-ai');
+    if (aiBtn) aiBtn.addEventListener('click', () => {
+      const weak = weakNodes.map((n) => `${n.name}（${n.count}/${learners.length} 人掌握）`).join('、');
+      try {
+        sessionStorage.setItem('studyflow_ai_prefill', `我在看班级「${cls.name}」的深度学习学习分析：${learners.length} 名学员参与，平均完成 ${avgDone}/${deep.lessons.length} 节，平均自测正确率 ${avgAccuracy}%，薄弱知识点：${weak || '暂无'}。请给出 2-3 条可执行的班级补弱教学建议。`);
+      } catch { /* ignore */ }
+      location.hash = '#/assistant';
+    });
   }
 
   async function renderLivePage(id) {
@@ -1223,7 +1696,7 @@ import { BUILTIN_COURSES } from './builtin-courses.js';
             <button class="btn primary" type="submit" style="width:100%;padding:15px 22px;font-size:16px;min-height:52px">进入工作台 →</button>
           </form>
           <div class="login-download"><a href="/download/studyflow-android.apk" download>下载安卓客户端 APK ↓</a><span>Android 手机也可直接用浏览器访问 H5</span></div>
-          <div class="login-learn-link"><a href="#/learn">不登录先逛逛内置课程 →</a><span>3 门原创短课 · 10 节内容 · 打开就能学</span></div>
+          <div class="login-learn-link"><a href="#/learn">不登录先逛逛内置课程 →</a><span>4 门原创课程 · 17 节内容 · 深度学习核心课 + 知识图谱</span></div>
         </section>
       </div>
     </div>`;
@@ -1418,7 +1891,8 @@ import { BUILTIN_COURSES } from './builtin-courses.js';
                 <a class="btn" style="width:100%;justify-content:space-between" href="${esc(state.links.pc)}" target="_blank" rel="noopener"><span>PC 学习端 · 看课 / 看视频</span><span>↗</span></a>
                 <a class="btn" style="width:100%;justify-content:space-between" href="${esc(state.links.h5)}" target="_blank" rel="noopener"><span>手机 H5 · 随身学习</span><span>↗</span></a>
                 <a class="btn" style="width:100%;justify-content:space-between" href="${esc(state.links.exam)}" target="_blank" rel="noopener"><span>SurveyKing · 考试与题库</span><span>↗</span></a>
-                <a class="btn" style="width:100%;justify-content:space-between" href="#/learn"><span>内置课程中心 · Python / AI 学习法 / 数据分析</span><span>→</span></a>
+                <a class="btn" style="width:100%;justify-content:space-between" href="#/analysis"><span>学习分析 · 我的知识图谱与薄弱点</span><span>→</span></a>
+                <a class="btn" style="width:100%;justify-content:space-between" href="#/learn"><span>内置课程中心 · 深度学习核心课</span><span>→</span></a>
                 <a class="btn" style="width:100%;justify-content:space-between" href="#/resources"><span>开放资源中心 · 公开课 / 电子书 / 期刊</span><span>→</span></a>
               </div>
             </div>
@@ -3260,6 +3734,7 @@ import { BUILTIN_COURSES } from './builtin-courses.js';
       <a class="th-sheet-link" href="${esc(state.links.pc)}" target="_blank" rel="noopener">学习端 <span>↗</span></a>
       <a class="th-sheet-link" href="${esc(state.links.admin)}" target="_blank" rel="noopener">管理后台 <span>↗</span></a>
       <a class="th-sheet-link" href="${esc(state.links.exam)}" target="_blank" rel="noopener">考试引擎 <span>↗</span></a>
+      <a class="th-sheet-link" href="#/analysis">班级学习分析 · 知识图谱 <span>→</span></a>
       <a class="th-sheet-link" href="#/learn">内置课程中心 <span>→</span></a>
       <a class="th-sheet-link" href="#/resources">开放资源中心 <span>→</span></a>
       <button type="button" class="th-sheet-link th-sheet-logout" id="th-sheet-logout">退出登录</button>
@@ -3446,6 +3921,7 @@ import { BUILTIN_COURSES } from './builtin-courses.js';
             <a href="${esc(state.links.pc)}" target="_blank" rel="noopener">${thIcon('clock')}<span>学习端</span><span class="th-arr">↗</span></a>
             <a href="${esc(state.links.admin)}" target="_blank" rel="noopener">${thIcon('info')}<span>管理后台</span><span class="th-arr">↗</span></a>
             <a href="${esc(state.links.exam)}" target="_blank" rel="noopener">${thIcon('exam')}<span>考试引擎</span><span class="th-arr">↗</span></a>
+            <a href="#/analysis">${thIcon('chart')}<span>学习分析</span><span class="th-arr">→</span></a>
             <a href="#/learn">${thIcon('book')}<span>内置课程</span><span class="th-arr">→</span></a>
             <a href="#/resources">${thIcon('book')}<span>开放资源</span><span class="th-arr">↗</span></a>
             <button type="button" class="th-side-logout" id="th-logout-btn">${thIcon('close')}<span>退出登录</span></button>
@@ -6954,6 +7430,7 @@ import { BUILTIN_COURSES } from './builtin-courses.js';
     const learnMatch = /^#\/learn(?:\/([a-z0-9-]+)(?:\/(\d+))?)?$/.exec(hash);
     if (learnMatch) return renderLearnPage(learnMatch[1] || '', learnMatch[2] == null ? '' : learnMatch[2]);
     if (!state.me) { renderLogin(); return; }
+    if (hash === '#/analysis') return state.me.role === 'teacher' ? renderTeacherAnalysis() : renderStudentAnalysis();
     if (hash === '#/assistant') return renderAssistant();
     const isTeacher = state.me.role === 'teacher';
     if (isTeacher) {

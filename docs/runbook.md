@@ -346,3 +346,14 @@ v0.3.0 教师首页课程中心改版：教师登录后的首页改为学习通�
 - **AI 联动**：登录后每节「问 AI 助教这一课 →」通过 `sessionStorage('studyflow_ai_prefill')` 把课程名、节名、关键点带入助手输入框。
 - **PWA**：Service Worker 缓存升级 `studyflow-v0.6.0-1` 并预缓存 `/builtin-courses.js`；manifest 增加「内置课程」快捷方式。
 - **验收**：`docs/v060-builtin-courses.md`；线上 `GET /api/health` 返回 `0.6.0` / `schemaVersion 1`。
+
+### 8.7 v0.7.0 深度学习核心课 · 知识图谱 · 用户分析
+
+- **公开入口**：`https://study.badhope.top/#/learn/deep-learning`（深度学习核心课，7 节 / 15 知识点）。
+- **个人分析**：学员登录后访问 `https://study.badhope.top/#/analysis`；教师登录后同一路由显示班级用户分析（需要教师有班级）。
+- **新增表**：`integration_builtin_progress`（自动建表，`user_id + course_id` 联合主键，`progress_json` 保存 `{done, visited, quiz, last}`，schemaVersion 保持 1）。
+- **新增接口**：`GET/POST /api/learn/progress`、`GET /api/learn/profile`、`GET /api/teacher/classes/:id/learning-analysis?courseId=deep-learning`；未登录 401、非法课程标识 400、学员越权 403、班级不存在 404。
+- **同步策略**：本地 localStorage 即时保存；登录用户每次完成 / 自测 / 访问变更时 POST 云端；进入 `#/learn` 页面时从云端拉取并按「完成与访问取并集、自测正确数取较大值」合并。游客仅本地保存。
+- **掌握规则**：课时标记学完 + 该节自测全部答对 = 已掌握；访问过 / 部分答对 / 学完但自测未全对 = 学习中；否则未开始。教师班级图谱以「≥60% 参与学员掌握」记为已掌握颜色。
+- **PWA**：Service Worker 缓存版本 `studyflow-v0.7.0-2`，预缓存 `/builtin-courses.js`、`/app.js`、`/app.css`。
+- **验收与文档**：`docs/v070-deep-learning-graph-analysis.md`；线上 `GET /api/health` 应返回 `0.7.0` / `schemaVersion 1`。

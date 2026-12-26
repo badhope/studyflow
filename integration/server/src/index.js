@@ -552,6 +552,14 @@ async function ensureSchema() {
       updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
       PRIMARY KEY (class_id, user_role, user_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·班级群聊已读游标（v0.5.0）'`,
+    `CREATE TABLE IF NOT EXISTS integration_builtin_progress (
+      user_id INT NOT NULL,
+      course_id VARCHAR(64) NOT NULL,
+      progress_json MEDIUMTEXT NOT NULL,
+      updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+      PRIMARY KEY (user_id, course_id),
+      KEY idx_builtin_course (course_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·内置课程学习进度（v0.7.0，同步自学员本地进度）'`,
     `CREATE TABLE IF NOT EXISTS integration_schema_meta (
       k VARCHAR(32) NOT NULL PRIMARY KEY,
       v VARCHAR(64) NOT NULL,
@@ -2241,6 +2249,34 @@ const srsReply = (res, code, message = '') => {
   res.status(code).type('text/plain').send(code === 200 ? '0' : '1');
 };
 
+// v0.7.0 内置课程进度同步（只接受结构化小 JSON，供个人画像与教师班级分析使用）
+const BUILTIN_COURSE_RE = /^[a-z0-9-]{1,64}$/;
+function sanitizeBuiltinProgress(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const intList = (arr) => [...new Set((Array.isArray(arr) ? arr : []).map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 500))].sort((a, b) => a - b);
+  const quiz = {};
+  if (src.quiz && typeof src.quiz === 'object') {
+    for (const [k, v] of Object.entries(src.quiz)) {
+      const idx = Number(k);
+      if (!Number.isInteger(idx) || idx < 0 || idx > 500) continue;
+      if (v && typeof v === 'object') {
+        const total = Math.max(0, Math.min(50, Number(v.total) || 0));
+        const correct = Math.max(0, Math.min(total || 50, Number(v.correct) || 0));
+        quiz[idx] = { correct, total };
+      } else if (Number.isFinite(Number(v))) {
+        quiz[idx] = { correct: Math.max(0, Math.min(50, Number(v) || 0)), total: 0 };
+      }
+    }
+  }
+  const last = Number(src.last);
+  return {
+    done: intList(src.done),
+    visited: intList(src.visited),
+    quiz,
+    last: Number.isInteger(last) && last >= 0 && last <= 500 ? last : null,
+  };
+}
+
 // ---- 鉴权 ----
 app.post('/api/auth/login', loginLimiter, asyncH(async (req, res) => {
   const { email = '', password = '' } = req.body || {};
@@ -2493,6 +2529,73 @@ app.post('/api/classes/:id/chat/read', auth(), asyncH(async (req, res) => {
   if (!acc.ok) return res.status(acc.status).json({ error: acc.msg });
   const lastReadId = await markChatRead(classId, req.user.role, req.user.uid, req.body?.lastId);
   res.json({ ok: true, lastReadId });
+}));
+
+// ---- v0.7.0 内置课程进度同步与学习画像 ----
+app.get('/api/learn/progress', auth(), asyncH(async (req, res) => {
+  const rows = await q('SELECT course_id, progress_json, updated_at FROM integration_builtin_progress WHERE user_id=?', [req.user.uid]);
+  const items = {};
+  for (const row of rows) {
+    let parsed = null;
+    try { parsed = JSON.parse(row.progress_json || '{}'); } catch { parsed = null; }
+    items[row.course_id] = { ...sanitizeBuiltinProgress(parsed), updatedAt: row.updated_at };
+  }
+  res.json({ items });
+}));
+
+app.post('/api/learn/progress', auth(), asyncH(async (req, res) => {
+  const courseId = String(req.body?.courseId || '').trim();
+  if (!BUILTIN_COURSE_RE.test(courseId)) return res.status(400).json({ error: '课程标识不合法' });
+  const progress = sanitizeBuiltinProgress(req.body?.progress);
+  const json = JSON.stringify(progress);
+  if (json.length > 20000) return res.status(400).json({ error: '课程进度数据过大' });
+  await q(
+    `INSERT INTO integration_builtin_progress (user_id, course_id, progress_json) VALUES (?,?,?)
+     ON DUPLICATE KEY UPDATE progress_json=VALUES(progress_json), updated_at=NOW(3)`,
+    [req.user.uid, courseId, json]);
+  res.json({ ok: true, courseId, progress });
+}));
+
+app.get('/api/learn/profile', auth(), asyncH(async (req, res) => {
+  const rows = await q('SELECT course_id, progress_json, updated_at FROM integration_builtin_progress WHERE user_id=?', [req.user.uid]);
+  const items = {};
+  for (const row of rows) {
+    let parsed = null;
+    try { parsed = JSON.parse(row.progress_json || '{}'); } catch { parsed = null; }
+    items[row.course_id] = { ...sanitizeBuiltinProgress(parsed), updatedAt: row.updated_at };
+  }
+  res.json({ role: req.user.role, name: req.user.name, items });
+}));
+
+app.get('/api/teacher/classes/:id/learning-analysis', auth('teacher'), asyncH(async (req, res) => {
+  const classId = Number(req.params.id);
+  const own = await classOwnedBy(classId, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  const courseId = String(req.query.courseId || 'deep-learning').trim();
+  if (!BUILTIN_COURSE_RE.test(courseId)) return res.status(400).json({ error: '课程标识不合法' });
+  const analytics = await computeClassAnalytics(classId);
+  const rows = await q(
+    `SELECT p.user_id, p.progress_json, p.updated_at
+       FROM integration_builtin_progress p
+       JOIN integration_class_member m ON m.user_id=p.user_id AND m.class_id=?
+      WHERE p.course_id=?`, [classId, courseId]);
+  const map = new Map();
+  for (const row of rows) {
+    let parsed = null;
+    try { parsed = JSON.parse(row.progress_json || '{}'); } catch { parsed = null; }
+    map.set(Number(row.user_id), { ...sanitizeBuiltinProgress(parsed), updatedAt: row.updated_at });
+  }
+  const students = analytics.students.map((st) => ({
+    ...st,
+    builtin: map.get(Number(st.id)) || null,
+  }));
+  res.json({
+    class: { id: classId, name: own.cls.name },
+    courseId,
+    students,
+    metrics: analytics.metrics,
+    weights: analytics.weights,
+  });
 }));
 
 // ---- v0.4.0 直播课堂（SRS RTMP 推流 + HLS/HTTP-FLV 观看 + 发布鉴权） ----
