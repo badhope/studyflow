@@ -1,16 +1,13 @@
 #!/usr/bin/env node
 /**
- * integration-hub —— 学习不通 · 自研薄层服务
+ * 学习不通 · 自研教学薄层服务（integration-hub）
  *
- * 定位：把 PlayEdu（课程/视频/进度）与 SurveyKing（考试/题库）粘成「学习不通 · AI 学习工作台」。
- * 覆盖：统一登录（复用 PlayEdu 学员/管理员账号）、班级与选课、任务点、课堂互动（签到 / 测验 / 作业 / 投票 / 讨论 / 抢答 / 投屏）、
- *          正式考试（SurveyKing + 简答阅卷）、学情预警、AI 助手（v0.0.13 会话 / 学情上下文；v0.0.15 对接轻量 StudyFlow 引擎 SSE 代理；v0.0.16 教师动作提案，二次确认后执行；v0.0.17 免费模型池状态与实际模型透传；v0.0.18 正式考试多次作答取最高分、选项按次乱序、逐次阅卷与统计 / CSV 适配；v0.0.19 正式考试支持从班级题库按题型配额与每题分值随机抽题并生成试卷快照；v0.0.20 新增教师测验逐题分析与学员跨测验 / 考试错题本，均从现有答卷实时计算、不新增表；v0.0.21 错题本支持知识点归类、按知识点筛选与「已掌握」标记，题库 / 测验 / 考试题目可带知识点，新增 integration_wrong_mastery 表）。
- *
- * 本轮落地（v0.0.5）：作业（提交 / 批改 / 任务点）、课堂投票（实时结果）、主题讨论（发帖 / 回复）。
- * v0.0.4：二维码签到、随堂测验（自动判分 + 测验及格任务点）、学情预警与综合成绩。
- *
- * 独立运行：node src/index.js
- * 环境变量：PORT(9705) DB_HOST DB_PORT DB_USER DB_PASS DB_NAME(playedu) PLAYEDU_API SESSION_SECRET PUBLIC_HUB_URL
+ * 定位：把 PlayEdu（课程 / 视频 / 进度）与 SurveyKing（题库 / 正式考试）粘成一个「学习不通 · AI 学习工作台」。
+ * 覆盖：统一账号登录、班级与课程、任务点、课堂互动（签到 / 随机选人 / 分组 / 抢答 / 投票 / 讨论 / 投屏）、
+ *       随堂测验、作业与附件、错题本与重练、正式考试（SurveyKing + 本地填空 / 计算 / 代码沙箱 / 人工阅卷）、
+ *       学情分析与站内提醒、AI 助手（SSE 代理、StudyFlow 免费模型池、教师动作提案与二次确认）。
+ * 边界：与 PlayEdu 同库不同表（integration_* / learn_event），不修改任何上游代码。
+ * 运行：node src/index.js（默认 :9705）；环境变量见 deploy/.env.example 与 docs/runbook.md。
  */
 const http = require('http');
 const crypto = require('crypto');
@@ -21,6 +18,7 @@ const mysql = require('mysql2/promise');
 const QRCode = require('qrcode');
 const multer = require('multer');
 const { CODE_LANGUAGES, CODE_LIMITS, availableCodeLanguages, languageAvailable, runCodeSandbox } = require('./code-sandbox');
+const HUB_VERSION = require('../package.json').version;
 
 const PORT = Number(process.env.PORT || 9705);
 const DB_NAME = process.env.DB_NAME || 'playedu';
@@ -2041,6 +2039,13 @@ async function recentEvents({ where = '', params = [], limit = 20 } = {}) {
 // Express 应用
 // ---------------------------------------------------------------------------
 const app = express();
+app.disable('x-powered-by');
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  next();
+});
 app.use(express.json({ limit: '1mb' }));
 
 // ---- 鉴权 ----
@@ -2089,7 +2094,7 @@ app.get('/api/me', (req, res) => {
 
 app.get('/api/health', asyncH(async (req, res) => {
   const r = await q1('SELECT COUNT(*) AS n FROM integration_class');
-  res.json({ ok: true, service: 'integration-hub', classes: r ? r.n : 0, codeSandbox: availableCodeLanguages(), time: new Date().toISOString() });
+  res.json({ ok: true, service: 'integration-hub', version: HUB_VERSION, classes: r ? r.n : 0, codeSandbox: availableCodeLanguages(), time: new Date().toISOString() });
 }));
 
 // v0.0.28 代码沙箱支持的语言与当前服务器可用性
@@ -2754,6 +2759,16 @@ function fmtCsvTime(v) {
   if (!Number.isFinite(d.getTime())) return String(v);
   return new Date(d.getTime() + 8 * 3600 * 1000).toISOString().slice(0, 19).replace('T', ' ');
 }
+// 统一 CSV 下载响应：UTF-8 BOM、CRLF、私有缓存与中文文件名回退，避免各路由重复拼响应头
+function sendCsvDownload(res, asciiName, displayName, lines) {
+  const csv = '\uFEFF' + lines.join('\r\n') + '\r\n';
+  const ascii = String(asciiName || 'export.csv').replace(/[^A-Za-z0-9._-]/g, '_');
+  const display = String(displayName || ascii).replace(/[\\/:*?"<>|]/g, '_');
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.setHeader('Content-Disposition', `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(display)}`);
+  res.send(csv);
+}
 function shuffleCopy(list) {
   const a = list.slice();
   for (let i = a.length - 1; i > 0; i--) {
@@ -2849,10 +2864,7 @@ app.get('/api/student/wrong-book/export.csv', auth('student'), asyncH(async (req
       fmtCsvTime(src.submittedAt || it.lastWrongAt), it.mastered ? '已掌握' : '待攻克',
     ].map(csvCell).join(','));
   });
-  const csv = '\uFEFF' + lines.join('\r\n') + '\r\n';
-  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-  res.setHeader('Content-Disposition', `attachment; filename="wrong-book.csv"; filename*=UTF-8''${encodeURIComponent('学习不通-错题本.csv')}`);
-  res.send(csv);
+  sendCsvDownload(res, 'wrong-book.csv', '学习不通-错题本.csv', lines);
 }));
 
 app.get('/api/student/wrong-book/practices', auth('student'), asyncH(async (req, res) => {
@@ -3006,11 +3018,8 @@ app.get('/api/student/wrong-book/practice/:id/export.csv', auth('student'), asyn
     }
     lines.push(rowCells.map(csvCell).join(','));
   });
-  const csv = '\uFEFF' + lines.join('\r\n') + '\r\n';
-  const fn = `${p.title || '错题重练卷'}-${p.id}.csv`.replace(/[\\/:*?"<>|]/g, '_');
-  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-  res.setHeader('Content-Disposition', `attachment; filename="wrong-practice-${p.id}.csv"; filename*=UTF-8''${encodeURIComponent(fn)}`);
-  res.send(csv);
+  const fn = `${p.title || '错题重练卷'}-${p.id}.csv`;
+  sendCsvDownload(res, `wrong-practice-${p.id}.csv`, fn, lines);
 }));
 
 // ---- v0.0.23 错题手动移除与薄弱知识点趋势 ----
@@ -4665,11 +4674,8 @@ app.get('/api/teacher/exams/:id/export.csv', auth('teacher'), asyncH(async (req,
       submitted ? best.submitted_at : '', perQ,
     ].map(cell).join(','));
   }
-  const csv = '\uFEFF' + lines.join('\r\n') + '\r\n';
-  const fn = `${row.title}-成绩.csv`.replace(/[\\/:*?"<>|]/g, '_');
-  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-  res.setHeader('Content-Disposition', `attachment; filename="exam-${row.id}-scores.csv"; filename*=UTF-8''${encodeURIComponent(fn)}`);
-  res.send(csv);
+  const fn = `${row.title}-成绩.csv`;
+  sendCsvDownload(res, `exam-${row.id}-scores.csv`, fn, lines);
 }));
 
 app.get('/api/teacher/classes/:id/exams-summary.csv', auth('teacher'), asyncH(async (req, res) => {
@@ -4718,11 +4724,8 @@ app.get('/api/teacher/classes/:id/exams-summary.csv', auth('teacher'), asyncH(as
     });
     lines.push([m.name, m.email, ...cells, `${submitted}/${exams.length}`, graded ? Math.round((sum / graded) * 10) / 10 : '—'].map(cell).join(','));
   }
-  const csv = '\uFEFF' + lines.join('\r\n') + '\r\n';
-  const fn = `${own.cls.name}-考试成绩汇总.csv`.replace(/[\\/:*?"<>|]/g, '_');
-  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-  res.setHeader('Content-Disposition', `attachment; filename="class-${classId}-exam-summary.csv"; filename*=UTF-8''${encodeURIComponent(fn)}`);
-  res.send(csv);
+  const fn = `${own.cls.name}-考试成绩汇总.csv`;
+  sendCsvDownload(res, `class-${classId}-exam-summary.csv`, fn, lines);
 }));
 
 app.post('/api/teacher/exams/:id/publish', auth('teacher'), asyncH(async (req, res) => {
@@ -4926,11 +4929,8 @@ app.get('/api/teacher/classes/:id/homeworks/export.csv', auth('teacher'), asyncH
     });
     lines.push([m.name, m.email, ...cells, `${graded}/${hws.length}`, graded ? Math.round((sum / graded) * 10) / 10 : '—'].map(cell).join(','));
   }
-  const csv = '\uFEFF' + lines.join('\r\n') + '\r\n';
-  const fn = `${own.cls.name}-作业成绩汇总.csv`.replace(/[\\/:*?"<>|]/g, '_');
-  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-  res.setHeader('Content-Disposition', `attachment; filename="class-${classId}-homework-scores.csv"; filename*=UTF-8''${encodeURIComponent(fn)}`);
-  res.send(csv);
+  const fn = `${own.cls.name}-作业成绩汇总.csv`;
+  sendCsvDownload(res, `class-${classId}-homework-scores.csv`, fn, lines);
 }));
 
 app.delete('/api/teacher/homeworks/:id', auth('teacher'), asyncH(async (req, res) => {
@@ -6814,7 +6814,7 @@ app.use((err, req, res, next) => {
   if (res.headersSent) return next(err);
   const status = Number(err && err.status) || 500;
   if (status >= 500) console.error('[hub] error:', err);
-  res.status(status).json({ error: status >= 500 ? '服务器内部错误：' + (err.message || 'unknown') : (err.message || '请求不正确') });
+  res.status(status).json({ error: status >= 500 ? '服务器内部错误，请稍后重试' : (err.message || '请求不正确') });
 });
 
 (async () => {

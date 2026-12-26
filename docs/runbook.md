@@ -297,6 +297,8 @@ v0.0.29 AI 自定义出题扩展到编程题：教师在 `#/assistant` 按行输
 
 v0.0.30 题库难度与正式考试抽题筛选：班级题库添加 / 编辑题目新增「难度」下拉（简单 / 中等 / 困难，旧题默认中等），题库列表与教师试卷展示难度标签；新建正式考试弹窗的「随机抽题」面板新增「限定知识点」「限定难度」，切换后各题型「匹配 N 题」实时更新，无匹配题型自动禁用，提示条显示筛选条件与合计；未填写内容的空白手动题目块会自动忽略，只做随机抽题也能直接保存。接口 `drawRules[]` 支持可选 `knowledgePoint` / `difficulty`，候选不足返回含筛选条件的中文 400；无新增表 / 环境变量，`integration_question` 启动时幂等新增 `difficulty` 列；验收见 `docs/v30-exam-draw-filters-acceptance.md`。
 
+v0.1.0 全面检查与体验优化：`GET /api/health` 增加 `version`（`0.1.0`）；5 处 CSV 导出统一带 UTF-8 BOM、CRLF、`Cache-Control: private, no-store` 与中文文件名回退；隐藏 `X-Powered-By`，统一 `X-Content-Type-Options: nosniff`、`Referrer-Policy: same-origin`、`X-Frame-Options: SAMEORIGIN`；500 错误统一返回「服务器内部错误，请稍后重试」并只在服务端日志记录细节；前端合并重复字母 / 题型常量、删除死代码、放大品牌副标题与角色标记 / 返回链接 / 任务点删除按钮，AI 助手欢迎区格式说明收进可展开详情。无新增表 / 迁移 / 环境变量；验收见 `docs/v010-audit-polish.md`。
+
 ### 8.3 生产化：SurveyKing MySQL、HTTPS 与备份（v0.0.24）
 
 - **SurveyKing 改用 MySQL**：

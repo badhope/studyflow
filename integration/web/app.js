@@ -14,6 +14,7 @@
   }
   const state = { me: null, links: null, timer: null, rushTimer: null, pickResult: null, modal: null, gestureDraft: [], pendingSignin: scannedSignin };
   const TYPE_LABEL = Object.freeze({ single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', calc: '计算题', code: '编程题', subjective: '简答题' });
+  const LETTERS = Object.freeze(['A', 'B', 'C', 'D', 'E', 'F']);
   const DIFFICULTY_LABEL = Object.freeze({ easy: '简单', medium: '中等', hard: '困难' });
   const CODE_LANGS = Object.freeze({ python: 'Python 3', javascript: 'JavaScript (Node)', c: 'C (GCC)', cpp: 'C++ (G++)' });
   const CODE_TEST_MAX = 6;
@@ -347,16 +348,15 @@
     return `${base}${z.shuffleOptions ? ' · 选项乱序' : ''}`;
   }
   function questionAnswerText(q) {
-    const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
     if (q.type === 'multiple') {
-      return (Array.isArray(q.answer) ? q.answer : []).map((i) => letters[i] || (Number(i) + 1)).join('、');
+      return (Array.isArray(q.answer) ? q.answer : []).map((i) => LETTERS[i] || (Number(i) + 1)).join('、');
     }
     if (q.type === 'judge') return Number(q.answer) === 0 ? '正确' : '错误';
     if (q.type === 'fill') return (q.acceptedAnswers && q.acceptedAnswers.length ? q.acceptedAnswers : String(q.answer || '').split('|')).join(' / ');
     if (q.type === 'calc') return `${q.answer} ±${q.tolerance == null ? 0.01 : q.tolerance}`;
     if (q.type === 'code') return (Array.isArray(q.testCases) && q.testCases.length) ? `${codeLangLabel(q.language)} · ${q.testCases.length} 组用例自动评测` : (q.referenceAnswer ? '见参考答案（人工阅卷）' : '待教师人工评分');
     if (q.type === 'subjective') return q.referenceAnswer ? '见参考答案' : '待教师评分';
-    return letters[Number(q.answer)] || '';
+    return LETTERS[Number(q.answer)] || '';
   }
 
   // v0.0.28 编程题测试用例编辑器（题库 / 建卷共用；有测试用例自动评测，全留空人工阅卷）
@@ -1121,7 +1121,6 @@
   // v0.0.21 错题本支持按知识点归类、按状态 / 知识点筛选与「已掌握」标记
   // v0.0.22 错题本支持组错题重练卷、最近重练记录与 CSV 导出
   async function renderWrongBook() {
-    const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
     let d;
     let practices = [];
     let practiceMeta = { page: 1, pageSize: 5, total: 0, totalPages: 1 };
@@ -1243,7 +1242,7 @@
           const mine = mineIndexes.includes(j);
           const cls = correct ? 'correct' : (mine ? 'wrong' : '');
           return `<div class="q-opt readonly wrong-opt ${cls}">
-            <span class="letter">${letters[j] || j + 1}</span>
+            <span class="letter">${LETTERS[j] || j + 1}</span>
             <span class="grow">${esc(text)}</span>
             <span class="wrong-opt-marks">
               ${correct ? '<span class="mark">正确答案</span>' : ''}
@@ -1475,7 +1474,6 @@
   // v0.0.22 错题重练作答页：作答、交卷判分、解析复盘、一键掌握与导出
   async function renderWrongPractice(id) {
     clearTimer();
-    const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
     let d;
     try {
       d = (await api(`/api/student/wrong-book/practice/${id}`)).practice;
@@ -1488,7 +1486,7 @@
     }
     let picked = {};
     let masteredDone = false;
-    const selectedText = (indexes, options) => (Array.isArray(indexes) ? indexes.slice().sort((a, b) => a - b) : []).map((i) => `${letters[i] || i + 1}. ${options && options[i] != null ? options[i] : ''}`).join('；') || '未作答';
+    const selectedText = (indexes, options) => (Array.isArray(indexes) ? indexes.slice().sort((a, b) => a - b) : []).map((i) => `${LETTERS[i] || i + 1}. ${options && options[i] != null ? options[i] : ''}`).join('；') || '未作答';
 
     const paint = () => {
       const p = d;
@@ -1501,7 +1499,7 @@
           const opts = qq.options.map((opt, j) => {
             const sel = chosen.includes(j);
             return `<button type="button" class="q-opt wp-opt ${sel ? 'selected' : ''}" data-wp-q="${i}" data-wp-o="${j}" aria-pressed="${sel}">
-              <span class="letter">${letters[j] || j + 1}</span><span class="grow">${esc(opt)}</span><span class="wp-opt-mark">${sel ? '已选' : ''}</span>
+              <span class="letter">${LETTERS[j] || j + 1}</span><span class="grow">${esc(opt)}</span><span class="wp-opt-mark">${sel ? '已选' : ''}</span>
             </button>`;
           }).join('');
           return `<article class="q-card wp-card" data-wp-card="${i}">
@@ -1530,7 +1528,7 @@
             const isMine = mineSet.has(j);
             const cls = isCorrect ? 'correct' : (isMine ? 'wrong' : '');
             return `<div class="q-opt readonly wrong-opt ${cls}">
-              <span class="letter">${letters[j] || j + 1}</span><span class="grow">${esc(opt)}</span>
+              <span class="letter">${LETTERS[j] || j + 1}</span><span class="grow">${esc(opt)}</span>
               <span class="wrong-opt-marks">${isCorrect ? '<span class="mark">正确答案</span>' : ''}${isMine ? '<span class="mark chosen">你的答案</span>' : ''}</span>
             </div>`;
           }).join('');
@@ -1759,7 +1757,6 @@
 
   async function renderStudentQuiz(id) {
     clearTimer();
-    const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
     let d;
     try {
       d = await api(`/api/student/quizzes/${id}`);
@@ -1819,13 +1816,13 @@
           const isChosen = chosenSet.has(oi);
           const mark = isAnswer && isChosen ? '正确答案 · 你选了' : isAnswer ? '正确答案' : isChosen ? '你的选择' : '';
           return `<div class="q-opt readonly ${isAnswer ? 'correct' : ''} ${isChosen && !isAnswer ? 'wrong' : ''}">
-            <span class="letter">${letters[oi] || oi + 1}</span><span class="grow">${esc(opt)}</span>
+            <span class="letter">${LETTERS[oi] || oi + 1}</span><span class="grow">${esc(opt)}</span>
             ${mark ? `<span class="mark">${mark}</span>` : ''}
           </div>`;
         }
         return `<label class="q-opt">
           <input type="${inputType}" name="q${i}" value="${oi}" />
-          <span class="letter">${letters[oi] || oi + 1}</span><span class="grow">${esc(opt)}</span>
+          <span class="letter">${LETTERS[oi] || oi + 1}</span><span class="grow">${esc(opt)}</span>
         </label>`;
       }).join('');
       const multiHint = !reviewing && type === 'multiple' ? '<div class="q-multi-hint">多选题：可勾选多项，全部选对才得分</div>' : '';
@@ -1935,7 +1932,6 @@
   // ------------------------------------------------------------------ 学员端：正式考试（v0.0.6）
   async function renderStudentExam(id) {
     clearTimer();
-    const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
     const isManualQ = (q) => !!(q && (q.type === 'subjective' || (q.type === 'code' && !q.autoGraded)));
     let d;
     try {
@@ -2043,7 +2039,7 @@
             ${r.options.map((o, oi) => {
               const chosen = (r.myOptionIds || []).includes(o.id);
               return `<div class="q-opt readonly ${o.correct ? 'correct' : ''} ${chosen && !o.correct ? 'wrong' : ''}">
-                <span class="letter">${letters[oi] || oi + 1}</span><span class="grow">${esc(o.title)}</span>
+                <span class="letter">${LETTERS[oi] || oi + 1}</span><span class="grow">${esc(o.title)}</span>
                 ${o.correct ? '<span class="mark">正确答案</span>' : ''}${chosen ? '<span class="mark chosen">你的选择</span>' : ''}
               </div>`;
             }).join('')}
@@ -2228,7 +2224,7 @@
         <div class="q-opts">
           ${(qq.options || []).map((opt, oi) => `<label class="q-opt">
             <input type="${isMulti ? 'checkbox' : 'radio'}" name="q_${i}" value="${esc(opt.id)}" />
-            <span class="letter">${letters[oi] || oi + 1}</span><span class="grow">${esc(opt.title)}</span>
+            <span class="letter">${LETTERS[oi] || oi + 1}</span><span class="grow">${esc(opt.title)}</span>
           </label>`).join('')}
         </div>
         ${isMulti ? '<div class="small muted" style="margin-top:6px">多选题：全部选对才得分，少选、错选均不得分</div>' : ''}
@@ -2536,7 +2532,6 @@
   function openQuizBuilder(classId, courses, bank, onDone) {
     if (!courses.length) { toast('请先为班级绑定课程', 'error'); return; }
     bank = Array.isArray(bank) ? bank : [];
-    const letters = ['A', 'B', 'C', 'D'];
     const drawableTypes = new Set(['single', 'multiple', 'judge', 'fill', 'calc']);
     const drawableBank = bank.filter((qq) => drawableTypes.has(qq.type));
     const codeBankCount = bank.filter((qq) => qq.type === 'code').length;
@@ -2643,7 +2638,7 @@
       const initArr = initial && Array.isArray(initial.answer) ? initial.answer.map(Number) : [];
       const initSingle = initial && !Array.isArray(initial.answer) && initial.answer != null ? Number(initial.answer) : (initial ? -1 : 0);
       body.innerHTML = `<div class="q-opts-edit">
-          ${letters.map((L, i) => {
+          ${LETTERS.map((L, i) => {
             const val = initOpts[i] != null ? initOpts[i] : '';
             const checked = multi ? initArr.includes(i) : initSingle === i;
             return `<div class="q-opt-edit">
@@ -2777,7 +2772,6 @@
   // ------------------------------------------------------------------ 班级题库：添加 / 编辑题目（v0.0.10）
   function openQuestionEditor(classId, existing, onDone) {
     const editing = !!existing;
-    const letters = ['A', 'B', 'C', 'D'];
     const mask = document.createElement('div');
     mask.className = 'modal-mask';
     mask.innerHTML = `
@@ -2867,7 +2861,7 @@
       const initArr = initial && Array.isArray(initial.answer) ? initial.answer.map(Number) : [];
       const initSingle = initial && !Array.isArray(initial.answer) && initial.answer != null ? Number(initial.answer) : (initial ? -1 : 0);
       body.innerHTML = `<div class="q-opts-edit">
-          ${letters.map((L, i) => {
+          ${LETTERS.map((L, i) => {
             const val = initOpts[i] != null ? initOpts[i] : '';
             const checked = multi ? initArr.includes(i) : (!multi && initSingle === i);
             return `<div class="q-opt-edit">
@@ -2932,9 +2926,7 @@
   // ------------------------------------------------------------------ 正式考试弹窗（v0.0.6）
   function openExamBuilder(classId, courses, onDone, questionBank = []) {
     if (!courses.length) { toast('请先为班级绑定课程', 'error'); return; }
-    const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
     const bank = (questionBank || []).filter((q) => q && ['single', 'multiple', 'judge', 'fill', 'calc', 'code'].includes(q.type));
-    const typeLabel = TYPE_LABEL;
     const bankCounts = bank.reduce((acc, q) => { acc[q.type] = (acc[q.type] || 0) + 1; return acc; }, {});
     const bankKps = [...new Set(bank.map((q) => String(q.knowledgePoint || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN'));
     const bankSummary = `单选 ${bankCounts.single || 0} · 多选 ${bankCounts.multiple || 0} · 判断 ${bankCounts.judge || 0} · 填空 ${bankCounts.fill || 0} · 计算 ${bankCounts.calc || 0} · 编程 ${bankCounts.code || 0}`;
@@ -3000,7 +2992,7 @@
               </div>
             </div>
             <div class="bank-pick-list">
-              ${bank.map((q, i) => `<label class="bank-pick-item"><input type="checkbox" data-bank-pick="${i}" /><span class="q-type-tag">${typeLabel[q.type] || '题目'}</span><span class="grow"><b class="bank-stem">${esc(q.stem || '')}</b><span class="small muted">${q.knowledgePoint ? `知识点 ${esc(q.knowledgePoint)} · ` : ''}难度 ${esc(DIFFICULTY_LABEL[q.difficulty] || '中等')}${(q.options || []).length ? ' · ' : ''}${(q.options || []).length ? `${q.options.map((o, j) => `${letters[j] || j + 1}. ${esc(o)}`).join('　')} · ` : ''}答案 ${esc(questionAnswerText(q))}</span></span></label>`).join('')}
+              ${bank.map((q, i) => `<label class="bank-pick-item"><input type="checkbox" data-bank-pick="${i}" /><span class="q-type-tag">${TYPE_LABEL[q.type] || '题目'}</span><span class="grow"><b class="bank-stem">${esc(q.stem || '')}</b><span class="small muted">${q.knowledgePoint ? `知识点 ${esc(q.knowledgePoint)} · ` : ''}难度 ${esc(DIFFICULTY_LABEL[q.difficulty] || '中等')}${(q.options || []).length ? ' · ' : ''}${(q.options || []).length ? `${q.options.map((o, j) => `${LETTERS[j] || j + 1}. ${esc(o)}`).join('　')} · ` : ''}答案 ${esc(questionAnswerText(q))}</span></span></label>`).join('')}
             </div>
             <div class="flex justify-between items-center gap8 wrap" style="margin-top:10px">
               <span class="small muted" id="exam-bank-picked-hint">已选 0 道</span>
@@ -3140,7 +3132,7 @@
       const correctSet = multi && prefill && Array.isArray(prefill.answer) ? new Set(prefill.answer.map(Number)) : new Set();
       const singleAns = !multi && prefill && prefill.answer != null ? Number(prefill.answer) : 0;
       body.innerHTML = `<div class="q-opts-edit">
-          ${letters.slice(0, count).map((L, i) => {
+          ${LETTERS.slice(0, count).map((L, i) => {
             const checked = multi ? correctSet.has(i) : singleAns === i;
             return `<div class="q-opt-edit">
               <span class="letter">${L}</span>
@@ -3372,7 +3364,7 @@
       for (const r of drawRules) {
         const countEl = mask.querySelector(`[data-draw-count="${r.type}"]`);
         const avail = Number(countEl ? countEl.max : 0);
-        const label = typeLabel[r.type] || r.type;
+        const label = TYPE_LABEL[r.type] || r.type;
         if (!Number.isInteger(r.count) || r.count < 1 || r.count > avail) {
           const ftext = drawFilterText();
           toast(`题库中${label}${ftext ? `（${ftext}）` : ''}只有 ${avail} 道，无法抽取 ${r.count} 道`, 'error'); return;
@@ -3413,7 +3405,6 @@
   }
 
   function openExamGrader(classId, examId, onDone) {
-    const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
     const mask = document.createElement('div');
     mask.className = 'modal-mask';
     document.body.appendChild(mask);
@@ -3548,7 +3539,7 @@
                   : (qq.type === 'fill' || qq.type === 'calc')
                     ? `<div class="exam-analysis"><b>参考答案：</b>${esc(questionAnswerText(qq))}</div>`
                   : `<div class="q-opts">${(qq.options || []).map((o, oi) => `<div class="q-opt readonly ${o.correct ? 'correct' : ''}">
-                    <span class="letter">${letters[oi] || oi + 1}</span><span class="grow">${esc(o.title)}</span>
+                    <span class="letter">${LETTERS[oi] || oi + 1}</span><span class="grow">${esc(o.title)}</span>
                     ${o.correct ? '<span class="mark">正确答案</span>' : ''}
                   </div>`).join('')}</div>`}
               ${qq.analysis ? `<div class="exam-analysis"><b>解析：</b>${esc(qq.analysis)}</div>` : ''}
@@ -3664,7 +3655,6 @@
 
   // v0.0.20 教师测验逐题分析弹窗：按最高分答卷统计每题正确率、选项分布与答错学员
   function openQuizAnalysis(quizId) {
-    const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
     const mask = document.createElement('div');
     mask.className = 'modal-mask';
     document.body.appendChild(mask);
@@ -3692,7 +3682,7 @@
             const pct = summary.submittedCount ? Math.round((count / summary.submittedCount) * 100) : 0;
             const ok = (qq.correctIndexes || []).includes(j);
             return `<div class="q-opt readonly quiz-analysis-opt ${ok ? 'correct' : ''}">
-              <span class="letter">${letters[j] || j + 1}</span>
+              <span class="letter">${LETTERS[j] || j + 1}</span>
               <span class="grow">${esc(text)}</span>
               ${ok ? '<span class="mark">正确答案</span>' : ''}
               <span class="quiz-analysis-count">${empty ? '—' : `<b>${count}</b> 人 · ${pct}%`}</span>
@@ -3862,7 +3852,6 @@
   }
 
   function openPollBuilder(classId, onDone) {
-    const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
     const mask = document.createElement('div');
     mask.className = 'modal-mask';
     mask.innerHTML = `
@@ -3871,7 +3860,7 @@
         <div class="modal-body">
           <input class="input small mb12" id="poll-question" placeholder="投票问题，例如：下面哪种写法更符合 Python 规范？" maxlength="200" style="width:100%" />
           <div class="poll-edit-opts">
-            ${letters.map((L, i) => `<div class="poll-opt-edit"><span class="letter">${L}</span><input class="input small" data-poll-opt="${i}" placeholder="选项 ${L}${i >= 2 ? '（可留空）' : ''}" maxlength="120" /></div>`).join('')}
+            ${LETTERS.map((L, i) => `<div class="poll-opt-edit"><span class="letter">${L}</span><input class="input small" data-poll-opt="${i}" placeholder="选项 ${L}${i >= 2 ? '（可留空）' : ''}" maxlength="120" /></div>`).join('')}
           </div>
           <label class="check-line"><input type="checkbox" id="poll-anonymous" /><span><b>匿名投票</b> <span class="muted">— 只展示各选项票数与占比，不展示谁投了什么，也不显示「我的选择」</span></span></label>
           <div class="small muted" style="margin-top:8px">至少填写 2 个选项，最多 6 个；每位学员只能投一票，投票后实时显示各选项得票和占比。</div>
@@ -4081,8 +4070,6 @@
     const questionBank = d.questionBank || [];
     const bankCounts = d.questionBankCounts || {};
     const bankCountText = `单选 ${bankCounts.single || 0} · 多选 ${bankCounts.multiple || 0} · 判断 ${bankCounts.judge || 0} · 填空 ${bankCounts.fill || 0} · 计算 ${bankCounts.calc || 0} · 编程 ${bankCounts.code || 0}`;
-    const BANK_TYPE_LABEL = TYPE_LABEL;
-    const BANK_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F'];
     const anWeights = d.analytics.weights || { task: 40, signin: 30, progress: 30 };
     const weightHint = anWeights.exam
       ? `综合成绩 = 任务点 ${anWeights.task}% + 签到 ${anWeights.signin}% + 课程进度 ${anWeights.progress}% + 考试 ${anWeights.exam}%`
@@ -4210,7 +4197,7 @@
                       <button class="btn small" data-action="remove-course" data-cid="${c.id}" data-title="${esc(c.title)}" style="color:var(--red)">移除课程</button>
                     </div>
                   </div>
-                  ${c.taskPoints.length ? `<div class="tp-list">${c.taskPoints.map((t) => `<span class="tp-chip">${esc(t.title)} <button data-action="remove-tp" data-id="${t.id}" title="删除任务点">×</button></span>`).join('')}</div>` : '<div class="small muted mt8">暂未设置任务点：点击某课时右侧「设为任务点」</div>'}
+                  ${c.taskPoints.length ? `<div class="tp-list">${c.taskPoints.map((t) => `<span class="tp-chip">${esc(t.title)} <button type="button" data-action="remove-tp" data-id="${t.id}" title="删除任务点" aria-label="删除任务点：${esc(t.title)}">×</button></span>`).join('')}</div>` : '<div class="small muted mt8">暂未设置任务点：点击某课时右侧「设为任务点」</div>'}
                   <ul class="hour-list">
                     ${c.hours.map((h, idx) => `<li>
                       <span class="ic">${idx + 1}</span>
@@ -4256,10 +4243,10 @@
             </div>
             ${questionBank.length ? `<div class="bank-list">${questionBank.map((qq) => `
               <div class="bank-row">
-                <span class="q-type-tag">${BANK_TYPE_LABEL[qq.type] || '单选题'}</span>
+                <span class="q-type-tag">${TYPE_LABEL[qq.type] || '单选题'}</span>
                 <div class="grow">
                   <div class="bank-stem">${esc(qq.stem)}</div>
-                  <div class="small muted bank-meta"><span class="difficulty-chip ${esc(qq.difficulty || 'medium')}">${esc(DIFFICULTY_LABEL[qq.difficulty] || '中等')}</span> ${qq.knowledgePoint ? `<span class="kp-chip">${esc(qq.knowledgePoint)}</span> ` : ''}${(qq.options || []).length ? `${qq.options.map((o, i) => `${BANK_LETTERS[i] || i + 1}. ${esc(o)}`).join('　')} · ` : ''}<b>答案 ${esc(questionAnswerText(qq))}</b>${qq.analysis ? ` · 解析：${esc(qq.analysis)}` : ''}</div>
+                  <div class="small muted bank-meta"><span class="difficulty-chip ${esc(qq.difficulty || 'medium')}">${esc(DIFFICULTY_LABEL[qq.difficulty] || '中等')}</span> ${qq.knowledgePoint ? `<span class="kp-chip">${esc(qq.knowledgePoint)}</span> ` : ''}${(qq.options || []).length ? `${qq.options.map((o, i) => `${LETTERS[i] || i + 1}. ${esc(o)}`).join('　')} · ` : ''}<b>答案 ${esc(questionAnswerText(qq))}</b>${qq.analysis ? ` · 解析：${esc(qq.analysis)}` : ''}</div>
                 </div>
                 <div class="flex gap8 wrap">
                   <button class="btn small" data-action="edit-question" data-id="${qq.id}">编辑</button>
@@ -5179,8 +5166,15 @@
       <div class="ai-welcome-mark">问</div>
       <h2>${greeting()}，${esc(who)}。今天想先解决哪件事？</h2>
       <p class="ai-welcome-lead">${state.me.role === 'teacher'
-        ? '我会读你所带班级的实时学情：预警、待批改、测验掌握情况，再给出今天就能做的动作。需要代发提醒、批量评分（评语模板可用变量 {name} / {score} / {title}，也可按分数分段：[分数>=90]… [60<=分数<90]… [其他]…，从上到下命中第一段）、从题库组小测或按你写的题目生成小测草稿时，我会先列出方案，等你确认后再执行；如果自定义题目里含编程题，会自动改生成正式考试草稿（编程题只用于正式考试，可写「1. 编程题：题干 语言：python 测试用例：2 3 => 5；10 20 => 30 参考答案：…」）。'
+        ? '我会读你所带班级的实时学情：预警、待批改、测验掌握情况，再给出今天就能做的动作。所有写操作都会先出方案，等你点确认才执行。'
         : '我会读你的课程进度、任务点、作业、测验与考试记录，帮你把下一步排清楚；讲题时只讲思路，不替你交答案。'}</p>
+      ${state.me.role === 'teacher' ? `<details class="ai-welcome-more">
+        <summary>查看评语模板与编程题出题格式</summary>
+        <div class="ai-welcome-examples">
+          <p><b>评语模板</b>：可用 <code>{name}</code> / <code>{score}</code> / <code>{title}</code>，按分数分段 <code>[分数>=90]… [60<=分数<90]… [其他]…</code>，从上到下命中第一段。</p>
+          <p><b>编程题</b>：自定义题目含编程题时自动改生成正式考试草稿（编程题只用于正式考试）。格式：<code>1. 编程题：题干 语言：python 测试用例：2 3 => 5；10 20 => 30 参考答案：…</code></p>
+        </div>
+      </details>` : ''}
       <div class="ai-suggest-grid">
         ${prompts.map((p, i) => `<button type="button" class="ai-suggest" data-ai-prompt="${esc(p.prompt)}">
           <span class="ai-suggest-no">0${i + 1}</span>
@@ -5220,7 +5214,7 @@
       : '';
     return `<div class="ai-action-card ${esc(st)}"${isLive ? '' : ` data-ai-action-id="${action.id}"`}>
       <div class="ai-action-head">
-        <span class="ai-action-kicker">${esc(action.typeLabel || '待确认动作')}</span>
+        <span class="ai-action-kicker">${esc(action.TYPE_LABEL || '待确认动作')}</span>
         <span class="ai-action-badge ${esc(st)}">${esc(badge)}</span>
       </div>
       <p class="ai-action-summary">${esc(action.summary || '')}</p>
@@ -5702,11 +5696,6 @@
   }
 
   // ------------------------------------------------------------------ 路由
-  function renderChromeError(msg) {
-    appEl.innerHTML = `${topbar()}<main class="page"><div class="card"><div class="empty"><div class="big">!</div>${esc(msg)}</div></div></main>`;
-    bindTopbar();
-  }
-
   function route() {
     clearTimer();
     closeModal();
