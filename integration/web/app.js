@@ -2428,88 +2428,454 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
   }
 
   // ------------------------------------------------------------------ 教师端
+  // ------------------------------------------------------------------ 教师端首页 v2：课程中心 + 学习通式导航
+  function thIcon(name) {
+    const paths = {
+      home: '<path d="M40 104l88-64 88 64"/><path d="M56 104v96h144v-96"/><path d="M104 200v-56h48v56"/>',
+      book: '<rect x="40" y="44" width="176" height="168" rx="12"/><path d="M40 92h176M88 44v48"/>',
+      grid: '<rect x="42" y="42" width="68" height="68" rx="12"/><rect x="146" y="42" width="68" height="68" rx="12"/><rect x="42" y="146" width="68" height="68" rx="12"/><rect x="146" y="146" width="68" height="68" rx="12"/>',
+      spark: '<path d="M128 44l18 48 48 18-48 18-18 48-18-48-48-18 48-18 18-48z"/><path d="M196 164l7 19 19 7-19 7-7 19-7-19-19-7 19-7 7-19z"/>',
+      clock: '<circle cx="128" cy="128" r="88"/><path d="M128 80v48l32 20"/>',
+      info: '<circle cx="128" cy="128" r="88"/><path d="M128 92v44M128 164h.5"/>',
+      exam: '<rect x="40" y="56" width="176" height="144" rx="10"/><path d="M64 104h128M64 144h72"/>',
+      search: '<circle cx="112" cy="112" r="68"/><path d="M168 168l48 48"/>',
+      plus: '<path d="M128 56v144M56 128h144"/>',
+      check: '<rect x="42" y="42" width="172" height="172" rx="16"/><path d="M84 132l30 30 58-68"/>',
+      quiz: '<rect x="44" y="40" width="168" height="176" rx="14"/><path d="M76 88h104M76 128h104M76 168h56"/>',
+      edit: '<path d="M76 198l14-42L198 48l20 20-108 108-34 22z"/><path d="M160 66l30 30"/>',
+      folder: '<path d="M44 88a12 12 0 0 1 12-12h48l22 24h74a12 12 0 0 1 12 12v82a12 12 0 0 1-12 12H56a12 12 0 0 1-12-12V88z"/>',
+      disc: '<path d="M52 108v40l104 48V60L52 108z"/><path d="M184 100a38 38 0 0 1 0 56M72 148l12 48h28"/>',
+      users: '<circle cx="96" cy="92" r="30"/><path d="M40 200c4-34 26-52 56-52s52 18 56 52"/><circle cx="176" cy="104" r="24"/><path d="M166 152c26 2 42 16 46 48"/>',
+      chart: '<path d="M48 200V116M104 200V72M160 200v-62M216 200V52"/>',
+      copy: '<rect x="88" y="88" width="112" height="112" rx="10"/><path d="M168 88V64a8 8 0 0 0-8-8H64a8 8 0 0 0-8 8v96a8 8 0 0 0 8 8h24"/>',
+      user: '<circle cx="128" cy="96" r="40"/><path d="M48 216c8-42 40-64 80-64s72 22 80 64"/>',
+      close: '<path d="M72 72l112 112M184 72L72 184"/>',
+    };
+    return `<svg viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="18" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || ''}</svg>`;
+  }
+
+  const thFullTerm = (c) => {
+    const t = String((c && c.term) || '').trim();
+    if (!t) return '当前学期';
+    return t.includes('学期') ? t : `${t}学期`;
+  };
+  const thCoverTitle = (name) => {
+    const s = String(name || '').trim();
+    const first = s.split(/\s*[·|｜]\s*/)[0].trim();
+    const out = first || s || '未命名班级';
+    return out.length > 20 ? `${out.slice(0, 19)}…` : out;
+  };
+  const thCoverMono = (name) => {
+    const s = String(name || '').trim();
+    const m = s.match(/[A-Za-z0-9]{2,}/);
+    if (m) return m[0].replace(/[0-9]/g, '').slice(0, 2).toUpperCase() || m[0].slice(0, 2).toUpperCase();
+    const han = s.replace(/[^\u4e00-\u9fa5]/g, '');
+    return (han || s || '课').slice(0, 2);
+  };
+
+  function thCourseCard(c) {
+    const term = c.term || '本学期';
+    const created = fmtDateTime(c.created_at).split(' ')[0] || '';
+    const stamp = Number(c.member_count) > 0 ? '正在开课' : '准备开课';
+    const search = [c.name, c.term, c.inviteCode, c.invite_code].filter(Boolean).join(' ').toLowerCase();
+    return `<article class="th-course-card" data-th-class data-search="${esc(search)}">
+      <div class="th-course-cover">
+        <div class="th-cover-top"><span class="th-cover-tag">课程班级 · ${esc(term)}</span><span class="th-cover-stamp">${stamp}</span></div>
+        <div class="th-cover-title">${esc(thCoverTitle(c.name))}</div>
+        <div class="th-cover-sub">${esc(term)}${Number(c.member_count) > 0 ? ` · ${Number(c.member_count)} 名学员` : ' · 等待学员加入'}</div>
+        <span class="th-cover-mono" aria-hidden="true">${esc(thCoverMono(c.name))}</span>
+      </div>
+      <div class="th-course-body">
+        <div class="th-title-row"><h3>${esc(c.name)}</h3><span class="th-term-chip">${esc(term)}</span></div>
+        <div class="th-meta-row">
+          <span>班级码 <b>${esc(c.inviteCode)}</b></span>
+          <button type="button" class="th-copy-btn" data-copy-code="${esc(c.inviteCode)}" aria-label="复制班级码 ${esc(c.inviteCode)}" title="复制班级码">${thIcon('copy')}</button>
+          <span>创建于 ${esc(created)}</span>
+        </div>
+        <div class="th-course-foot">
+          <span class="th-mini-stats"><b>${Number(c.member_count) || 0}</b> 学员 · <b>${Number(c.course_count) || 0}</b> 门课程 · <b>${Number(c.signin_count) || 0}</b> 次签到</span>
+          <a class="th-enter-btn" href="#/teacher/class/${c.id}">进入课堂 →</a>
+        </div>
+      </div>
+    </article>`;
+  }
+
+  function thPrepCard(classes) {
+    const primary = classes[0] || null;
+    const done1 = !!primary;
+    const done2 = !!primary && Number(primary.member_count) > 0;
+    const done3 = !!primary && Number(primary.course_count) > 0 && Number(primary.signin_count) > 0;
+    const doneCount = [done1, done2, done3].filter(Boolean).length;
+    const steps = [
+      {
+        done: done1, title: done1 ? '班级已创建' : '新建班级',
+        desc: done1 ? `班级码 ${primary.inviteCode} 已生成` : '建课后会生成 6 位班级码',
+        href: done1 ? '' : '', action: done1 ? '' : 'new',
+      },
+      {
+        done: done2, title: '邀请学员加入',
+        desc: done2 ? `已有 ${Number(primary.member_count)} 名学员` : (primary ? '把班级码发到课程群里' : '班级建好后，把班级码发给学员'),
+        href: primary ? `#/teacher/class/${primary.id}?tab=learn&focus=member` : '', action: primary ? '' : 'new',
+      },
+      {
+        done: done3, title: '绑定课程，发起第一次互动',
+        desc: done3 ? '课程与互动已就绪' : (primary ? (Number(primary.course_count) > 0 ? '课程已绑定，可以发起签到或测验了' : '绑定 PlayEdu 课程后开始学习') : '绑定课程后开始学习与测验'),
+        href: primary ? `#/teacher/class/${primary.id}?tab=teach&focus=course` : '', action: primary ? '' : 'new',
+      },
+    ];
+    const firstOpen = steps.findIndex((s) => !s.done);
+    const itemHtml = (s, i) => {
+      const cls = `th-prep-item${s.done ? ' done' : ''}${i === firstOpen ? ' current' : ''}`;
+      const inner = `<i>${s.done ? '✓' : i + 1}</i><span><b>${esc(s.title)}</b><small>${esc(s.desc)}</small></span>`;
+      if (s.action === 'new') return `<button type="button" class="${cls}" data-open-new-class>${inner}</button>`;
+      if (s.href) return `<a class="${cls}" href="${esc(s.href)}">${inner}</a>`;
+      return `<div class="${cls}">${inner}</div>`;
+    };
+    return `<div class="th-prep-card" aria-label="开课准备 ${doneCount} / 3">
+      <div class="th-prep-head"><b>开课准备</b><span>${doneCount} / 3</span></div>
+      ${steps.map(itemHtml).join('')}
+    </div>`;
+  }
+
+  function thToolsHtml(classes) {
+    const cls = classes[0] || null;
+    const id = cls ? cls.id : null;
+    const tools = [
+      { label: '发起签到', icon: 'check', color: 'clay', href: id ? `#/teacher/class/${id}?tab=interact&focus=signin` : '' },
+      { label: '发布测验', icon: 'quiz', color: 'pine', href: id ? `#/teacher/class/${id}?tab=teach&focus=quiz` : '' },
+      { label: '布置作业', icon: 'edit', color: 'gold', href: id ? `#/teacher/class/${id}?tab=teach&focus=homework` : '' },
+      { label: '课程资料', icon: 'folder', color: 'slate', href: id ? `#/teacher/class/${id}?tab=teach&focus=course` : '' },
+      { label: '发起讨论', icon: 'disc', color: 'plum', href: id ? `#/teacher/class/${id}?tab=interact&focus=discussion` : '' },
+      { label: '班级成员', icon: 'users', color: 'moss', href: id ? `#/teacher/class/${id}?tab=learn&focus=member` : '' },
+      { label: '学情统计', icon: 'chart', color: 'teal', href: id ? `#/teacher/class/${id}?tab=learn&focus=analytics` : '' },
+      { label: 'AI 助教', icon: 'spark', color: '', href: '#/assistant', ai: true },
+    ];
+    return tools.map((t) => {
+      const inner = `<span class="th-tool-icon ${t.color ? `c-${t.color}` : ''}">${thIcon(t.icon)}</span><b>${esc(t.label)}</b>`;
+      if (!t.href) return `<button type="button" class="th-tool" data-open-new-class>${inner}</button>`;
+      return `<a class="th-tool${t.ai ? ' ai' : ''}" href="${esc(t.href)}">${inner}</a>`;
+    }).join('');
+  }
+
+  function thHomeFeedHtml(events) {
+    const list = (events || []).filter((e) => e.eventType !== 'login').slice(0, 4);
+    if (!list.length) return `<div class="th-empty-note">还没有教学动态。班级建好后，签到、测验和作业会记在这里。</div>`;
+    return `<div class="th-acts">${list.map((e) => `<div class="th-act">
+      <span class="th-dot${e.actorRole === 'teacher' ? ' teacher' : ''}"></span>
+      <span class="th-act-text">${eventText(e)}${e.className && e.eventType !== 'class_create' ? ` <span class="th-act-class">· ${esc(e.className)}</span>` : ''}</span>
+      <time>${fmtClock(e.occurredAt)}</time>
+    </div>`).join('')}</div>`;
+  }
+
+  function openTeacherAccountSheet(logout) {
+    if (!state.me) return;
+    const m = state.me;
+    const mask = document.createElement('div');
+    mask.className = 'modal-mask th-sheet-mask';
+    mask.innerHTML = `<div class="th-sheet" role="dialog" aria-modal="true" aria-label="我的账号">
+      <div class="th-sheet-head"><div><b>${esc(m.name)}</b><span>教师账号 · 学习不通</span></div><button type="button" class="th-icon-btn" data-close-sheet aria-label="关闭">${thIcon('close')}</button></div>
+      <a class="th-sheet-link" href="${esc(state.links.pc)}" target="_blank" rel="noopener">学习端 <span>↗</span></a>
+      <a class="th-sheet-link" href="${esc(state.links.admin)}" target="_blank" rel="noopener">管理后台 <span>↗</span></a>
+      <a class="th-sheet-link" href="${esc(state.links.exam)}" target="_blank" rel="noopener">考试引擎 <span>↗</span></a>
+      <button type="button" class="th-sheet-link th-sheet-logout" id="th-sheet-logout">退出登录</button>
+    </div>`;
+    document.body.appendChild(mask);
+    const close = () => mask.remove();
+    mask.addEventListener('click', (ev) => {
+      if (ev.target === mask || (ev.target.closest && ev.target.closest('[data-close-sheet]'))) close();
+    });
+    const lo = mask.querySelector('#th-sheet-logout');
+    if (lo) lo.addEventListener('click', () => { close(); logout(); });
+  }
+
+  function bindTeacherHome(d) {
+    const classes = d.classes || [];
+    const openNew = () => {
+      const p = $('#new-class-panel');
+      if (!p) return;
+      p.classList.remove('hidden');
+      const input = $('#class-name');
+      if (input) { input.focus(); }
+      const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      p.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'center' });
+    };
+    $$('[data-open-new-class]', appEl).forEach((b) => b.addEventListener('click', openNew));
+    const cancel = $('#cancel-new-class');
+    if (cancel) cancel.addEventListener('click', () => { const p = $('#new-class-panel'); if (p) p.classList.add('hidden'); });
+    const form = $('#new-class-form');
+    if (form) form.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      try {
+        const name = $('#class-name').value.trim();
+        if (!name) return;
+        const r = await api('/api/teacher/classes', { method: 'POST', body: { name, term: $('#class-term').value } });
+        toast(`班级「${r.class.name}」已创建`, 'ok');
+        renderTeacherHome();
+      } catch (e) { toast(e.message, 'error'); }
+    });
+    $$('[data-th-scroll]', appEl).forEach((el) => el.addEventListener('click', (ev) => {
+      const target = document.getElementById(el.dataset.thScroll);
+      if (!target) return;
+      if (location.hash === '#/teacher' || location.hash === '' || location.hash === '#') {
+        ev.preventDefault();
+        const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        target.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
+      }
+    }));
+    const brand = $('#th-brand');
+    if (brand) brand.addEventListener('click', () => { window.scrollTo(0, 0); location.hash = '#/teacher'; });
+    const mBrand = $('#th-m-brand');
+    if (mBrand) mBrand.addEventListener('click', () => { window.scrollTo(0, 0); location.hash = '#/teacher'; });
+    const logout = async () => {
+      try { await api('/api/auth/logout', { method: 'POST' }); } catch { /* ignore */ }
+      state.me = null;
+      renderLogin();
+    };
+    const lo = $('#th-logout-btn');
+    if (lo) lo.addEventListener('click', logout);
+    const help = $('#th-help-btn');
+    if (help) help.addEventListener('click', () => toast('在班级里可以发起签到、测验、作业和考试；拿不准的学情，直接问 AI 助教。', ''));
+
+    // 搜索：桌面顶栏与手机搜索框同步，只筛班级
+    const s1 = $('#th-search');
+    const s2 = $('#th-mobile-search');
+    const filter = (raw) => {
+      const q = String(raw || '').trim().toLowerCase();
+      let visible = 0;
+      $$('.th-course-card', appEl).forEach((card) => {
+        const hit = !q || (card.dataset.search || '').includes(q);
+        card.classList.toggle('hidden', !hit);
+        if (hit) visible += 1;
+      });
+      const add = $('.th-add-card', appEl);
+      const prep = $('.th-prep-card', appEl);
+      if (add) add.classList.toggle('hidden', !!q);
+      if (prep) prep.classList.toggle('hidden', !!q);
+      const none = $('#th-no-results');
+      if (none) none.classList.toggle('hidden', !(q && visible === 0));
+      const grid = $('#th-course-grid');
+      if (grid) grid.classList.toggle('th-filtering', !!q);
+    };
+    [s1, s2].forEach((inp) => {
+      if (!inp) return;
+      inp.addEventListener('input', () => {
+        if (inp === s1 && s2) s2.value = inp.value;
+        if (inp === s2 && s1) s1.value = inp.value;
+        filter(inp.value);
+      });
+      inp.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Escape') { inp.value = ''; if (inp === s1 && s2) s2.value = ''; if (inp === s2 && s1) s1.value = ''; filter(''); inp.blur(); }
+      });
+    });
+    const clearSearch = $('#th-clear-search');
+    if (clearSearch) clearSearch.addEventListener('click', () => {
+      if (s1) s1.value = '';
+      if (s2) s2.value = '';
+      filter('');
+      if (s1) s1.focus();
+    });
+    const mSearchBtn = $('#th-m-search-btn');
+    if (mSearchBtn) mSearchBtn.addEventListener('click', () => {
+      const wrap = $('#th-msearch-wrap');
+      if (!wrap) return;
+      wrap.classList.toggle('hidden');
+      if (!wrap.classList.contains('hidden') && s2) s2.focus();
+    });
+
+    // 复制班级码
+    $$('[data-copy-code]', appEl).forEach((btn) => btn.addEventListener('click', async () => {
+      const code = btn.dataset.copyCode || '';
+      try {
+        if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(code);
+        else {
+          const ta = document.createElement('textarea');
+          ta.value = code; ta.style.position = 'fixed'; ta.style.opacity = '0';
+          document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
+        }
+        toast(`班级码 ${code} 已复制`, 'ok');
+      } catch { toast(`班级码：${code}`, ''); }
+    }));
+
+    // AI 面板：真实输入 / 快捷问法，进入助手后自动填入
+    const goAi = (prompt) => {
+      const q = String(prompt || '').trim();
+      if (q) { try { sessionStorage.setItem('studyflow_ai_prefill', q); } catch { /* ignore */ } }
+      location.hash = '#/assistant';
+    };
+    const aiForm = $('#th-ai-form');
+    if (aiForm) aiForm.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      const input = $('#th-ai-question');
+      goAi(input ? input.value : '');
+    });
+    $$('[data-ai-prompt]', appEl).forEach((b) => b.addEventListener('click', () => goAi(b.dataset.aiPrompt)));
+
+    const accBtn = $('#th-m-account-btn');
+    if (accBtn) accBtn.addEventListener('click', () => openTeacherAccountSheet(logout));
+    const mAvatar = $('#th-m-avatar-btn');
+    if (mAvatar) mAvatar.addEventListener('click', () => openTeacherAccountSheet(logout));
+
+    // 课程卡、工具等普通 hash 链接；若点击当前页锚点则回到顶部
+    $$('a[href="#/teacher"]', appEl).forEach((a) => a.addEventListener('click', (ev) => {
+      if (!a.dataset.thScroll && (location.hash === '#/teacher' || location.hash === '' || location.hash === '#')) {
+        ev.preventDefault();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    }));
+  }
+
   async function renderTeacherHome() {
     clearTimer();
     try {
       const d = await api('/api/teacher/overview');
-      const s = d.stats;
+      const s = d.stats || {};
+      const classes = d.classes || [];
+      const primary = classes[0] || null;
+      const hasClasses = classes.length > 0;
+      const termText = primary ? thFullTerm(primary) : '当前学期';
+      const subline = hasClasses
+        ? (Number(s.studentCount) > 0 ? '这间课堂正在进行，先看看它，再开始今天的教学。' : '这间课堂还在准备，先看看它，再开始今天的教学。')
+        : '还没有课堂，先新建一间班级，再把班级码发给学员。';
+      const name = state.me.name || '老师';
       appEl.innerHTML = `
-      ${topbar()}
-      <main class="page">
-        <div class="hero">
-          <div>
-            <div class="eyebrow">教师工作台</div>
-            <h1>${greeting()}，${esc(state.me.name)}</h1>
-            <p class="sub">${todayText()} · 管理班级、发布签到、跟踪任务点；学情拿不准时，让 AI 助手先帮你看一遍</p>
+      <div class="th-app">
+        <aside class="th-side" aria-label="教学导航">
+          <button type="button" class="th-side-brand" id="th-brand" aria-label="返回教学首页">
+            <span class="th-seal">学</span>
+            <span><b>学习不通</b><small>教学工作台</small></span>
+          </button>
+          <div class="th-side-user">
+            <span class="th-avatar">${esc(initial(name))}</span>
+            <div><b>${esc(name)}</b><span>教师账号${primary ? ` · ${esc(primary.term || '当前学期')}` : ''}</span></div>
           </div>
-          <div class="hero-actions">
-            <a class="btn primary" href="#/assistant">问 AI 助手 →</a>
-            <button class="btn" id="toggle-new-class">＋ 新建班级</button>
-            <a class="btn" href="${esc(state.links.admin)}" target="_blank" rel="noopener">管理后台 ↗</a>
+          <div class="th-side-label">教学</div>
+          <nav class="th-side-nav">
+            <a class="active" href="#/teacher" aria-current="page">${thIcon('home')}<span>教学首页</span></a>
+            <a href="#/teacher" data-th-scroll="th-classes">${thIcon('book')}<span>我的课程</span><em>${classes.length}</em></a>
+            <a href="#/teacher" data-th-scroll="th-tools">${thIcon('grid')}<span>课堂工具</span></a>
+            <a href="#/assistant">${thIcon('spark')}<span>AI 助教</span><i class="th-new-dot" aria-hidden="true"></i></a>
+          </nav>
+          <div class="th-side-divider"></div>
+          <div class="th-side-label">更多入口</div>
+          <nav class="th-side-nav th-side-extra">
+            <a href="${esc(state.links.pc)}" target="_blank" rel="noopener">${thIcon('clock')}<span>学习端</span><span class="th-arr">↗</span></a>
+            <a href="${esc(state.links.admin)}" target="_blank" rel="noopener">${thIcon('info')}<span>管理后台</span><span class="th-arr">↗</span></a>
+            <a href="${esc(state.links.exam)}" target="_blank" rel="noopener">${thIcon('exam')}<span>考试引擎</span><span class="th-arr">↗</span></a>
+            <button type="button" class="th-side-logout" id="th-logout-btn">${thIcon('close')}<span>退出登录</span></button>
+          </nav>
+          <div class="th-side-bottom"><b>学习不通 · StudyFlow</b><br>把课教明白，比什么都重要。</div>
+        </aside>
+
+        <div class="th-main">
+          <header class="th-topline">
+            <div class="th-crumbs"><span>教学工作台</span><span>/</span><b>教学首页</b></div>
+            <div class="th-top-right">
+              <label class="th-search" for="th-search">
+                ${thIcon('search')}
+                <input id="th-search" type="search" autocomplete="off" placeholder="搜索班级、课程、学员" aria-label="搜索班级、课程、学员" />
+              </label>
+              <span class="th-topterm">${esc(termText)}</span>
+              <button type="button" class="th-help" id="th-help-btn" aria-label="使用帮助" title="使用帮助">?</button>
+            </div>
+          </header>
+
+          <header class="th-mobile-header">
+            <button type="button" class="th-mh-brand" id="th-m-brand">
+              <span class="th-seal">学</span>
+              <span><b>学习不通</b><small>教学工作台</small></span>
+            </button>
+            <div class="th-mh-right">
+              <button type="button" class="th-mh-icon" id="th-m-search-btn" aria-label="搜索">${thIcon('search')}</button>
+              <button type="button" class="th-mh-avatar" id="th-m-avatar-btn" aria-label="我的账号">${esc(initial(name))}</button>
+            </div>
+          </header>
+          <div class="th-msearch-wrap hidden" id="th-msearch-wrap">
+            <label class="th-search th-msearch" for="th-mobile-search">
+              ${thIcon('search')}
+              <input id="th-mobile-search" type="search" autocomplete="off" placeholder="搜索班级、课程、学员" aria-label="搜索班级、课程、学员" />
+            </label>
           </div>
-        </div>
-        <div class="card hidden" id="new-class-card" style="margin-bottom:18px">
-          <div class="card-head"><h2>新建教学班</h2><span class="hint">创建后可在班级里添加学员、课程与任务点</span></div>
-          <form id="new-class-form" class="inline-form">
-            <input class="input" id="class-name" placeholder="班级名称，例如：2026 秋季 Python 1 班" style="min-width:260px;flex:1" required />
-            <select class="input" id="class-term" style="width:170px">
-              <option value="2026 秋季学期">2026 秋季学期</option>
-              <option value="2026 春季学期">2026 春季学期</option>
-              <option value="2027 春季学期">2027 春季学期</option>
-            </select>
-            <button class="btn primary" type="submit">创建班级</button>
-          </form>
-        </div>
-        <div class="stat-grid cols-6">
-          <div class="stat"><div class="k">教学班级</div><div class="v">${s.classCount}</div><div class="note">我创建的班级</div></div>
-          <div class="stat"><div class="k">学员人次</div><div class="v">${s.studentCount}</div><div class="note">各班级成员合计</div></div>
-          <div class="stat"><div class="k">绑定课程</div><div class="v">${s.courseCount}</div><div class="note">来自 PlayEdu 课程库</div></div>
-          <div class="stat"><div class="k">课堂签到</div><div class="v">${s.signinCount}</div><div class="note">今日已签到 ${s.signinToday} 人次</div></div>
-          <div class="stat accent"><div class="k">平均综合分</div><div class="v">${s.avgScore}<small>分</small></div><div class="note">任务点完成率 ${s.taskCompletionRate}%</div></div>
-          <div class="stat ${s.riskCount ? 'warn' : ''}"><div class="k">学情预警</div><div class="v">${s.riskCount}<small>人次</small></div><div class="note">${s.riskCount ? '重点关注 / 需要关注' : '全部学员状态正常'}</div></div>
-        </div>
-        <div class="grid-2">
-          <section>
-            <div class="section-title">我的班级 <span class="count">${d.classes.length}</span></div>
-            ${d.classes.length ? `<div class="class-grid">${d.classes.map((c) => `
-              <div class="class-card">
-                <div class="flex items-center justify-between"><h3>${esc(c.name)}</h3><span class="tag teal">${esc(c.term || '本学期')}</span></div>
-                <div class="meta"><span>班级码</span><span class="code-chip">${esc(c.inviteCode)}</span></div>
-                <div class="nums"><span><b>${c.member_count}</b>名学员</span><span><b>${c.course_count}</b>门课程</span><span><b>${c.signin_count}</b>次签到</span></div>
-                <div class="meta"><span>综合均分 <b style="color:var(--ink)">${c.avgScore}</b></span><span>·</span>${c.riskTotal ? `<span style="color:var(--red);font-weight:600">学情预警 ${c.riskTotal} 人</span>` : '<span>无学情预警</span>'}</div>
-                <div class="foot"><span class="muted small">创建于 ${fmtDateTime(c.created_at)}</span><button class="btn small primary" data-class-id="${c.id}">进入管理 →</button></div>
-              </div>`).join('')}</div>` : `<div class="card"><div class="empty"><div class="big">◌</div>还没有教学班<br/><span class="small">点击右上角「新建班级」开始</span></div></div>`}
-          </section>
-          <aside class="stack">
-            <div class="card ai-entry-card">
-              <div class="card-head"><h2>AI 助教</h2><span class="hint">StudyFlow 驱动</span></div>
-              <p class="small muted">看一眼班级学情、待批改清单，或者让它帮你拟一份课堂小测。</p>
-              <a class="btn primary" style="width:100%;justify-content:space-between;margin-top:16px" href="#/assistant"><span>问问学习不通 AI</span><span>→</span></a>
+
+          <main class="th-page">
+            <section class="th-greet">
+              <div>
+                <div class="th-eyebrow">${esc(todayText())}</div>
+                <h1>${greeting()}，${esc(name)}</h1>
+                <p>${esc(subline)}</p>
+              </div>
+              <div class="th-greet-actions">
+                <button type="button" class="th-btn th-btn-primary" data-open-new-class>＋ 新建班级</button>
+                <a class="th-btn th-btn-ghost" href="${esc(state.links.admin)}" target="_blank" rel="noopener">管理后台 ↗</a>
+              </div>
+            </section>
+
+            <section class="th-newclass hidden" id="new-class-panel" aria-label="新建教学班">
+              <div class="th-newclass-head">
+                <div><b>新建教学班</b><span>创建后可在班级里添加学员、课程与任务点</span></div>
+                <button type="button" class="th-icon-btn" id="cancel-new-class" aria-label="关闭新建班级">${thIcon('close')}</button>
+              </div>
+              <form id="new-class-form" class="th-newclass-form">
+                <label class="th-field th-field-name"><span>班级名称</span><input class="th-input" id="class-name" placeholder="例如：2026 秋季 Python 1 班" required /></label>
+                <label class="th-field"><span>学期</span><select class="th-input" id="class-term"><option value="2026 秋季学期">2026 秋季学期</option><option value="2026 春季学期">2026 春季学期</option><option value="2027 春季学期">2027 春季学期</option></select></label>
+                <button class="th-btn th-btn-primary th-newclass-submit" type="submit">创建班级</button>
+              </form>
+            </section>
+
+            <section class="th-section" id="th-classes">
+              <div class="th-sec-head">
+                <h2>我的班级</h2>
+                <div class="th-tabs" aria-label="班级分类"><span class="active">我教的课 · ${classes.length}</span><span>我学的课 · 0</span></div>
+              </div>
+              <div class="th-course-grid" id="th-course-grid">
+                ${classes.map(thCourseCard).join('')}
+                <button type="button" class="th-add-card" data-open-new-class>
+                  <span class="th-plus">＋</span><b>新建班级</b><small>建课后，把班级码发给学员</small>
+                </button>
+                ${thPrepCard(classes)}
+              </div>
+              <div class="th-no-results hidden" id="th-no-results">
+                <span>没有找到匹配的班级，换个关键词试试。</span>
+                <button type="button" id="th-clear-search">清除搜索</button>
+              </div>
+            </section>
+
+            <section class="th-tools-wrap" id="th-tools">
+              <div class="th-tools-head"><h2>课堂工具</h2><span>${hasClasses ? `作用于 ${esc(primary.name)}` : '先建一间班级，再开始使用'}</span></div>
+              <div class="th-tools">${thToolsHtml(classes)}</div>
+            </section>
+
+            <div class="th-bottom-grid">
+              <section class="th-panel th-activity">
+                <div class="th-box-head"><h2>课堂纪事</h2><span>只记教学里值得留下的事</span></div>
+                ${thHomeFeedHtml(d.events)}
+              </section>
+              <section class="th-panel th-ai-panel">
+                <div class="th-ai-title"><span class="th-ai-seal">助</span><h2>AI 助教</h2><span class="th-ai-badge">StudyFlow 驱动</span></div>
+                <p class="th-ai-desc">看一眼班级学情、拟一份小测，或者把开课通知写得体面些。</p>
+                <form class="th-ask-box" id="th-ai-form">
+                  <input class="th-ask-input" id="th-ai-question" maxlength="500" placeholder="问问这间课堂的学情…" aria-label="向 AI 助教提问" />
+                  <button type="submit" class="th-ask-btn">问 AI →</button>
+                </form>
+                <div class="th-ai-chips">
+                  <button type="button" data-ai-prompt="看一眼班级学情">看一眼班级学情</button>
+                  <button type="button" data-ai-prompt="拟一份随堂小测">拟一份随堂小测</button>
+                  <button type="button" data-ai-prompt="写一条开课通知">写开课通知</button>
+                </div>
+              </section>
             </div>
-            <div class="card">
-              <div class="card-head"><h2>全站学情动态</h2><span class="hint">最近 8 条</span></div>
-              ${feedHtml(d.events.slice(0, 8))}
-            </div>
-          </aside>
+
+            <footer class="th-footer"><span>学习不通 · 把课教明白，比什么都重要</span><span>StudyFlow 教学工作台</span></footer>
+          </main>
         </div>
-      </main>`;
-      bindTopbar();
-      $('#toggle-new-class').addEventListener('click', () => {
-        const card = $('#new-class-card');
-        card.classList.toggle('hidden');
-        if (!card.classList.contains('hidden')) $('#class-name').focus();
-      });
-      $('#new-class-form').addEventListener('submit', async (ev) => {
-        ev.preventDefault();
-        try {
-          const name = $('#class-name').value.trim();
-          if (!name) return;
-          const r = await api('/api/teacher/classes', { method: 'POST', body: { name, term: $('#class-term').value } });
-          toast(`班级「${r.class.name}」已创建`, 'ok');
-          renderTeacherHome();
-        } catch (e) { toast(e.message, 'error'); }
-      });
-      $$('[data-class-id]').forEach((b) => b.addEventListener('click', () => { location.hash = `#/teacher/class/${b.dataset.classId}`; }));
+
+        <nav class="th-mobile-nav" aria-label="底部导航">
+          <a href="#/teacher" class="active" aria-current="page">${thIcon('home')}<span>首页</span></a>
+          <button type="button" data-th-scroll="th-classes">${thIcon('book')}<span>课程</span></button>
+          <a href="#/assistant">${thIcon('spark')}<span>AI 助教</span></a>
+          <button type="button" id="th-m-account-btn">${thIcon('user')}<span>我的</span></button>
+        </nav>
+      </div>`;
+      bindTeacherHome(d);
     } catch (e) {
       if (state.me) appEl.innerHTML = `${topbar()}<main class="page"><div class="card"><div class="empty">${esc(e.message)}</div></div></main>`;
     }
@@ -4071,7 +4437,7 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
     });
   }
 
-  async function renderTeacherClass(id) {
+  async function renderTeacherClass(id, params = new URLSearchParams()) {
     clearTimer();
     let d;
     let weakKps = [];
@@ -4172,7 +4538,7 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
       <div class="class-panel hidden" data-panel="learn" role="tabpanel"></div>
       <div class="grid-2" id="workspace-source">
         <section class="stack">
-          <div class="card analytics-card" data-panel-card="learn" data-panel-order="1">
+          <div class="card analytics-card" id="analytics-card" data-panel-card="learn" data-panel-order="1">
             <div class="card-head"><h2>学情预警</h2>${atRisk.length ? `<button class="btn small primary" id="remind-risk-btn">提醒预警学员（${atRisk.length}）</button>` : `<span class="hint">${weightHint}</span>`}</div>
             <div class="an-grid">
               <div><span>班级平均分</span><b>${an.avgScore}<small>分</small></b></div>
@@ -4195,7 +4561,7 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
 
           ${weakCardHtml}
 
-          <div class="card" data-panel-card="learn" data-panel-order="3">
+          <div class="card" id="member-card" data-panel-card="learn" data-panel-order="3">
             <div class="card-head">
               <h2>班级学员 <span class="muted small" style="font-family:var(--sans)">${memberTotal}</span></h2>
               <button class="btn small primary" id="add-member-btn">＋ 添加学员</button>
@@ -4218,7 +4584,7 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
             </table></div>` : `<div class="empty"><div class="big">◌</div>还没有学员，点击右上角「添加学员」</div>`}
           </div>
 
-          <div class="card" data-panel-card="teach" data-panel-order="1">
+          <div class="card" id="course-bind-card" data-panel-card="teach" data-panel-order="1">
             <div class="card-head">
               <h2>课程与任务点</h2>
               <span class="hint">任务点 = 学员必须完成的学习目标</span>
@@ -4328,7 +4694,7 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
             }).join('')}</div>` : `<div class="empty"><div class="big">◌</div>还没有正式考试${d.courses.length ? '：点右上角「新建考试」，试卷直接由 SurveyKing 引擎托管并自动判分' : '，请先为班级绑定课程'}</div>`}
           </div>
 
-          <div class="card" data-panel-card="teach" data-panel-order="2">
+          <div class="card" id="homework-card" data-panel-card="teach" data-panel-order="2">
             <div class="card-head">
               <h2>作业 <span class="muted small" style="font-family:var(--sans)">${hws.length}</span></h2>
               <div class="flex items-center gap8 wrap">
@@ -4351,7 +4717,7 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
               </div>`).join('')}</div>` : `<div class="empty"><div class="big">◌</div>还没有发布作业${d.courses.length ? '：点右上角「发布作业」，学员提交后在线批改并计入任务点' : '，请先为班级绑定课程'}</div>`}
           </div>
 
-          <div class="card" data-panel-card="interact" data-panel-order="5">
+          <div class="card" id="discussion-card" data-panel-card="interact" data-panel-order="5">
             <div class="card-head">
               <h2>主题讨论 <span class="muted small" style="font-family:var(--sans)">${discs.length}</span></h2>
               <button class="btn small primary" id="new-disc-btn">＋ 发起讨论</button>
@@ -4515,7 +4881,40 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
     </main>`;
 
     mountPanelCards();
-    setupWorkspaceTabs('xt-tab-teacher-' + id, 'teach');
+    const tabStorageKey = 'xt-tab-teacher-' + id;
+    const requestedTab = String(params.get('tab') || '');
+    if (['teach', 'interact', 'learn'].includes(requestedTab)) {
+      try { sessionStorage.setItem(tabStorageKey, requestedTab); } catch { /* ignore */ }
+    }
+    setupWorkspaceTabs(tabStorageKey, 'teach');
+    const focusKey = String(params.get('focus') || '');
+    if (focusKey) {
+      const targets = {
+        signin: ['#signin-card', '#signin-title'],
+        quiz: ['#quiz-card', '#new-quiz-btn'],
+        homework: ['#homework-card', '#new-hw-btn'],
+        course: ['#course-bind-card', '#course-select'],
+        discussion: ['#discussion-card', '#new-disc-btn'],
+        member: ['#member-card', '#add-member-btn'],
+        analytics: ['#analytics-card', ''],
+      };
+      const pair = targets[focusKey];
+      if (pair) {
+        const target = $(pair[0]);
+        if (target) {
+          const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+          setTimeout(() => {
+            target.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
+            const focusEl = pair[1] ? $(pair[1]) : null;
+            if (focusEl) {
+              if (focusEl.disabled) toast(focusEl.getAttribute('title') || '请先完成前置操作', 'error');
+              else setTimeout(() => focusEl.focus({ preventScroll: true }), reduce ? 0 : 320);
+            }
+          }, 60);
+        }
+      }
+      try { history.replaceState(null, '', `#/teacher/class/${id}`); } catch { /* ignore */ }
+    }
     bindTopbar();
     $('#back-home').addEventListener('click', () => { location.hash = '#/teacher'; });
     $('#back-top').addEventListener('click', () => { location.hash = '#/teacher'; });
@@ -5711,6 +6110,19 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
     paintAiThread();
     paintAiConversations();
     bindAiEvents();
+    try {
+      const prefill = sessionStorage.getItem('studyflow_ai_prefill');
+      if (prefill) {
+        sessionStorage.removeItem('studyflow_ai_prefill');
+        const inputEl = $('#ai-input');
+        if (inputEl) {
+          inputEl.value = prefill;
+          inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+          inputEl.focus();
+          inputEl.setSelectionRange(prefill.length, prefill.length);
+        }
+      }
+    } catch { /* ignore */ }
   }
 
   // ------------------------------------------------------------------ 路由
@@ -5726,8 +6138,8 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
     const isTeacher = state.me.role === 'teacher';
     if (isTeacher) {
       // 防止把学员本地缓存的 hash 带到教师端
-      const m = /^#\/teacher\/class\/(\d+)$/.exec(hash);
-      if (m) return renderTeacherClass(Number(m[1]));
+      const m = /^#\/teacher\/class\/(\d+)(?:\?(.*))?$/.exec(hash);
+      if (m) return renderTeacherClass(Number(m[1]), new URLSearchParams(m[2] || ''));
       if (hash !== '#/teacher') { history.replaceState(null, '', '#/teacher'); }
       return renderTeacherHome();
     }

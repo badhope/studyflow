@@ -61,8 +61,9 @@ studyflow/
 │   ├── v013-fresh-schema.md # v0.1.3 全新 schema 重建、旧兼容彻底删除与全站补丁验收记录
 │   ├── v014-license-compliance.md # v0.1.4 许可证合规清单收口、PlayEdu 备注补齐与 kkFileView CAD 默认禁用
 │   ├── v020-production-deploy.md # v0.2.0 Docker 核心栈生产部署、香港 TLS 中转与真实域名 HTTPS 上线验收
+│   ├── v030-teacher-home-redesign.md # v0.3.0 教师首页重新设计（课程中心 + 教学通式导航）与真实交互验收
 │   └── screenshots/          # 验收截图（网关 / 管理后台 / PC / H5 / SurveyKing / 工作台 / AI 助手）
-├── integration/              # 自研教学薄层（v0.2.0 生产部署 + 中转源站网关；v0.1.4 许可证合规收口 + CAD 默认禁用；v0.1.3 全新 schema 重建 + 旧兼容彻底删除 + 全站补丁；v0.1.2 深度生态替换（JWT / dayjs / geolib / seedrandom / eventsource-parser / sanitize-filename / compression / rate-limit）；v0.1.1 外部生态替换（marked + DOMPurify / helmet / csv-stringify / cookie / content-disposition）；v0.1.0 全面检查与体验优化（CSV 导出合并 / 安全响应头 / 常量去重 / 字号与触控 / 助手欢迎区减负）；v0.0.30 题库难度标注 + 正式考试抽题按知识点 / 难度筛选；v0.0.29 AI 自定义出题扩展到编程题，生成正式考试草稿；v0.0.28 编程题代码沙箱自动评测（Python / JS / C / C++ + 测试用例）；v0.0.27 教师 AI 评语模板支持条件分段；v0.0.26 随堂测验扩展到填空 / 计算，AI 自定义出题同步支持；含 v0.0.25 审计收口、v0.0.24 正式考试新题型与 v0.0.23 错题闭环）：统一登录 / 班级 / 任务点 / 签到 / 随机分组 / 随堂测验 2.0（含逐题正确率分析）/ 作业（含附件、批量评分、成绩汇总 CSV）/ 投票（含匿名）/ 讨论 / 抢答 / 正式考试（SurveyKing + 编程题代码沙箱自动评测 + 简答 / 人工阅卷编程题 + 题库选题与随机抽题 + 多次作答取最高 + 选项按次乱序 + 跨考试成绩汇总 CSV）/ 切屏监测 / 学情预警与站内提醒 / 学员错题本（知识点归类 + 已掌握标记 + 重练组卷 / 在线判分 / CSV 导出 + 手动移除 + 薄弱知识点趋势）/ 课堂投屏 / 学习不通 AI 助手（会话 + 学情上下文 + SSE 代理 + 提醒 / 批量评分（含条件分段评语模板）/ 题库或自定义出题（含编程题正式考试草稿）动作提案，教师确认后执行）
+├── integration/              # 自研教学薄层（v0.3.0 教师首页课程中心改版 + 工具深链 + AI 预填；v0.2.0 生产部署 + 中转源站网关；v0.1.4 许可证合规收口 + CAD 默认禁用；v0.1.3 全新 schema 重建 + 旧兼容彻底删除 + 全站补丁；v0.1.2 深度生态替换（JWT / dayjs / geolib / seedrandom / eventsource-parser / sanitize-filename / compression / rate-limit）；v0.1.1 外部生态替换（marked + DOMPurify / helmet / csv-stringify / cookie / content-disposition）；v0.1.0 全面检查与体验优化（CSV 导出合并 / 安全响应头 / 常量去重 / 字号与触控 / 助手欢迎区减负）；v0.0.30 题库难度标注 + 正式考试抽题按知识点 / 难度筛选；v0.0.29 AI 自定义出题扩展到编程题，生成正式考试草稿；v0.0.28 编程题代码沙箱自动评测（Python / JS / C / C++ + 测试用例）；v0.0.27 教师 AI 评语模板支持条件分段；v0.0.26 随堂测验扩展到填空 / 计算，AI 自定义出题同步支持；含 v0.0.25 审计收口、v0.0.24 正式考试新题型与 v0.0.23 错题闭环）：统一登录 / 班级 / 任务点 / 签到 / 随机分组 / 随堂测验 2.0（含逐题正确率分析）/ 作业（含附件、批量评分、成绩汇总 CSV）/ 投票（含匿名）/ 讨论 / 抢答 / 正式考试（SurveyKing + 编程题代码沙箱自动评测 + 简答 / 人工阅卷编程题 + 题库选题与随机抽题 + 多次作答取最高 + 选项按次乱序 + 跨考试成绩汇总 CSV）/ 切屏监测 / 学情预警与站内提醒 / 学员错题本（知识点归类 + 已掌握标记 + 重练组卷 / 在线判分 / CSV 导出 + 手动移除 + 薄弱知识点趋势）/ 课堂投屏 / 学习不通 AI 助手（会话 + 学情上下文 + SSE 代理 + 提醒 / 批量评分（含条件分段评语模板）/ 题库或自定义出题（含编程题正式考试草稿）动作提案，教师确认后执行）
 │   ├── server/               # Node 22 + Express + MySQL 服务（端口 9705，含 Dockerfile）
 │   └── web/                  # 无构建单页前端「学习不通 · AI 学习工作台」
 ├── scripts/
@@ -312,6 +313,11 @@ AI 助手默认以**本地演示模式**（`AI_MOCK=1`）启动，无需模型 K
   - [x] 安全：PlayEdu 管理员与 SurveyKing 管理员默认密码均已改为 16 位强密码并验证旧密码失效；SurveyKing 未开放注册（`/api/public/register` 返回 1401）；`SESSION_SECRET` / MySQL / JWT / S3 密钥随机生成仅存部署机 `.env`（600）
   - [x] DNS 与证书：DNSPod 主账号控制台新增 `study` 与 `*.study` A 记录指向香港入口机；香港 Nginx 新增独立 `studyflow-relay` 站点（TLS 终结 + 反向代理到源站），Let's Encrypt 多 SAN 证书（study / pc / h5 / admin / exam / preview）签发成功并自动续期
   - [x] 验收：`https://study.badhope.top/api/health` 返回 0.2.0 / schemaVersion 1；教师新密码登录成功并创建示范班级；真实 AI SSE 返回「收到」（`deepseek-v4.1-flash-CH`）；Playwright 公网教师端桌面 1440×960 + 手机 390×844 三页零 JS 报错 / 零 CSP 违规 / 零横向溢出；pc / h5 / admin / exam 子域均 200；同机 Rubbish 主站健康 1.81.88 正常；引擎单测 12 / 12、部署静态预检全部通过
+- [x] **v0.3.0 教师首页重新设计：课程中心 + 学习通式导航**（2026-12-26，见 `docs/v030-teacher-home-redesign.md`）：
+  - [x] 参考学习通 / 雨课堂公开界面结构，重做教师首页：左侧教学导航 + 顶栏搜索、课程封面卡 + 新建班级 + 开课准备 1/3、8 宫格课堂工具、课堂纪事与 AI 教助面板；不再用 6 张空数据卡占第一屏
+  - [x] 工具全部映射真实功能：签到 / 测验 / 作业 / 课程资料 / 发起讨论 / 班级成员 / 学情统计 / AI 助教；班级页支持 `?tab=&focus=` 深链并在未绑定课程时给出前置提示
+  - [x] 交互补全：班级搜索实时筛选、班级码复制、页内新建班级面板、AI 表单 / 快捷问法自动填入助手输入框、课堂纪事过滤登录流水、手机端搜索 / 底部四项导航 / 账号抽屉
+  - [x] 验收：线上健康 0.3.0 / schemaVersion 1；Playwright 公网真实登录交互 36 / 36 通过；1440 / 1024 / 390 / 360 零横向溢出、登录后零 JS 报错；引擎单测 12 / 12；静态预检通过；版本号统一 0.3.0
 - [ ] 可选扩展栈运行时实测：`kkFileView`（本次为控制内存占用未启动，compose 默认禁用 CAD；`preview.` 证书已签发）/ `SRS` / `LiveKit` / `RAGFlow` / `ruoyi-vue-pro` 尚未在此生产部署启用（按需按 runbook 追加；核心教学栈已上线）
 
 ## 关键约束（来自许可证）

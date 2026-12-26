@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>学习不通 · 教学首页 设计稿 v2</title>
+<style>
+:root{
+  --paper:#F4F0E7; --surface:#FCF9F2; --surface-2:#F8F4EA;
+  --ink:#182E28; --ink-2:#40544C; --muted:#738178;
+  --pine:#1D463B; --pine-deep:#14352D; --pine-soft:#E5EEE9;
+  --clay:#C55D42; --clay-soft:#F3E1D9; --gold:#B88A3E; --gold-soft:#F3E8D2;
+  --slate:#4E6E7B; --plum:#855C66; --moss:#657F63;
+  --line:rgba(24,46,40,.12); --line-soft:rgba(24,46,40,.08);
+  --serif:"Noto Serif CJK SC","Songti SC","STSong",serif;
+  --sans:"Noto Sans CJK SC","PingFang SC","Microsoft YaHei",sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{
+  font-family:var(--sans);color:var(--ink);background:var(--paper);
+  background-image:radial-gradient(rgba(24,46,40,.05) .7px,transparent .8px);
+  background-size:8px 8px;-webkit-font-smoothing:antialiased;
+}
+a{color:inherit;text-decoration:none}button{font-family:inherit}
+.side{position:fixed;left:0;top:0;bottom:0;width:214px;background:linear-gradient(180deg,#1B4338 0%,#12332B 100%);color:#EEF3EC;padding:22px 15px 18px;display:flex;flex-direction:column;z-index:5}
+.side:after{content:"";position:absolute;inset:0;background-image:radial-gradient(rgba(255,255,255,.07) .7px,transparent .8px);background-size:9px 9px;pointer-events:none}
+.side>*{position:relative;z-index:1}
+.side-brand{display:flex;align-items:center;gap:11px;padding:2px 7px 20px}
+.seal-logo{width:38px;height:38px;border-radius:9px;background:#F4ECD9;color:var(--pine-deep);display:grid;place-items:center;font:700 22px/1 var(--serif);position:relative;flex:none}
+.seal-logo:after{content:"";position:absolute;inset:3px;border:1px solid rgba(20,53,45,.25);border-radius:5px}
+.brand-name{font:700 20px/1.1 var(--serif);letter-spacing:.05em;color:#FAF5E8}
+.brand-sub{font-size:9.5px;letter-spacing:.18em;color:#A9C0B5;margin-top:5px}
+.side-user{display:flex;align-items:center;gap:10px;margin:0 1px 18px;padding:11px 10px;background:rgba(247,241,227,.07);border:1px solid rgba(247,241,227,.11);border-radius:12px}
+.avatar{width:36px;height:36px;border-radius:50%;background:#D8C8A8;color:var(--pine-deep);display:grid;place-items:center;font:700 16px/1 var(--serif);flex:none}
+.side-user b{display:block;font-size:13.5px;font-weight:600;color:#FAF5E8;line-height:1.3}
+.side-user div span{display:block;font-size:11px;color:#A9C0B5;margin-top:4px}
+.side-nav{display:flex;flex-direction:column;gap:4px}
+.side-label{font-size:10.5px;letter-spacing:.14em;color:#87A398;padding:6px 12px 7px}
+.side-nav a{display:flex;align-items:center;gap:11px;min-height:46px;padding:0 12px;border-radius:10px;font-size:14.5px;color:#D6E2DA;position:relative}
+.side-nav a svg{width:19px;height:19px;flex:none;opacity:.85}
+.side-nav a.active{background:#F4ECD9;color:var(--pine-deep);font-weight:700;box-shadow:0 4px 12px rgba(0,0,0,.12)}
+.side-nav a.active svg{opacity:1}
+.side-nav .badge{margin-left:auto;font-size:10px;background:rgba(244,236,217,.14);border-radius:99px;padding:2px 7px;color:#C7D8CE}
+.side-nav a.active .badge{background:rgba(20,53,45,.09);color:var(--pine-deep)}
+.side-nav .new-dot{margin-left:auto;width:7px;height:7px;border-radius:50%;background:#D57A5F}
+.side-divider{height:1px;background:rgba(247,241,227,.12);margin:16px 7px 13px}
+.side-extra a{min-height:40px;font-size:13.5px;color:#B8CCC1}
+.side-extra .arr{margin-left:auto;font-size:12px;opacity:.65}
+.side-bottom{margin-top:auto;padding:10px 10px 0;border-top:1px solid rgba(247,241,227,.11);font-size:10.5px;line-height:1.7;color:#8FA99D}
+.side-bottom b{color:#C7D8CE;font-weight:500}
+
+.main{margin-left:214px;min-height:100vh}
+.topline{height:62px;background:rgba(252,249,242,.92);border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;padding:0 32px;position:sticky;top:0;z-index:4;backdrop-filter:blur(8px)}
+.crumbs{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted)}
+.crumbs b{color:var(--ink);font-weight:600}
+.top-right{display:flex;align-items:center;gap:12px}
+.search{width:262px;height:38px;border-radius:99px;background:#F1ECE0;border:1px solid var(--line-soft);display:flex;align-items:center;gap:8px;padding:0 15px;color:var(--muted);font-size:13px}
+.search svg{width:15px;height:15px;flex:none;opacity:.7}
+.term{font-size:12px;letter-spacing:.05em;color:var(--pine);background:var(--pine-soft);border-radius:99px;padding:7px 13px;white-space:nowrap}
+.top-help{width:36px;height:36px;border-radius:50%;border:1px solid var(--line);display:grid;place-items:center;color:var(--ink-2);font-size:14px;background:var(--surface)}
+
+.page{padding:26px 32px 28px;max-width:1340px}
+.greet{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;margin-bottom:24px}
+.eyebrow{display:flex;align-items:center;gap:9px;font-size:12.5px;color:var(--moss);letter-spacing:.09em}
+.eyebrow:before{content:"";width:22px;height:1px;background:var(--clay)}
+h1{margin:10px 0 7px;font:700 36px/1.2 var(--serif);color:var(--pine-deep);letter-spacing:.01em}
+.greet p{margin:0;font-size:14.5px;line-height:1.7;color:var(--ink-2)}
+.greet-actions{display:flex;gap:10px;padding-bottom:3px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;height:44px;padding:0 18px;border-radius:10px;font-size:14px;font-weight:600;white-space:nowrap;border:1px solid transparent}
+.btn-primary{background:var(--pine);color:#F8F3E7;box-shadow:0 4px 12px rgba(20,53,45,.16)}
+.btn-ghost{background:var(--surface);border-color:var(--line);color:var(--ink-2)}
+
+.sec-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+.sec-head h2{margin:0;font:700 22px/1.2 var(--serif);color:var(--pine-deep);letter-spacing:.02em}
+.tabs{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted)}
+.tabs span{padding:7px 12px;border-radius:99px}
+.tabs span.active{background:var(--surface);border:1px solid var(--line);color:var(--pine);font-weight:600}
+
+.course-grid{display:grid;grid-template-columns:1.55fr .7fr .94fr;gap:16px;align-items:stretch}
+.course-card,.add-card,.prep-card{border-radius:16px;min-height:278px}
+.course-card{background:var(--surface);border:1px solid var(--line);overflow:hidden;display:flex;flex-direction:column;box-shadow:0 8px 22px rgba(24,46,40,.055)}
+.course-cover{height:136px;position:relative;overflow:hidden;padding:18px 20px;color:#F8F2E5;background:linear-gradient(135deg,#214C40 0%,#14372E 100%);flex:none}
+.course-cover:before{content:"";position:absolute;inset:0;background-image:linear-gradient(rgba(248,242,229,.05) 1px,transparent 1px),linear-gradient(90deg,rgba(248,242,229,.05) 1px,transparent 1px);background-size:24px 24px}
+.course-cover:after{content:"PY";position:absolute;right:14px;bottom:-22px;font:700 116px/1 var(--serif);color:rgba(248,242,229,.11);letter-spacing:-.04em}
+.cover-top{display:flex;justify-content:space-between;align-items:center;position:relative;z-index:1}
+.cover-tag{font-size:10.5px;letter-spacing:.14em;color:#BBD0C4}
+.cover-stamp{font-size:11px;color:#F9EDE0;background:var(--clay);border-radius:4px;padding:4px 8px;letter-spacing:.08em}
+.cover-title{margin-top:22px;font:700 26px/1.3 var(--serif);position:relative;z-index:1;letter-spacing:.02em}
+.cover-sub{margin-top:5px;font-size:12px;color:#BBD0C4;position:relative;z-index:1}
+.course-body{padding:14px 19px 15px;display:flex;flex-direction:column;flex:1}
+.title-row{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
+.title-row h3{margin:0;font:700 18px/1.45 var(--serif);color:var(--ink);letter-spacing:.01em}
+.term-chip{font-size:11px;color:var(--pine);background:var(--pine-soft);border-radius:99px;padding:4px 8px;white-space:nowrap;margin-top:3px}
+.meta-row{display:flex;align-items:center;gap:14px;margin-top:8px;font-size:13px;color:var(--muted);flex-wrap:wrap}
+.meta-row b{font:600 13.5px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.1em;color:var(--pine)}
+.course-foot{margin-top:auto;padding-top:12px;display:flex;align-items:center;justify-content:space-between;gap:10px}
+.mini-stats{font-size:12.5px;color:var(--muted);white-space:nowrap}
+.mini-stats b{color:var(--ink);font-size:15px;font-family:var(--serif)}
+.enter-btn{display:inline-flex;align-items:center;gap:5px;background:var(--pine);color:#F8F3E7;border-radius:9px;height:37px;padding:0 13px;font-size:13px;font-weight:600;white-space:nowrap}
+
+.add-card{border:1.5px dashed rgba(29,70,59,.28);background:rgba(252,249,242,.48);display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:18px;gap:8px}
+.plus{width:54px;height:54px;border-radius:50%;background:var(--surface);border:1px solid var(--line);display:grid;place-items:center;color:var(--pine);font-size:31px;line-height:1;font-weight:300;box-shadow:0 4px 10px rgba(24,46,40,.05)}
+.add-card b{font-size:16px;color:var(--pine-deep)}
+.add-card small{font-size:12px;line-height:1.65;color:var(--muted);max-width:170px}
+
+.prep-card{background:var(--surface);border:1px solid var(--line);padding:17px 18px 12px;box-shadow:0 8px 22px rgba(24,46,40,.04)}
+.prep-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:9px}
+.prep-head b{font:700 16px/1.3 var(--serif);color:var(--pine-deep)}
+.prep-head span{font-size:12px;color:var(--pine);background:var(--pine-soft);border-radius:99px;padding:3px 8px}
+.prep-item{display:flex;align-items:flex-start;gap:10px;padding:10px 0;border-top:1px solid var(--line-soft)}
+.prep-item i{width:21px;height:21px;border-radius:50%;background:#ECE6D8;color:var(--muted);display:grid;place-items:center;font-style:normal;font-size:11px;font-weight:700;flex:none;margin-top:1px}
+.prep-item.done i{background:var(--pine);color:#F8F3E7}
+.prep-item.current i{background:var(--clay);color:#FBF3E8}
+.prep-item b{display:block;font-size:13.5px;font-weight:600;color:var(--ink);line-height:1.4}
+.prep-item small{display:block;font-size:12px;line-height:1.55;color:var(--muted);margin-top:2px}
+
+.tools-wrap{margin-top:24px}
+.tools-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:11px}
+.tools-head h2{margin:0;font:700 22px/1.2 var(--serif);color:var(--pine-deep);letter-spacing:.02em}
+.tools-head a{font-size:12.5px;color:var(--muted)}
+.tools{display:grid;grid-template-columns:repeat(8,1fr);gap:11px}
+.tool{background:var(--surface);border:1px solid var(--line);border-radius:13px;min-height:104px;padding:13px 6px 11px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:9px;text-align:center;box-shadow:0 4px 12px rgba(24,46,40,.03)}
+.tool-icon{width:42px;height:42px;border-radius:10px;display:grid;place-items:center;color:#FBF5E9}
+.tool-icon svg{width:21px;height:21px}
+.tool b{font-size:14px;font-weight:600;color:var(--ink);line-height:1.3;white-space:nowrap}
+.tool small{display:none}
+.tool.ai{background:linear-gradient(145deg,#1F493D,#14372E);border-color:transparent;box-shadow:0 6px 16px rgba(20,55,46,.18)}
+.tool.ai .tool-icon{background:rgba(248,242,229,.14);color:#FBF4E6}
+.tool.ai b{color:#FBF4E6}
+.tool.ai small{color:#B8CCC1}
+.c-clay{background:var(--clay)} .c-pine{background:#2E6556} .c-gold{background:#AE823F} .c-slate{background:#587785} .c-plum{background:#8B606A} .c-moss{background:#6C8468} .c-teal{background:#376B6A}
+
+.bottom-grid{display:grid;grid-template-columns:1.15fr .85fr;gap:16px;margin-top:22px;align-items:stretch}
+.activity{background:var(--surface);border:1px solid var(--line);border-radius:15px;padding:16px 18px 12px}
+.box-head{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:4px}
+.box-head h2{margin:0;font:700 18px/1.3 var(--serif);color:var(--pine-deep)}
+.box-head span{font-size:11.5px;color:var(--muted)}
+.act{display:flex;align-items:center;gap:10px;padding:9px 0;border-top:1px solid var(--line-soft);font-size:13px;color:var(--ink-2)}
+.act .dot{width:6px;height:6px;border-radius:50%;background:var(--clay);flex:none;margin-left:2px}
+.act time{margin-left:auto;font-size:11.5px;color:var(--muted)}
+.ai-panel{background:var(--surface);border:1px solid rgba(184,138,62,.32);border-radius:15px;padding:16px 18px 14px;position:relative;overflow:hidden}
+.ai-panel:before{content:"";position:absolute;left:0;top:0;right:0;height:3px;background:linear-gradient(90deg,var(--clay) 0 24%,var(--gold) 24% 42%,transparent 42%)}
+.ai-title{display:flex;align-items:center;gap:8px;margin-bottom:5px}
+.ai-seal{width:25px;height:25px;border-radius:6px;background:var(--clay);color:#FBF3E6;display:grid;place-items:center;font:700 14px/1 var(--serif)}
+.ai-title h2{margin:0;font:700 18px/1.3 var(--serif);color:var(--pine-deep)}
+.ai-badge{margin-left:auto;font-size:10px;color:var(--muted);border:1px solid var(--line);border-radius:99px;padding:3px 7px}
+.ai-desc{margin:0 0 10px;font-size:13px;color:var(--muted);line-height:1.65}
+.ask-box{display:flex;align-items:center;gap:8px;background:#F7F1E3;border:1px solid rgba(184,138,62,.25);border-radius:10px;padding:5px 5px 5px 12px;min-height:44px}
+.ask-box span{font-size:12.5px;color:#7C8378;flex:1;line-height:1.4}
+.ask-box b{background:var(--pine);color:#F8F2E5;border-radius:7px;padding:8px 11px;font-size:12px;white-space:nowrap}
+.ai-chips{display:flex;gap:6px;margin-top:9px;flex-wrap:wrap}
+.ai-chips span{font-size:11.5px;color:var(--ink-2);background:#F4EEE0;border-radius:99px;padding:4px 8px}
+.footer{margin-top:18px;display:flex;justify-content:space-between;color:var(--muted);font-size:11px;padding-top:12px;border-top:1px solid var(--line)}
+
+.mobile-header,.mobile-nav{display:none}
+@media (max-width:760px){
+  body{background-image:none;background-color:#F4F0E7}
+  .side,.topline{display:none}
+  .main{margin-left:0}
+  .mobile-header{display:flex;height:62px;align-items:center;justify-content:space-between;padding:0 18px;background:var(--surface);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:6}
+  .mh-brand{display:flex;align-items:center;gap:9px}
+  .mh-brand .seal-logo{width:34px;height:34px;border-radius:8px;font-size:19px;background:var(--pine);color:#F5EDDB}
+  .mh-brand b{font:700 19px/1 var(--serif);color:var(--pine-deep);letter-spacing:.04em}
+  .mh-brand small{display:block;font-size:8px;letter-spacing:.13em;color:var(--muted);margin-top:4px}
+  .mh-right{display:flex;align-items:center;gap:9px}
+  .mh-right .avatar{width:33px;height:33px;font-size:14px}
+  .mh-search{width:33px;height:33px;border-radius:50%;border:1px solid var(--line);display:grid;place-items:center;color:var(--ink-2);background:var(--surface)}
+  .mh-search svg{width:16px;height:16px}
+  .page{padding:17px 16px 88px;max-width:none}
+  .greet{display:block;margin-bottom:17px}
+  .eyebrow{font-size:11px;letter-spacing:.05em}
+  h1{font-size:27px;margin:8px 0 5px}
+  .greet p{font-size:13px;line-height:1.65}
+  .greet-actions{margin-top:13px;gap:8px}
+  .btn{height:43px;font-size:13.5px;padding:0 14px;flex:1}
+  .sec-head{margin-bottom:9px}
+  .sec-head h2{font-size:20px}
+  .tabs{font-size:11.5px;gap:2px}
+  .tabs span{padding:6px 9px}
+  .course-grid{display:flex;flex-direction:column;gap:11px}
+  .course-card{min-height:0;border-radius:15px}
+  .course-cover{height:112px;padding:14px 16px}
+  .course-cover:after{font-size:96px;bottom:-18px;right:10px}
+  .cover-title{font-size:22px;margin-top:15px}
+  .cover-sub{font-size:11px;margin-top:3px}
+  .course-body{padding:12px 15px 13px}
+  .title-row h3{font-size:16.5px;line-height:1.45}
+  .term-chip{font-size:10px;padding:3px 7px}
+  .meta-row{font-size:11.5px;gap:8px;margin-top:6px}
+  .meta-row b{font-size:12.5px}
+  .course-foot{padding-top:11px;gap:6px}
+  .mini-stats{font-size:11.5px}
+  .mini-stats b{font-size:14px}
+  .enter-btn{height:38px;font-size:12.5px;padding:0 11px}
+  .prep-card{order:2;min-height:0;padding:15px 15px 9px}
+  .prep-head b{font-size:15.5px}
+  .prep-item{padding:9px 0;gap:9px}
+  .prep-item b{font-size:13px}
+  .prep-item small{font-size:11px}
+  .add-card{order:3;min-height:82px;flex-direction:row;justify-content:flex-start;text-align:left;padding:12px 15px;gap:11px;border-radius:13px}
+  .plus{width:38px;height:38px;font-size:24px;flex:none}
+  .add-card b{font-size:14.5px}
+  .add-card small{font-size:11px;max-width:none;margin-left:auto;text-align:right;max-width:160px}
+  .tools-wrap{margin-top:21px}
+  .tools-head{margin-bottom:10px}
+  .tools-head h2{font-size:20px}
+  .tools{grid-template-columns:repeat(4,1fr);gap:9px}
+  .tool{min-height:89px;padding:10px 3px 8px;border-radius:12px;gap:7px}
+  .tool-icon{width:37px;height:37px;border-radius:9px}
+  .tool-icon svg{width:19px;height:19px}
+  .tool b{font-size:13px}
+  .tool small{display:none}
+  .bottom-grid{display:flex;flex-direction:column;gap:13px;margin-top:20px}
+  .activity{padding:14px 15px 9px;border-radius:14px}
+  .box-head h2,.ai-title h2{font-size:17px}
+  .act{font-size:12.5px;padding:9px 0;gap:7px}
+  .act time{font-size:11px}
+  .ai-panel{padding:14px 15px 13px;border-radius:14px}
+  .ai-desc{font-size:12px;margin-bottom:9px}
+  .ask-box{min-height:46px;padding:5px 5px 5px 10px}
+  .ask-box span{font-size:12px}
+  .ask-box b{font-size:12px;padding:8px 10px}
+  .ai-chips span{font-size:10.5px;padding:4px 7px}
+  .footer{display:none}
+  .mobile-nav{display:flex;position:fixed;left:0;right:0;bottom:0;height:65px;background:rgba(252,249,242,.97);border-top:1px solid var(--line);z-index:9;justify-content:space-around;align-items:center;padding:5px 14px}
+  .mobile-nav a{display:flex;flex-direction:column;align-items:center;gap:3px;min-width:60px;padding:4px 0;font-size:11.5px;color:var(--muted)}
+  .mobile-nav a svg{width:22px;height:22px}
+  .mobile-nav a.active{color:var(--pine);font-weight:700}
+}
+</style>
+</head>
+<body>
+<aside class="side">
+  <div class="side-brand"><span class="seal-logo">学</span><div><div class="brand-name">学习不通</div><div class="brand-sub">教学工作台 · STUDYFLOW</div></div></div>
+  <div class="side-user"><span class="avatar">师</span><div><b>超级管理员</b><span>教师账号 · 2026 秋季</span></div></div>
+  <div class="side-label">教学</div>
+  <nav class="side-nav">
+    <a class="active" href="#"><svg viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"><path d="M40 104l88-64 88 64"/><path d="M56 104v96h144v-96"/><path d="M104 200v-56h48v56"/></svg>教学首页</a>
+    <a href="#"><svg viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"><rect x="40" y="44" width="176" height="168" rx="12"/><path d="M40 92h176M88 44v48"/></svg>我的课程<span class="badge">1</span></a>
+    <a href="#"><svg viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"><rect x="42" y="42" width="68" height="68" rx="12"/><rect x="146" y="42" width="68" height="68" rx="12"/><rect x="42" y="146" width="68" height="68" rx="12"/><rect x="146" y="146" width="68" height="68" rx="12"/></svg>课堂工具</a>
+    <a href="#"><svg viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"><path d="M128 44l18 48 48 18-48 18-18 48-18-48-48-18 48-18 18-48z"/><path d="M196 164l7 19 19 7-19 7-7 19-7-19-19-7 19-7 7-19z"/></svg>AI 助教<span class="new-dot"></span></a>
+  </nav>
+  <div class="side-divider"></div>
+  <div class="side-label">更多入口</div>
+  <nav class="side-nav side-extra">
+    <a href="#"><svg viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"><circle cx="128" cy="128" r="88"/><path d="M128 80v48l32 20"/></svg>学习端<span class="arr">↗</span></a>
+    <a href="#"><svg viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"><circle cx="128" cy="128" r="88"/><path d="M128 92v44M128 164h.5"/></svg>管理后台<span class="arr">↗</span></a>
+    <a href="#"><svg viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"><rect x="40" y="56" width="176" height="144" rx="10"/><path d="M64 104h128M64 144h72"/></svg>考试引擎<span class="arr">↗</span></a>
+  </nav>
+  <div class="side-bottom"><b>学习不通 · StudyFlow v0.2.0</b><br>把课教明白，比什么都重要。</div>
+</aside>
+
+<div class="main">
+  <header class="topline">
+    <div class="crumbs"><span>教学工作台</span><span>/</span><b>教学首页</b></div>
+    <div class="top-right">
+      <div class="search"><svg viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="20" stroke-linecap="round"><circle cx="112" cy="112" r="68"/><path d="M168 168l48 48"/></svg>搜索班级、课程、学员</div>
+      <span class="term">2026 秋季学期</span>
+      <span class="top-help">?</span>
+    </div>
+  </header>
+
+  <header class="mobile-header">
+    <div class="mh-brand"><span class="seal-logo">学</span><div><b>学习不通</b><small>教学工作台</small></div></div>
+    <div class="mh-right"><span class="mh-search"><svg viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="20" stroke-linecap="round"><circle cx="112" cy="112" r="68"/><path d="M168 168l48 48"/></svg></span><span class="avatar">师</span></div>
+  </header>
+
+  <div class="page">
+    <section class="greet">
+      <div>
+        <div class="eyebrow">12 月 26 日 · 星期六</div>
+        <h1>晚上好，超级管理员</h1>
+        <p>你有一间正在准备的课堂，先看看它，再开始今天的教学。</p>
+      </div>
+      <div class="greet-actions"><a class="btn btn-primary" href="#">＋ 新建班级</a><a class="btn btn-ghost" href="#">管理后台 ↗</a></div>
+    </section>
+
+    <section>
+      <div class="sec-head">
+        <h2>我的班级</h2>
+        <div class="tabs"><span class="active">我教的课 · 1</span><span>我学的课 · 0</span></div>
+      </div>
+      <div class="course-grid">
+        <article class="course-card">
+          <div class="course-cover">
+            <div class="cover-top"><span class="cover-tag">PYTHON · 2026 秋季</span><span class="cover-stamp">正在开课</span></div>
+            <div class="cover-title">Python 程序设计</div>
+            <div class="cover-sub">2026 秋季线上班 · 数据科学系</div>
+          </div>
+          <div class="course-body">
+            <div class="title-row"><h3>Python 程序设计 · 2026 秋季线上班</h3><span class="term-chip">2026 秋季</span></div>
+            <div class="meta-row"><span>班级码 <b>9YSKBW</b></span><span>创建于 12 月 26 日</span></div>
+            <div class="course-foot">
+              <span class="mini-stats"><b>0</b> 学员 · <b>0</b> 门课程 · <b>0</b> 次签到</span>
+              <a class="enter-btn" href="#">进入课堂 →</a>
+            </div>
+          </div>
+        </article>
+
+        <a class="add-card" href="#"><span class="plus">＋</span><b>新建班级</b><small>建课后，把班级码发给学员</small></a>
+
+        <div class="prep-card">
+          <div class="prep-head"><b>开课准备</b><span>1 / 3</span></div>
+          <div class="prep-item done"><i>✓</i><div><b>班级已创建</b><small>班级码 9YSKBW 已生成</small></div></div>
+          <div class="prep-item current"><i>2</i><div><b>邀请学员加入</b><small>把班级码发到课程群里</small></div></div>
+          <div class="prep-item"><i>3</i><div><b>绑定课程，发起第一次互动</b><small>绑定 PlayEdu 课程后开始学习</small></div></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="tools-wrap">
+      <div class="tools-head"><h2>课堂工具</h2><a href="#">管理全部工具 →</a></div>
+      <div class="tools">
+        <div class="tool"><span class="tool-icon c-clay"><svg viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"><rect x="42" y="42" width="172" height="172" rx="16"/><path d="M84 132l30 30 58-68"/></svg></span><b>发起签到</b><small>考勤</small></div>
+        <div class="tool"><span class="tool-icon c-pine"><svg viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"><rect x="44" y="40" width="168" height="176" rx="14"/><path d="M76 88h104M76 128h104M76 168h56"/></svg></span><b>发布测验</b><small>随堂测</small></div>
+        <div class="tool"><span class="tool-icon c-gold"><svg viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"><path d="M76 198l14-42L198 48l20 20-108 108-34 22z"/><path d="M160 66l30 30"/></svg></span><b>布置作业</b><small>课后</small></div>
+        <div class="tool"><span class="tool-icon c-slate"><svg viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"><path d="M44 88a12 12 0 0 1 12-12h48l22 24h74a12 12 0 0 1 12 12v82a12 12 0 0 1-12 12H56a12 12 0 0 1-12-12V88z"/></svg></span><b>上传资料</b><small>课件</small></div>
+        <div class="tool"><span class="tool-icon c-plum"><svg viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"><path d="M52 108v40l104 48V60L52 108z"/><path d="M184 100a38 38 0 0 1 0 56M72 148l12 48h28"/></svg></span><b>课程通知</b><small>公告</small></div>
+        <div class="tool"><span class="tool-icon c-moss"><svg viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"><circle cx="96" cy="92" r="30"/><path d="M40 200c4-34 26-52 56-52s52 18 56 52"/><circle cx="176" cy="104" r="24"/><path d="M166 152c26 2 42 16 46 48"/></svg></span><b>班级成员</b><small>学员</small></div>
+        <div class="tool"><span class="tool-icon c-teal"><svg viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"><path d="M48 200V116M104 200V72M160 200v-62M216 200V52"/></svg></span><b>学情统计</b><small>数据</small></div>
+        <div class="tool ai"><span class="tool-icon"><svg viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"><path d="M128 44l18 48 48 18-48 18-18 48-18-48-48-18 48-18 18-48z"/><path d="M196 164l7 19 19 7-19 7-7 19-7-19-19-7 19-7 7-19z"/></svg></span><b>AI 助教</b><small>备课答疑</small></div>
+      </div>
+    </section>
+
+    <div class="bottom-grid">
+      <section class="activity">
+        <div class="box-head"><h2>课堂纪事</h2><span>只记教学里值得留下的事</span></div>
+        <div class="act"><span class="dot"></span><span>创建了班级「Python 程序设计 · 2026 秋季线上班」</span><time>19:20</time></div>
+        <div class="act"><span class="dot" style="background:#B88A3E"></span><span>生成了班级码 9YSKBW，可以发给学员了</span><time>19:20</time></div>
+      </section>
+      <section class="ai-panel">
+        <div class="ai-title"><span class="ai-seal">助</span><h2>AI 助教</h2><span class="ai-badge">StudyFlow 驱动</span></div>
+        <p class="ai-desc">看一眼班级学情、拟一份小测，或者把开课通知写得体面些。</p>
+        <div class="ask-box"><span>问问这间课堂的学情…</span><b>问 AI →</b></div>
+        <div class="ai-chips"><span>看一眼班级学情</span><span>拟一份随堂小测</span><span>写开课通知</span></div>
+      </section>
+    </div>
+
+    <footer class="footer"><span>学习不通 · 把课教明白，比什么都重要</span><span>StudyFlow v0.2.0</span></footer>
+  </div>
+</div>
+
+<nav class="mobile-nav">
+  <a href="#" class="active"><svg viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"><path d="M40 104l88-64 88 64"/><path d="M56 104v96h144v-96"/><path d="M104 200v-56h48v56"/></svg>首页</a>
+  <a href="#"><svg viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"><rect x="40" y="44" width="176" height="168" rx="12"/><path d="M40 92h176M88 44v48"/></svg>课程</a>
+  <a href="#"><svg viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"><path d="M128 44l18 48 48 18-48 18-18 48-18-48-48-18 48-18 18-48z"/><path d="M196 164l7 19 19 7-19 7-7 19-7-19-19-7 19-7 7-19z"/></svg>AI 助教</a>
+  <a href="#"><svg viewBox="0 0 256 256" fill="none" stroke="currentColor" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"><circle cx="128" cy="96" r="40"/><path d="M48 216c8-42 40-64 80-64s72 22 80 64"/></svg>我的</a>
+</nav>
+</body>
+</html>

@@ -3864,7 +3864,7 @@ app.get('/api/teacher/overview', auth('teacher'), asyncH(async (req, res) => {
       member_count: c.member_count, course_count: c.course_count, signin_count: c.signin_count, created_at: c.created_at,
       avgScore: classMeta[c.id]?.avgScore ?? 0, riskTotal: classMeta[c.id]?.riskTotal ?? 0,
     })),
-    events: await recentEvents({ limit: 12 }),
+    events: await recentEvents({ where: "WHERE e.event_type <> 'login'", limit: 8 }),
   });
 }));
 
