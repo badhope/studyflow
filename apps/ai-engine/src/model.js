@@ -1,7 +1,8 @@
 /**
  * OpenAI 兼容模型调用：只做一件事——把平台消息流式转发为 delta。
- * 不引入第三方 SDK，不把 API Key 写进日志或错误信息。
+ * 只用标准 SSE 解析库 eventsource-parser，不引入模型 SDK，不把 API Key 写进日志或错误信息。
  */
+import { createParser as createSseParser } from 'eventsource-parser';
 
 export class ModelError extends Error {
   constructor(message, info = {}) {
@@ -183,38 +184,32 @@ export async function streamModel({ config, messages, model, signal, onDelta, on
 
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
-    let buffer = '';
-
-    const handleLine = (rawLine) => {
-      const line = rawLine.trim();
-      if (!line.startsWith('data:')) return;
-      const payload = line.slice(5).trim();
-      if (!payload || payload === '[DONE]') return;
-      let json;
-      try {
-        json = JSON.parse(payload);
-      } catch {
-        return; /* 忽略无法解析的 SSE 行，不影响后续内容 */
-      }
-      const inline = inlineError(json, modelName);
-      if (inline) throw inline;
-      emit(extractContent(json));
-      emitUsage(extractUsage(json));
-    };
+    let streamError = null;
+    const parser = createSseParser({
+      onEvent(evt) {
+        if (!evt || !evt.data || evt.data === '[DONE]') return;
+        let json;
+        try {
+          json = JSON.parse(evt.data);
+        } catch {
+          return; /* 忽略无法解析的 SSE 事件，不影响后续内容 */
+        }
+        const inline = inlineError(json, modelName);
+        if (inline) { streamError = inline; return; }
+        emit(extractContent(json));
+        emitUsage(extractUsage(json));
+      },
+    });
 
     try {
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        let idx;
-        while ((idx = buffer.indexOf('\n')) >= 0) {
-          handleLine(buffer.slice(0, idx));
-          buffer = buffer.slice(idx + 1);
-        }
+        parser.feed(decoder.decode(value, { stream: true }));
+        if (streamError) throw streamError;
       }
-      buffer += decoder.decode();
-      if (buffer.trim()) handleLine(buffer);
+      parser.feed(decoder.decode());
+      if (streamError) throw streamError;
     } finally {
       await reader.cancel().catch(() => undefined);
     }

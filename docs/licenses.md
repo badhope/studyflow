@@ -13,13 +13,21 @@
 | LiveKit | `apps/livekit` | github.com/livekit/livekit | `98929e9`（2026-12-23） | Apache-2.0 | 可闭源商用，保留 LICENSE 与 NOTICE |
 | RAGFlow | `apps/ragflow` | gitee.com/infiniflow/ragflow | `149f743`（2026-12-23） | Apache-2.0 | 可闭源商用，保留版权与许可声明 |
 | ruoyi-vue-pro（芋道） | `apps/ruoyi-vue-pro` | gitee.com/zhijiantianya/ruoyi-vue-pro | `a7aa39b`（2026-12-24） | MIT | 可闭源商用，保留版权与许可声明即可 |
-| SciFlow（StudyFlow 学习引擎来源） | `apps/ai-engine` | 原 SciFlow 项目（MIT，`Copyright (c) 2026 SciFlow Contributors`） | `f6bb6c4`（2026-12-17） | MIT | 可闭源商用，保留 LICENSE 与版权声明；v0.0.15 已将 700+ 文件科研助手重写为无第三方依赖的轻量学习助手，`LICENSE` 与 `NOTICE` 随源码保留，其他 SciFlow 源码不再随仓库分发 |
+| SciFlow（StudyFlow 学习引擎来源） | `apps/ai-engine` | 原 SciFlow 项目（MIT，`Copyright (c) 2026 SciFlow Contributors`） | `f6bb6c4`（2026-12-17） | MIT | 可闭源商用，保留 LICENSE 与版权声明；v0.0.15 已将 700+ 文件科研助手重写为轻量学习助手（v0.1.2 起仅 eventsource-parser 一个运行时依赖），`LICENSE` 与 `NOTICE` 随源码保留，其他 SciFlow 源码不再随仓库分发 |
 | marked | `integration/web/vendor/marked.umd.js` | github.com/markedjs/marked v18.4.4 | 18.4.4 | MIT | 可闭源商用，保留 `integration/web/vendor/marked.LICENSE` 版权与许可声明；前端本地 vendor，无运行时 CDN |
 | DOMPurify | `integration/web/vendor/purify.min.js` | github.com/cure53/DOMPurify v3.5.2 | 3.5.2 | Apache-2.0 OR MPL-2.0 | 可闭源商用，按 Apache-2.0 保留 `integration/web/vendor/DOMPurify.LICENSE` 与版权声明；与 marked 配合清洗 AI 回答 HTML |
 | helmet | `integration/server`（npm 依赖） | github.com/helmetjs/helmet v8.3.1 | 8.3.1 | MIT | 可闭源商用，npm 锁文件保留依赖与许可证信息；统一 Express 安全响应头 |
 | csv-stringify | `integration/server`（npm 依赖） | github.com/adaltas/node-csv v6.9.0 | 6.9.0 | MIT | 可闭源商用，npm 锁文件保留依赖与许可证信息；CSV 转义 / BOM / CRLF |
 | cookie | `integration/server`（npm 依赖） | github.com/jshttp/cookie v0.7.2 | 0.7.2 | MIT | 可闭源商用；Cookie 解析与序列化 |
 | content-disposition | `integration/server`（npm 依赖） | github.com/jshttp/content-disposition v0.5.4 | 0.5.4 | MIT | 可闭源商用；下载文件名 RFC 5987 编码 |
+| jsonwebtoken | `integration/server`（npm 依赖） | github.com/auth0/node-jsonwebtoken v9.0.3 | 9.0.3 | MIT | 可闭源商用；标准 HS256 JWT 会话令牌 |
+| dayjs | `integration/server` + `integration/web/vendor/dayjs.min.js` | github.com/iamkun/dayjs v1.11.23 | 1.11.23 | MIT | 可闭源商用，前端 vendor 保留 `integration/web/vendor/dayjs.LICENSE`；日期解析与北京时间格式化 |
+| geolib | `integration/server`（npm 依赖） | github.com/manuelbieh/geolib v4.0.2 | 4.0.2 | MIT | 可闭源商用；定位签到 Haversine 距离计算 |
+| seedrandom | `integration/server`（npm 依赖） | github.com/davidbau/seedrandom v3.0.5 | 3.0.5 | MIT | 可闭源商用；测验 / 考试选项确定性乱序 |
+| sanitize-filename | `integration/server`（npm 依赖） | github.com/parshap/node-sanitize-filename v1.6.5 | 1.6.5 | WTFPL OR ISC | 可闭源商用；上传文件名非法字符清洗 |
+| compression | `integration/server`（npm 依赖） | github.com/expressjs/compression v1.8.2 | 1.8.2 | MIT | 可闭源商用；静态与 JSON 响应 gzip 压缩 |
+| express-rate-limit | `integration/server`（npm 依赖） | github.com/express-rate-limit/express-rate-limit v8.7.6 | 8.7.6 | MIT | 可闭源商用；登录接口 IP 失败限流 |
+| eventsource-parser | `integration/server` + `apps/ai-engine` + `integration/web/vendor/eventsource-parser/` | github.com/rexxars/eventsource-parser v4.1.3 | 4.1.3 | MIT | 可闭源商用，前端 vendor 保留 `integration/web/vendor/eventsource-parser/LICENSE`；标准 SSE 流解析 |
 
 ## 已排除（GPL / AGPL / 需商业授权，未克隆）
 
@@ -44,4 +52,4 @@
 - [ ] 所有上游仓库的 LICENSE 文件随源码一起保留
 - [ ] 对外产品未移除 SurveyKing / PlayEdu 的版权与许可声明
 - [ ] `apps/ai-engine/LICENSE` 与 `NOTICE` 随源码保留；重构实现保留 SciFlow 原版权与来源说明
-- [ ] `integration/web/vendor/marked.LICENSE` 与 `DOMPurify.LICENSE` 随前端 vendor 保留；`integration/server/package-lock.json` 随仓库保留
+- [ ] `integration/web/vendor/` 下 `marked.LICENSE`、`DOMPurify.LICENSE`、`dayjs.LICENSE`、`eventsource-parser/LICENSE` 随前端保留；`integration/server/package-lock.json` 与 `apps/ai-engine/package-lock.json` 随仓库保留

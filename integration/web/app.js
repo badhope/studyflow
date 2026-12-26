@@ -1,6 +1,9 @@
-/* 学习不通 · AI 学习工作台 前端（无构建，纯 ES2020） */
+/* 学习不通 · AI 学习工作台 前端（无构建，原生 ES Module + 本地 vendor 库） */
+import { createParser as createSseParser } from './vendor/eventsource-parser/index.js';
 (() => {
   'use strict';
+  if (window.dayjs && window.dayjs_plugin_utc) window.dayjs.extend(window.dayjs_plugin_utc);
+  const SH_UTC_OFFSET_MIN = 480;
 
   const appEl = document.getElementById('app');
   const toastEl = document.getElementById('toast');
@@ -27,9 +30,32 @@
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
   const pad = (n) => String(n).padStart(2, '0');
-  const parseDate = (s) => (s ? new Date(String(s).replace(' ', 'T')) : null);
-  const fmtClock = (s) => { const d = parseDate(s); return d ? `${pad(d.getHours())}:${pad(d.getMinutes())}` : ''; };
-  const fmtDateTime = (s) => { const d = parseDate(s); return d ? `${d.getMonth() + 1}月${d.getDate()}日 ${pad(d.getHours())}:${pad(d.getMinutes())}` : ''; };
+  // 数据库时间统一按北京时间（+08:00）解析与展示，交给 dayjs；兼容带时区字符串与 Date 兜底
+  const parseDate = (s) => {
+    if (!s) return null;
+    const str = String(s).trim();
+    if (!str) return null;
+    const hasZone = /(?:[zZ]|[+-]\d\d:?\d\d)$/.test(str);
+    let iso = str.includes('T') ? str : str.replace(' ', 'T');
+    if (!hasZone && /^\d{4}-\d{2}-\d{2}$/.test(iso)) iso += 'T00:00:00';
+    const input = hasZone ? iso : `${iso}+08:00`;
+    if (window.dayjs) {
+      const d = window.dayjs(input);
+      return d.isValid() ? d : null;
+    }
+    const d = new Date(input);
+    return Number.isFinite(d.getTime()) ? d : null;
+  };
+  const fmtClock = (s) => {
+    const d = parseDate(s);
+    if (!d) return '';
+    return typeof d.format === 'function' ? d.utcOffset(SH_UTC_OFFSET_MIN).format('HH:mm') : `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+  const fmtDateTime = (s) => {
+    const d = parseDate(s);
+    if (!d) return '';
+    return typeof d.format === 'function' ? d.utcOffset(SH_UTC_OFFSET_MIN).format('M月D日 HH:mm') : `${d.getMonth() + 1}月${d.getDate()}日 ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
   const fmtDur = (sec) => {
     sec = Number(sec || 0);
     if (sec < 60) return `${sec} 秒`;
@@ -43,7 +69,13 @@
     return `${(sec / 3600).toFixed(1)} 小时`;
   };
   const greeting = () => { const h = new Date().getHours(); return h < 6 ? '夜深了' : h < 9 ? '早上好' : h < 12 ? '上午好' : h < 14 ? '中午好' : h < 18 ? '下午好' : '晚上好'; };
-  const todayText = () => { const d = new Date(); const w = ['日', '一', '二', '三', '四', '五', '六'][d.getDay()]; return `${d.getMonth() + 1} 月 ${d.getDate()} 日 · 星期${w}`; };
+  const todayText = () => {
+    const d = window.dayjs ? window.dayjs() : new Date();
+    const w = ['日', '一', '二', '三', '四', '五', '六'];
+    const dayIdx = typeof d.day === 'function' ? d.day() : d.getDay();
+    const dateText = typeof d.format === 'function' ? d.format('M 月 D 日') : `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
+    return `${dateText} · 星期${w[dayIdx]}`;
+  };
   const initial = (name) => (name || '?').trim().slice(0, 1).toUpperCase();
   // 封面图加载失败时交给捕获阶段监听统一兜底（不再使用内联 onerror，兼容严格 CSP）
   document.addEventListener('error', (e) => {
@@ -4860,7 +4892,7 @@
     if (active) {
       const live = $('#signin-live');
       const signinId = Number(live.dataset.signinId);
-      const expiresAt = parseDate(active.expires_at).getTime();
+      const expiresAt = parseDate(active.expires_at).valueOf();
       const updateCountdown = () => {
         const left = Math.max(0, Math.floor((expiresAt - Date.now()) / 1000));
         const el = $('#signin-countdown');
@@ -4922,7 +4954,7 @@
     const signinEl = $('#screen-signin');
     if (signinEl) {
       if (s) {
-        const left = Math.max(0, Math.floor((parseDate(s.expiresAt).getTime() - Date.now()) / 1000));
+        const left = Math.max(0, Math.floor((parseDate(s.expiresAt).valueOf() - Date.now()) / 1000));
         const mode = s.mode || 'code';
         const countdown = `剩余 <b>${pad(Math.floor(left / 60))}:${pad(left % 60)}</b>`;
         let headBadge = '进行中';
@@ -5070,9 +5102,11 @@
   function aiTimeShort(v) {
     const d = parseDate(v);
     if (!d) return '';
-    const now = new Date();
-    const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
-    return sameDay ? fmtClock(v) : `${d.getMonth() + 1}/${d.getDate()}`;
+    const now = window.dayjs ? window.dayjs() : new Date();
+    const sameDay = typeof d.year === 'function'
+      ? d.year() === now.year() && d.month() === now.month() && d.date() === now.date()
+      : d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+    return sameDay ? fmtClock(v) : (typeof d.format === 'function' ? d.format('M/D') : `${d.getMonth() + 1}/${d.getDate()}`);
   }
 
   // AI 回答 Markdown 渲染：marked（GFM 表格 / 代码块 / 列表）+ DOMPurify 清洗，自定义样式类名保持原界面
@@ -5472,62 +5506,63 @@
         try { const d = await res.json(); if (d && d.error) err = d.error; } catch { /* ignore */ }
         throw new Error(err);
       }
+      const handleAiStreamPayload = (data) => {
+        if (!data || data === '[DONE]') return;
+        let evt;
+        try { evt = JSON.parse(data); } catch { return; }
+        if (evt.meta) {
+          aiState.meta = evt.meta;
+          if (evt.meta.conversationTitle) {
+            const c = aiState.conversations.find((x) => Number(x.id) === Number(convId));
+            if (c) c.title = evt.meta.conversationTitle;
+          }
+          if (evt.meta.classId) { aiState.classId = evt.meta.classId; syncAiClassSelect(); }
+          if (evt.meta.action) {
+            const lastMsg = aiState.messages[aiState.messages.length - 1];
+            if (lastMsg) lastMsg.meta = { ...(lastMsg.meta || {}), action: evt.meta.action };
+            paintAiThread();
+          }
+          paintAiConversations();
+          paintAiStatus();
+        }
+        if (typeof evt.model === 'string' && evt.model) {
+          if (aiState.meta) aiState.meta = { ...aiState.meta, model: evt.model, mock: false };
+          const last = aiState.messages[aiState.messages.length - 1];
+          if (last) {
+            last.meta = { ...(last.meta || {}), model: evt.model, mock: false };
+            const nameEl = document.querySelector('#ai-thread .ai-msg.assistant:last-child .ai-msg-name');
+            if (nameEl) nameEl.textContent = `学习不通 AI · ${evt.model}`;
+          }
+        }
+        if (typeof evt.delta === 'string' && evt.delta) {
+          const last = aiState.messages[aiState.messages.length - 1];
+          last.content += evt.delta;
+          const live = $('#ai-live-body');
+          if (live) live.innerHTML = renderAiMarkdown(last.content);
+          scrollAiThread();
+        }
+        if (typeof evt.error === 'string' && evt.error) {
+          const last = aiState.messages[aiState.messages.length - 1];
+          last.content = `${last.content ? `${last.content}\n\n` : ''}> 出错了：${evt.error}`;
+          last.error = evt.error;
+          const live = $('#ai-live-body');
+          if (live) live.innerHTML = renderAiMarkdown(last.content);
+        }
+      };
+      // 标准 SSE 解析交给 eventsource-parser，浏览器只负责逐事件更新界面
+      const sseParser = createSseParser({
+        onEvent(sseEvent) {
+          if (sseEvent && typeof sseEvent.data === 'string') handleAiStreamPayload(sseEvent.data);
+        },
+      });
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
-      let buf = '';
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        let idx;
-        while ((idx = buf.indexOf('\n')) >= 0) {
-          const line = buf.slice(0, idx).trim();
-          buf = buf.slice(idx + 1);
-          if (!line.startsWith('data:')) continue;
-          const data = line.slice(5).trim();
-          if (!data || data === '[DONE]') continue;
-          let evt;
-          try { evt = JSON.parse(data); } catch { continue; }
-          if (evt.meta) {
-            aiState.meta = evt.meta;
-            if (evt.meta.conversationTitle) {
-              const c = aiState.conversations.find((x) => Number(x.id) === Number(convId));
-              if (c) c.title = evt.meta.conversationTitle;
-            }
-            if (evt.meta.classId) { aiState.classId = evt.meta.classId; syncAiClassSelect(); }
-            if (evt.meta.action) {
-              const lastMsg = aiState.messages[aiState.messages.length - 1];
-              if (lastMsg) lastMsg.meta = { ...(lastMsg.meta || {}), action: evt.meta.action };
-              paintAiThread();
-            }
-            paintAiConversations();
-            paintAiStatus();
-          }
-          if (typeof evt.model === 'string' && evt.model) {
-            if (aiState.meta) aiState.meta = { ...aiState.meta, model: evt.model, mock: false };
-            const last = aiState.messages[aiState.messages.length - 1];
-            if (last) {
-              last.meta = { ...(last.meta || {}), model: evt.model, mock: false };
-              const nameEl = document.querySelector('#ai-thread .ai-msg.assistant:last-child .ai-msg-name');
-              if (nameEl) nameEl.textContent = `学习不通 AI · ${evt.model}`;
-            }
-          }
-          if (typeof evt.delta === 'string' && evt.delta) {
-            const last = aiState.messages[aiState.messages.length - 1];
-            last.content += evt.delta;
-            const live = $('#ai-live-body');
-            if (live) live.innerHTML = renderAiMarkdown(last.content);
-            scrollAiThread();
-          }
-          if (typeof evt.error === 'string' && evt.error) {
-            const last = aiState.messages[aiState.messages.length - 1];
-            last.content = `${last.content ? `${last.content}\n\n` : ''}> 出错了：${evt.error}`;
-            last.error = evt.error;
-            const live = $('#ai-live-body');
-            if (live) live.innerHTML = renderAiMarkdown(last.content);
-          }
-        }
+        sseParser.feed(decoder.decode(value, { stream: true }));
       }
+      sseParser.feed(decoder.decode());
       const last = aiState.messages[aiState.messages.length - 1];
       if (last) {
         last.streaming = false;

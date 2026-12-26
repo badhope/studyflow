@@ -20,9 +20,20 @@ const multer = require('multer');
 const helmet = require('helmet');
 const cookie = require('cookie');
 const contentDisposition = require('content-disposition');
+const compression = require('compression');
+const { rateLimit } = require('express-rate-limit');
+const jwt = require('jsonwebtoken');
+const dayjs = require('dayjs');
+const utc = require('dayjs/plugin/utc');
+const seedrandom = require('seedrandom');
+const sanitizeFilename = require('sanitize-filename');
+const { getPreciseDistance } = require('geolib');
+const { createParser: createSseParser } = require('eventsource-parser');
 const { stringify: csvStringify } = require('csv-stringify/sync');
 const { CODE_LANGUAGES, CODE_LIMITS, availableCodeLanguages, languageAvailable, runCodeSandbox } = require('./code-sandbox');
 const HUB_VERSION = require('../package.json').version;
+dayjs.extend(utc);
+const SH_UTC_OFFSET_MIN = 480; // 学习不通按北京时间展示与比较数据库时间
 
 const PORT = Number(process.env.PORT || 9705);
 const DB_NAME = process.env.DB_NAME || 'playedu';
@@ -546,26 +557,21 @@ async function addEvent({ userId, role = 'student', classId = null, courseId = n
 }
 
 // ---------------------------------------------------------------------------
-// 会话（HMAC 签名 Cookie，独立于 PlayEdu 的 sa-token）
+// 会话（标准 HS256 JWT + HttpOnly Cookie，独立于 PlayEdu 的 sa-token）
 // ---------------------------------------------------------------------------
-function b64url(buf) {
-  return Buffer.from(buf).toString('base64url');
-}
+const SESSION_ISSUER = 'studyflow-hub';
 function signSession(user) {
-  const payload = { uid: user.id, role: user.role, name: user.name, email: user.email, exp: Date.now() + 7 * 864e5 };
-  const body = b64url(JSON.stringify(payload));
-  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(body).digest('base64url');
-  return `${body}.${sig}`;
+  return jwt.sign(
+    { uid: user.id, role: user.role, name: user.name, email: user.email },
+    SESSION_SECRET,
+    { algorithm: 'HS256', expiresIn: '7d', issuer: SESSION_ISSUER },
+  );
 }
 function verifySession(token) {
-  if (!token || !token.includes('.')) return null;
-  const [body, sig] = token.split('.');
-  const expect = crypto.createHmac('sha256', SESSION_SECRET).update(body).digest('base64url');
-  if (sig.length !== expect.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expect))) return null;
+  if (!token) return null;
   try {
-    const payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
-    if (!payload.exp || payload.exp < Date.now()) return null;
-    return payload;
+    const payload = jwt.verify(token, SESSION_SECRET, { algorithms: ['HS256'], issuer: SESSION_ISSUER });
+    return payload && typeof payload === 'object' ? payload : null;
   } catch {
     return null;
   }
@@ -671,6 +677,31 @@ async function isTaskPointDone(userId, tp) {
   return false;
 }
 
+// 数据库 DATETIME 统一按北京时间解析/输出；兼容 Date 对象与带时区 ISO 字符串
+function parseDateTime(v) {
+  if (v == null || v === '') return null;
+  if (dayjs.isDayjs(v)) return v.isValid() ? v : null;
+  if (v instanceof Date) {
+    const d = dayjs(v);
+    return d.isValid() ? d : null;
+  }
+  let s = String(v).trim();
+  if (!s) return null;
+  const hasZone = /(?:[zZ]|[+-]\d\d:?\d\d)$/.test(s);
+  if (!s.includes('T')) s = s.replace(' ', 'T');
+  if (!hasZone && /^\d{4}-\d{2}-\d{2}$/.test(s)) s += 'T00:00:00';
+  const d = dayjs(hasZone ? s : `${s}+08:00`);
+  return d.isValid() ? d : null;
+}
+function dbTimeMs(v) {
+  const d = parseDateTime(v);
+  return d ? d.valueOf() : null;
+}
+function elapsedMsBetween(startMs, endValue) {
+  const endMs = dbTimeMs(endValue);
+  return startMs != null && endMs != null ? Math.max(0, endMs - startMs) : 0;
+}
+
 async function qrDataUrl(text) {
   try {
     return await QRCode.toDataURL(text, { margin: 1, width: 320, color: { dark: '#1f2a28', light: '#ffffff' } });
@@ -692,12 +723,10 @@ function normalizeGesture(input) {
 }
 const gestureFromStr = (s) => String(s || '').split('-').filter((x) => x !== '').map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 8);
 function haversineMeters(lat1, lng1, lat2, lng2) {
-  const rad = (d) => (d * Math.PI) / 180;
-  const R = 6371000;
-  const dLat = rad(lat2 - lat1);
-  const dLng = rad(lng2 - lng1);
-  const a = Math.sin(dLat / 2) ** 2 + Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(dLng / 2) ** 2;
-  return Math.round(2 * R * Math.asin(Math.min(1, Math.sqrt(a))));
+  return Math.round(getPreciseDistance(
+    { latitude: Number(lat1), longitude: Number(lng1) },
+    { latitude: Number(lat2), longitude: Number(lng2) },
+  ));
 }
 function parseGroups(raw) {
   try {
@@ -1128,20 +1157,9 @@ function mapQuestionBankRow(row) {
   };
 }
 
-// 选项乱序：同一场测验、同一学员、同一题的下标排列固定，刷新与重复作答顺序一致
+// 选项乱序：同一场测验、同一学员、同一题的下标排列固定，刷新与重复作答顺序一致（seedrandom 生态实现）
 function seededRand(seedStr) {
-  let h = 2166136261 >>> 0;
-  for (let i = 0; i < seedStr.length; i++) {
-    h ^= seedStr.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return () => {
-    h += 0x6D2B79F5;
-    let t = h;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
+  return seedrandom(String(seedStr));
 }
 function optionDisplayOrder(quizId, userId, qIndex, count) {
   const order = Array.from({ length: count }, (_, i) => i);
@@ -1334,7 +1352,7 @@ function decodeUploadName(raw) {
   return s;
 }
 function safeUploadName(raw) {
-  let s = decodeUploadName(raw).replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').replace(/\s+/g, ' ').trim();
+  let s = sanitizeFilename(decodeUploadName(raw), { replacement: '_' }).replace(/\s+/g, ' ').trim();
   if (!s || s === '.' || s === '..') s = '附件';
   const ext = path.extname(s).slice(0, 12);
   const base = ext ? s.slice(0, -ext.length) : s;
@@ -1511,7 +1529,7 @@ async function listRushesWithResponses(classId, limit = 5) {
     const resp = await q(
       `SELECT rr.user_id, rr.rank_no, rr.responded_at, u.name FROM integration_rush_response rr
          JOIN users u ON u.id=rr.user_id WHERE rr.rush_id=? ORDER BY rr.rank_no`, [r.id]);
-    const startMs = new Date(String(r.created_at).replace(' ', 'T')).getTime();
+    const startMs = dbTimeMs(r.created_at);
     out.push({
       id: r.id, classId: r.class_id, question: r.question, status: r.status,
       createdAt: r.created_at, closedAt: r.closed_at || null,
@@ -1519,7 +1537,7 @@ async function listRushesWithResponses(classId, limit = 5) {
       responses: resp.map((x) => ({
         rank: x.rank_no, userId: x.user_id, name: x.name || `学员${x.user_id}`,
         respondedAt: x.responded_at,
-        elapsedMs: Number.isFinite(startMs) ? Math.max(0, new Date(String(x.responded_at).replace(' ', 'T')).getTime() - startMs) : 0,
+        elapsedMs: elapsedMsBetween(startMs, x.responded_at),
       })),
     });
   }
@@ -1532,7 +1550,7 @@ async function getRushDetail(rushId) {
   const resp = await q(
     `SELECT rr.user_id, rr.rank_no, rr.responded_at, u.name FROM integration_rush_response rr
        JOIN users u ON u.id=rr.user_id WHERE rr.rush_id=? ORDER BY rr.rank_no`, [rushId]);
-  const startMs = new Date(String(r.created_at).replace(' ', 'T')).getTime();
+  const startMs = dbTimeMs(r.created_at);
   return {
     id: r.id, classId: r.class_id, question: r.question, status: r.status,
     createdAt: r.created_at, closedAt: r.closed_at || null,
@@ -1540,7 +1558,7 @@ async function getRushDetail(rushId) {
     responses: resp.map((x) => ({
       rank: x.rank_no, userId: x.user_id, name: x.name || `学员${x.user_id}`,
       respondedAt: x.responded_at,
-      elapsedMs: Number.isFinite(startMs) ? Math.max(0, new Date(String(x.responded_at).replace(' ', 'T')).getTime() - startMs) : 0,
+      elapsedMs: elapsedMsBetween(startMs, x.responded_at),
     })),
   };
 }
@@ -1924,7 +1942,7 @@ function parseExamQuestions(row) {
 }
 
 function examWindowState(exam, now = Date.now()) {
-  const t = (s) => (s ? new Date(String(s).replace(' ', 'T')).getTime() : null);
+  const t = (s) => dbTimeMs(s);
   const start = t(exam.start_at ?? exam.startAt);
   const end = t(exam.end_at ?? exam.endAt);
   if (start && now < start) return 'not_started';
@@ -2039,6 +2057,7 @@ async function recentEvents({ where = '', params = [], limit = 20 } = {}) {
 // ---------------------------------------------------------------------------
 const app = express();
 // 安全响应头交给 Helmet 生态维护：保留原 Referrer-Policy，关闭本地 HTTP 下会强制升级的 upgrade-insecure-requests
+app.set('trust proxy', 1);
 app.use(helmet({
   contentSecurityPolicy: {
     directives: {
@@ -2049,10 +2068,23 @@ app.use(helmet({
   crossOriginEmbedderPolicy: false,
   referrerPolicy: { policy: 'same-origin' },
 }));
+// gzip 压缩静态资源与 JSON 响应；AI 流式接口保持不压缩，避免缓冲破坏逐字输出
+app.use(compression({
+  threshold: 1024,
+  filter: (req, res) => (req.path.startsWith('/api/assistant/') ? false : compression.filter(req, res)),
+}));
 app.use(express.json({ limit: '1mb' }));
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 20,
+  skipSuccessfulRequests: true,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: { error: '登录尝试过于频繁，请稍后再试' },
+});
 
 // ---- 鉴权 ----
-app.post('/api/auth/login', asyncH(async (req, res) => {
+app.post('/api/auth/login', loginLimiter, asyncH(async (req, res) => {
   const { email = '', password = '' } = req.body || {};
   if (!email.trim() || !password) return res.status(400).json({ error: '请输入邮箱和密码' });
   // 先查本地账号表：管理员走后台登录接口，学员走前台登录接口，避免管理员登录误触学员接口的失败限速
@@ -2345,7 +2377,7 @@ app.get('/api/student/classes/:id', auth('student'), asyncH(async (req, res) => 
       : { submitted: false };
     hw.attachments = await listHomeworkRefFiles(hw.id);
     hw.my.attachments = sub ? await listSubmissionFiles(hw.id, uid) : [];
-    hw.overdue = !!(hw.deadline && new Date(hw.deadline).getTime() < nowTs);
+    hw.overdue = !!((dbTimeMs(hw.deadline) ?? Infinity) < nowTs);
     homeworks.push(hw);
   }
   const polls = await listPollsWithResults(classId, uid);
@@ -2407,7 +2439,7 @@ app.post('/api/student/signins/:id/checkin', auth('student'), asyncH(async (req,
   if (!raw) return res.status(404).json({ error: '签到不存在' });
   const member = await q1('SELECT 1 AS ok FROM integration_class_member WHERE class_id=? AND user_id=?', [raw.class_id, uid]);
   if (!member) return res.status(403).json({ error: '你不在该班级中' });
-  if (raw.status !== 'open' || new Date(raw.expires_at).getTime() <= Date.now()) return res.status(409).json({ error: '签到已结束或已过期' });
+  if (raw.status !== 'open' || (dbTimeMs(raw.expires_at) ?? 0) <= Date.now()) return res.status(409).json({ error: '签到已结束或已过期' });
   const mode = raw.mode || 'code';
   if (mode === 'code') return res.status(400).json({ error: '该签到请使用签到码完成' });
   let lat = null;
@@ -2497,9 +2529,7 @@ function quizCorrectIndexes(qq) {
 }
 
 function wrongBookTime(v) {
-  if (v instanceof Date) return v.getTime();
-  const t = new Date(String(v || '').replace(' ', 'T')).getTime();
-  return Number.isFinite(t) ? t : 0;
+  return dbTimeMs(v) ?? 0;
 }
 
 // ---- v0.0.21 错题本知识点归类与已掌握标记 ----
@@ -2748,14 +2778,8 @@ const WRONG_PRACTICE_LIMIT = 30;
 const WRONG_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
 function fmtCsvTime(v) {
   if (!v) return '';
-  let d;
-  if (v instanceof Date) d = v;
-  else {
-    const str = String(v);
-    d = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(str) ? str : str.replace(' ', 'T') + '+08:00');
-  }
-  if (!Number.isFinite(d.getTime())) return String(v);
-  return new Date(d.getTime() + 8 * 3600 * 1000).toISOString().slice(0, 19).replace('T', ' ');
+  const d = parseDateTime(v);
+  return d ? d.utcOffset(SH_UTC_OFFSET_MIN).format('YYYY-MM-DD HH:mm:ss') : String(v);
 }
 // 统一 CSV 下载响应：csv-stringify 负责转义与 BOM / CRLF，这里只处理下载响应头与中文文件名回退
 function sendCsvDownload(res, asciiName, displayName, rows) {
@@ -3386,10 +3410,10 @@ app.get('/api/student/exams/:id', auth('student'), asyncH(async (req, res) => {
     [exam.id, uid]);
   let attempt = null;
   if (att) {
-    const expMs = att.expires_at ? new Date(String(att.expires_at).replace(' ', 'T')).getTime() : null;
+    const expMs = dbTimeMs(att.expires_at);
     let remainingSec = expMs ? Math.max(0, Math.ceil((expMs - Date.now()) / 1000)) : null;
     if (exam.endAt && ws === 'open') {
-      const endSec = Math.max(0, Math.ceil((new Date(String(exam.endAt).replace(' ', 'T')).getTime() - Date.now()) / 1000));
+      const endSec = Math.max(0, Math.ceil(((dbTimeMs(exam.endAt) ?? 0) - Date.now()) / 1000));
       remainingSec = remainingSec == null ? endSec : Math.min(remainingSec, endSec);
     }
     const expired = expMs != null && expMs <= Date.now();
@@ -3434,7 +3458,7 @@ app.post('/api/student/exams/:id/start', auth('student'), asyncH(async (req, res
   }
 
   let att = await q1('SELECT * FROM integration_exam_attempt WHERE exam_id=? AND user_id=?', [row.id, uid]);
-  const expired = att && att.expires_at && new Date(String(att.expires_at).replace(' ', 'T')).getTime() <= Date.now();
+  const expired = att && att.expires_at ? (dbTimeMs(att.expires_at) ?? Infinity) <= Date.now() : false;
   if (att && expired) {
     // 上一次计时已耗尽且没有交卷（例如中途关闭页面）：重新开表并重新计时
     await q('DELETE FROM integration_exam_attempt WHERE exam_id=? AND user_id=?', [row.id, uid]);
@@ -3456,11 +3480,11 @@ app.post('/api/student/exams/:id/start', auth('student'), asyncH(async (req, res
       eventType: 'exam_start', payload: { examId: row.id, title: row.title, attemptNo },
     });
   }
-  const expMs = att.expires_at ? new Date(String(att.expires_at).replace(' ', 'T')).getTime() : null;
+  const expMs = dbTimeMs(att.expires_at);
   let remainingSec = null;
   if (expMs != null) remainingSec = Math.max(0, Math.ceil((expMs - Date.now()) / 1000));
   if (row.end_at) {
-    const endSec = Math.max(0, Math.ceil((new Date(String(row.end_at).replace(' ', 'T')).getTime() - Date.now()) / 1000));
+    const endSec = Math.max(0, Math.ceil(((dbTimeMs(row.end_at) ?? 0) - Date.now()) / 1000));
     remainingSec = remainingSec == null ? endSec : Math.min(remainingSec, endSec);
   }
   res.json({
@@ -3479,7 +3503,7 @@ app.post('/api/student/exams/:id/integrity', auth('student'), asyncH(async (req,
   const att = await q1('SELECT * FROM integration_exam_attempt WHERE exam_id=? AND user_id=?', [row.id, uid]);
   if (!att) return res.status(400).json({ error: '请先开始考试' });
   if (att.expires_at) {
-    const expMs = new Date(String(att.expires_at).replace(' ', 'T')).getTime();
+    const expMs = dbTimeMs(att.expires_at) ?? 0;
     if (Date.now() > expMs + 15000) return res.status(409).json({ error: '考试时间已到' });
   }
   const kind = String(req.body?.kind || 'visibility');
@@ -3507,7 +3531,7 @@ app.post('/api/student/exams/:id/submit', auth('student'), asyncH(async (req, re
   const att = await q1('SELECT * FROM integration_exam_attempt WHERE exam_id=? AND user_id=?', [row.id, uid]);
   if (!att) return res.status(400).json({ error: '请先开始考试再交卷' });
   if (att.expires_at) {
-    const expMs = new Date(String(att.expires_at).replace(' ', 'T')).getTime();
+    const expMs = dbTimeMs(att.expires_at) ?? 0;
     if (Date.now() > expMs + 15000) {
       return res.status(409).json({ error: '考试时间已到，本次未能在时限内交卷，请联系教师重置后重考' });
     }
@@ -3630,8 +3654,8 @@ app.post('/api/student/exams/:id/submit', auth('student'), asyncH(async (req, re
   const score = objectiveScore; // 主观题未批改前只记自动判分得分；批改后回写总分
   const passed = !pendingGrade && score >= passScore;
   const switchCount = Number(att.switch_count || 0);
-  const startedMs = new Date(String(att.started_at).replace(' ', 'T')).getTime();
-  const durationSec = Number.isFinite(startedMs) ? Math.max(1, Math.round((Date.now() - startedMs) / 1000)) : null;
+  const startedMs = dbTimeMs(att.started_at);
+  const durationSec = startedMs != null ? Math.max(1, Math.round((Date.now() - startedMs) / 1000)) : null;
   const attemptNo = used + 1;
   let insertId;
   try {
@@ -3681,7 +3705,7 @@ app.get('/api/student/homeworks/:id', auth('student'), asyncH(async (req, res) =
   const my = sub
     ? { submitted: true, content: sub.content, submittedAt: sub.submitted_at, score: sub.score, comment: sub.comment || '', gradedAt: sub.graded_at || null, graded: sub.score != null, passed: sub.score != null && Number(sub.score) >= Number(hw.passScore), attachments: await listSubmissionFiles(hwId, uid) }
     : null;
-  const overdue = !!(hw.deadline && new Date(hw.deadline).getTime() < Date.now());
+  const overdue = !!((dbTimeMs(hw.deadline) ?? Infinity) < Date.now());
   res.json({
     homework: { ...hw, className: row.class_name, courseTitle: row.course_title || '', overdue, attachments: await listHomeworkRefFiles(hwId) },
     my,
@@ -3697,7 +3721,7 @@ app.post('/api/student/homeworks/:id/submit', auth('student'), parseHomeworkFile
   const member = await q1('SELECT 1 AS ok FROM integration_class_member WHERE class_id=? AND user_id=?', [row.class_id, uid]);
   if (!member) return res.status(403).json({ error: '你不在该班级中' });
   if (row.status !== 'open') return res.status(400).json({ error: '作业已结束，无法提交' });
-  if (row.deadline && new Date(row.deadline).getTime() < Date.now()) return res.status(400).json({ error: '作业已截止，无法提交' });
+  if (row.deadline && (dbTimeMs(row.deadline) ?? Infinity) < Date.now()) return res.status(400).json({ error: '作业已截止，无法提交' });
   const content = String(req.body?.content || '').trim();
   if (content.length > 5000) return res.status(400).json({ error: '作业内容最多 5000 字' });
   let files;
@@ -3958,7 +3982,7 @@ app.get('/api/teacher/classes/:id', auth('teacher'), asyncH(async (req, res) => 
     s.placeName = s.place_name || '';
     s.placeLat = s.place_lat == null ? null : Number(s.place_lat);
     s.placeLng = s.place_lng == null ? null : Number(s.place_lng);
-    s.active = s.status === 'open' && new Date(s.expires_at).getTime() > Date.now();
+    s.active = s.status === 'open' && (dbTimeMs(s.expires_at) ?? 0) > Date.now();
     s.signedCount = recs.length;
     if (s.active && s.mode === 'code') {
       s.signinUrl = signinUrl(s.code);
@@ -4020,7 +4044,7 @@ app.get('/api/teacher/classes/:id', auth('teacher'), asyncH(async (req, res) => 
     hw.gradedCount = graded.length;
     hw.avgScore = graded.length ? Math.round(graded.reduce((a, s) => a + Number(s.score), 0) / graded.length) : null;
     hw.passCount = graded.filter((s) => s.passed).length;
-    hw.overdue = !!(hw.deadline && new Date(hw.deadline).getTime() < Date.now());
+    hw.overdue = !!((dbTimeMs(hw.deadline) ?? 0) < Date.now());
     homeworks.push(hw);
   }
   const polls = await listPollsWithResults(classId, null);
@@ -4495,7 +4519,7 @@ app.post('/api/teacher/classes/:id/exams', auth('teacher'), asyncH(async (req, r
   const startAt = normDeadline(req.body?.startAt);
   const endAt = normDeadline(req.body?.endAt);
   if (startAt === undefined || endAt === undefined) return res.status(400).json({ error: '考试时间格式不正确' });
-  if (startAt && endAt && new Date(startAt.replace(' ', 'T')).getTime() >= new Date(endAt.replace(' ', 'T')).getTime()) {
+  if (startAt && endAt && (dbTimeMs(startAt) ?? 0) >= (dbTimeMs(endAt) ?? 0)) {
     return res.status(400).json({ error: '结束时间必须晚于开始时间' });
   }
   const bindTaskPoint = req.body?.bindTaskPoint !== false;
@@ -4722,7 +4746,7 @@ app.post('/api/teacher/exams/:id/publish', auth('teacher'), asyncH(async (req, r
   const own = await classOwnedBy(row.class_id, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
   if (row.status === 'published') return res.status(400).json({ error: '考试已经是发布状态' });
-  if (row.end_at && new Date(String(row.end_at).replace(' ', 'T')).getTime() <= Date.now()) {
+  if (row.end_at && (dbTimeMs(row.end_at) ?? 0) <= Date.now()) {
     return res.status(400).json({ error: '考试结束时间已过，不能发布，请新建一场考试' });
   }
   if (row.project_id) {
@@ -5138,7 +5162,7 @@ app.get('/api/teacher/signins/:id', auth('teacher'), asyncH(async (req, res) => 
       radiusM: Number(s.radius_m || 100), placeName: s.place_name || '',
       ...(mode === 'gesture' ? { gesture: gestureFromStr(s.gesture) } : {}),
       ...(mode === 'location' ? { placeLat: s.place_lat == null ? null : Number(s.place_lat), placeLng: s.place_lng == null ? null : Number(s.place_lng) } : {}),
-      active: s.status === 'open' && new Date(s.expires_at).getTime() > Date.now(),
+      active: s.status === 'open' && (dbTimeMs(s.expires_at) ?? 0) > Date.now(),
       records: records.map((r) => ({ ...r, method: r.method || 'code', distanceM: r.distance_m == null ? null : Number(r.distance_m) })),
       signedCount: records.length,
     },
@@ -5348,13 +5372,9 @@ async function getAiEngineStatus(force = false) {
 const ctxText = (value, max = 120) => String(value == null ? '' : value).replace(/\s+/g, ' ').trim().slice(0, max);
 function ctxDt(value) {
   if (!value) return '未设置';
-  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/.exec(String(value));
-  if (m) return `${Number(m[2])}月${Number(m[3])}日 ${m[4]}:${m[5]}`;
-  const d = new Date(String(value).replace(' ', 'T'));
-  if (Number.isNaN(d.getTime())) return String(value);
-  return `${d.getMonth() + 1}月${d.getDate()}日 ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  const d = parseDateTime(value);
+  return d ? d.utcOffset(SH_UTC_OFFSET_MIN).format('M月D日 HH:mm') : String(value);
 }
-const pad2 = (n) => String(n).padStart(2, '0');
 
 async function resolveAssistantClass(user, classId) {
   if (!classId) return null;
@@ -5388,7 +5408,7 @@ function parseAiJson(v, fallback) {
 }
 function mapAiAction(row) {
   if (!row) return null;
-  const expMs = row.expires_at ? new Date(String(row.expires_at).replace(' ', 'T')).getTime() : 0;
+  const expMs = dbTimeMs(row.expires_at) ?? 0;
   return {
     id: Number(row.id),
     type: row.action_type,
@@ -5971,8 +5991,8 @@ async function buildTeacherActionProposal(user, conversationId, message, builtCl
     const tm = ruleText.match(/标题[：:是为]?\s*[「“"《]?([^」”"》。\n]{1,120})/);
     if (tm) title = tm[1].split(/题目\s*[：:]/)[0].trim();
     if (!title) {
-      const d = new Date();
-      title = wantsExamDraft ? `AI 正式考试草稿 · ${d.getMonth() + 1}月${d.getDate()}日` : `AI 小测草稿 · ${d.getMonth() + 1}月${d.getDate()}日`;
+      const d = dayjs();
+      title = wantsExamDraft ? `AI 正式考试草稿 · ${d.month() + 1}月${d.date()}日` : `AI 小测草稿 · ${d.month() + 1}月${d.date()}日`;
     }
     title = title.slice(0, wantsExamDraft ? 120 : 60);
 
@@ -6615,7 +6635,7 @@ app.post('/api/assistant/actions/:id/confirm', auth('teacher'), asyncH(async (re
   if (row.status === 'executed') return res.status(409).json({ error: '这个动作已经执行过了，不会重复执行' });
   if (row.status === 'cancelled') return res.status(409).json({ error: '这个动作已经取消，如需执行请重新发起' });
   if (row.status !== 'pending') return res.status(409).json({ error: '这个动作正在处理中或状态已改变，请刷新后再看' });
-  const expMs = row.expires_at ? new Date(String(row.expires_at).replace(' ', 'T')).getTime() : 0;
+  const expMs = dbTimeMs(row.expires_at) ?? 0;
   if (expMs && expMs <= Date.now()) {
     await q("UPDATE integration_ai_action SET status='expired' WHERE id=? AND status='pending'", [row.id]);
     return res.status(409).json({ error: '这个方案已过期（24 小时有效），请重新让我生成一份' });
@@ -6747,27 +6767,25 @@ app.post('/api/assistant/conversations/:id/messages', auth(), asyncH(async (req,
     }
     const reader = upstream.body.getReader();
     const decoder = new TextDecoder();
-    let buf = '';
+    // 标准 SSE 流解析交给 eventsource-parser，原样转发字节给浏览器并累计全文 / 模型 / 错误
+    const sseParser = createSseParser({
+      onEvent(evt) {
+        if (!evt || !evt.data || evt.data === '[DONE]') return;
+        try {
+          const data = JSON.parse(evt.data);
+          if (typeof data.model === 'string' && data.model) actualModel = data.model;
+          if (typeof data.delta === 'string') fullText += data.delta;
+          if (typeof data.error === 'string') upstreamErr = data.error;
+        } catch { /* 非 JSON 事件忽略 */ }
+      },
+    });
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
       if (!res.writableEnded) res.write(value);
-      buf += decoder.decode(value, { stream: true });
-      let idx;
-      while ((idx = buf.indexOf('\n')) >= 0) {
-        const line = buf.slice(0, idx).trim();
-        buf = buf.slice(idx + 1);
-        if (!line.startsWith('data:')) continue;
-        const data = line.slice(5).trim();
-        if (!data || data === '[DONE]') continue;
-        try {
-          const evt = JSON.parse(data);
-          if (typeof evt.model === 'string' && evt.model) actualModel = evt.model;
-          if (typeof evt.delta === 'string') fullText += evt.delta;
-          if (typeof evt.error === 'string') upstreamErr = evt.error;
-        } catch { /* 非 JSON 行忽略 */ }
-      }
+      sseParser.feed(decoder.decode(value, { stream: true }));
     }
+    sseParser.feed(decoder.decode());
   } catch (e) {
     if (e && e.name !== 'AbortError') {
       upstreamErr = e.message || 'AI 引擎请求失败';

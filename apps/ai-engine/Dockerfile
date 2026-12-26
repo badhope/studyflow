@@ -1,11 +1,12 @@
-# 学习不通 AI 引擎：只需 Node 22 运行时，无第三方依赖、无构建步骤
+# 学习不通 AI 引擎：Node 22 运行时，仅一个纯 JS 的 SSE 解析依赖、无构建步骤
 FROM node:22-alpine
 
 WORKDIR /app
-COPY package.json ./
+ENV NODE_ENV=production
+COPY package.json package-lock.json ./
+RUN npm install --omit=dev --registry=https://registry.npmmirror.com && npm cache clean --force
 COPY src ./src
 
-ENV NODE_ENV=production
 ENV HOST=0.0.0.0
 ENV PORT=3001
 EXPOSE 3001

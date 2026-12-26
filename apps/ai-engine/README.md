@@ -2,7 +2,7 @@
 
 给「学习不通」平台用的轻量学习助手引擎。只做三件事：读取平台按权限生成的学情上下文、以 SSE 流式回答学生 / 教师提问、在未配置模型时给出可核对的演示回答。
 
-- 运行环境：Node.js 22+（无第三方依赖、无构建步骤）
+- 运行环境：Node.js 22+（无构建步骤；仅一个纯 JS 的 `eventsource-parser` 依赖，标准 SSE 解析）
 - 默认监听：`127.0.0.1:3001`（仅由 `integration` 通过 `AI_ENGINE_URL` 内网调用，浏览器不直连）
 - 许可证：MIT（源自 SciFlow，见 `LICENSE` 与 `NOTICE`）
 
@@ -12,8 +12,8 @@
 
 | 旧实现 | 现在 |
 |---|---|
-| NestJS + Drizzle + SQLite + sqlite-vec + pnpm workspace | 单个 Node 进程，`node:http` 原生实现，零依赖 |
-| 11 分钟安装 + 服务端构建 | 克隆后直接 `node src/server.js`，秒级启动 |
+| NestJS + Drizzle + SQLite + sqlite-vec + pnpm workspace | 单个 Node 进程，`node:http` 原生实现，仅 `eventsource-parser` 一个纯 JS 依赖 |
+| 11 分钟安装 + 服务端构建 | 克隆后 `npm install --omit=dev`（1 个纯 JS 包）即可 `node src/server.js`，秒级启动 |
 | 700+ 文件、桌面端 / Web / 科研 Agent / 实验沙箱 | 7 个源码文件：`config / context / prompts / mock / model / pool / server` |
 | 进程内 MSW Mock 网关（覆盖科研全流程） | 专注学习场景的演示回答，只引用平台数据中的事实 |
 | `@sciflow/server` 构建产物 + 独立 SQLite 数据卷 | 不需要 `DATABASE_PATH`、不需要数据卷，会话与消息仍由平台 MySQL 负责 |
@@ -22,6 +22,7 @@
 
 ```bash
 cd apps/ai-engine
+npm install --omit=dev --registry=https://registry.npmmirror.com
 AI_MOCK=1 HOST=127.0.0.1 PORT=3001 node src/server.js
 ```
 
@@ -102,7 +103,7 @@ HOST=127.0.0.1 PORT=3001 node src/server.js
 - **演示兜底**：从 `platformContext` 的 `# 学生学情数据` / `# 教师班级学情数据` 段提取事实行，按作业、测验、考试、签到、任务点、预警、待批改、提醒、成绩等关键词筛选，去重后最多展示 5 条；没有事实就说明「平台数据里没有这项记录」，不编造。
 - **动作提案遵循（v0.0.16）**：教师侧写操作由平台确定性解析并生成待确认动作，引擎只收到「可执行动作提案（待教师确认）」或「动作提案未生成」上下文。提示词要求模型只说明方案并提醒教师核对下方卡片后确认，不声称已执行；演示模式同样区分「已为你拟好方案，还没有执行」与「这次还不能生成可执行方案」，避免模型幻觉直接写库。
 - **免费模型池自动轮换（v0.0.17）**：从公开定价接口筛选免费模型，按首选 + 启发式顺序尝试；对额度、限流、超时、鉴权、上游不可用、空回复分类冷却；正文开始输出后不换模型、不拼接半截回答；冷却状态可落盘并在重启后恢复。
-- **流式响应**：真实模型按 OpenAI SSE 解析并逐块转发；客户端断开立即中止上游请求，避免空跑计费。
+- **流式响应**：真实模型按 OpenAI SSE 由 `eventsource-parser` 解析并逐块转发；客户端断开立即中止上游请求，避免空跑计费。
 - **安全基线**：默认只监听回环地址；响应带 `X-Content-Type-Options: nosniff`；错误信息截断且不包含 API Key；没有工具调用、文件读写、代码执行或联网能力，缩小攻击面。
 
 ## 测试

@@ -2,7 +2,7 @@
  * 学习不通 AI 引擎入口。
  *
  * 只保留平台真正用到的能力：健康检查、普通回答、SSE 流式回答。
- * 零第三方依赖、零构建、启动即用。
+ * 无构建步骤；仅用纯 JS 的 eventsource-parser 解析标准 SSE，启动即用。
  */
 
 import http from 'node:http';
@@ -15,7 +15,7 @@ import { streamModel, ModelError } from './model.js';
 import { FreeModelPool } from './pool.js';
 
 export const ENGINE_NAME = '学习不通 AI 引擎';
-export const ENGINE_VERSION = '0.1.1';
+export const ENGINE_VERSION = '0.1.2';
 
 function sendJson(res, status, body, extraHeaders = {}) {
   if (res.writableEnded) return;

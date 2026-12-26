@@ -15,7 +15,7 @@ xuexitong-platform/
 │   ├── livekit/              # 实时音视频 SFU                       Apache-2.0
 │   ├── ragflow/              # AI 知识库 / RAG                      Apache-2.0
 │   ├── ruoyi-vue-pro/        # 后台脚手架 / 多租户 / 代码生成       MIT
-│   └── ai-engine/            # StudyFlow 学习引擎（轻量 Node，无第三方依赖；基于 SciFlow MIT 重构，保留 LICENSE / NOTICE） MIT
+│   └── ai-engine/            # StudyFlow 学习引擎（轻量 Node，无构建，仅 eventsource-parser 一个依赖；基于 SciFlow MIT 重构，保留 LICENSE / NOTICE） MIT
 ├── deploy/                   # 统一组合部署
 │   ├── docker-compose.yml    # core / live / gateway 三组 profile（含 ai-engine）
 │   ├── .env.example
@@ -57,8 +57,9 @@ xuexitong-platform/
 │   ├── v30-exam-draw-filters-acceptance.md # v0.0.30 正式考试抽题按知识点 / 难度筛选验收记录
 │   ├── v010-audit-polish.md # v0.1.0 全面检查、去重合并与体验优化验收记录
 │   ├── v011-ecosystem-replace.md # v0.1.1 外部生态替换（marked + DOMPurify / helmet / csv-stringify / cookie / content-disposition）与全站复查验收记录
+│   ├── v012-deep-ecosystem.md # v0.1.2 深度生态替换（JWT / dayjs / geolib / seedrandom / eventsource-parser / sanitize-filename / compression / rate-limit）验收记录
 │   └── screenshots/          # 验收截图（网关 / 管理后台 / PC / H5 / SurveyKing / 工作台 / AI 助手）
-├── integration/              # 自研教学薄层（v0.1.1 外部生态替换（marked + DOMPurify / helmet / csv-stringify / cookie / content-disposition）；v0.1.0 全面检查与体验优化（CSV 导出合并 / 安全响应头 / 常量去重 / 字号与触控 / 助手欢迎区减负）；v0.0.30 题库难度标注 + 正式考试抽题按知识点 / 难度筛选；v0.0.29 AI 自定义出题扩展到编程题，生成正式考试草稿；v0.0.28 编程题代码沙箱自动评测（Python / JS / C / C++ + 测试用例）；v0.0.27 教师 AI 评语模板支持条件分段；v0.0.26 随堂测验扩展到填空 / 计算，AI 自定义出题同步支持；含 v0.0.25 审计收口、v0.0.24 正式考试新题型与 v0.0.23 错题闭环）：统一登录 / 班级 / 任务点 / 签到 / 随机分组 / 随堂测验 2.0（含逐题正确率分析）/ 作业（含附件、批量评分、成绩汇总 CSV）/ 投票（含匿名）/ 讨论 / 抢答 / 正式考试（SurveyKing + 编程题代码沙箱自动评测 + 简答 / 人工阅卷编程题 + 题库选题与随机抽题 + 多次作答取最高 + 选项按次乱序 + 跨考试成绩汇总 CSV）/ 切屏监测 / 学情预警与站内提醒 / 学员错题本（知识点归类 + 已掌握标记 + 重练组卷 / 在线判分 / CSV 导出 + 手动移除 + 薄弱知识点趋势）/ 课堂投屏 / 学习不通 AI 助手（会话 + 学情上下文 + SSE 代理 + 提醒 / 批量评分（含条件分段评语模板）/ 题库或自定义出题（含编程题正式考试草稿）动作提案，教师确认后执行）
+├── integration/              # 自研教学薄层（v0.1.2 深度生态替换（JWT / dayjs / geolib / seedrandom / eventsource-parser / sanitize-filename / compression / rate-limit）；v0.1.1 外部生态替换（marked + DOMPurify / helmet / csv-stringify / cookie / content-disposition）；v0.1.0 全面检查与体验优化（CSV 导出合并 / 安全响应头 / 常量去重 / 字号与触控 / 助手欢迎区减负）；v0.0.30 题库难度标注 + 正式考试抽题按知识点 / 难度筛选；v0.0.29 AI 自定义出题扩展到编程题，生成正式考试草稿；v0.0.28 编程题代码沙箱自动评测（Python / JS / C / C++ + 测试用例）；v0.0.27 教师 AI 评语模板支持条件分段；v0.0.26 随堂测验扩展到填空 / 计算，AI 自定义出题同步支持；含 v0.0.25 审计收口、v0.0.24 正式考试新题型与 v0.0.23 错题闭环）：统一登录 / 班级 / 任务点 / 签到 / 随机分组 / 随堂测验 2.0（含逐题正确率分析）/ 作业（含附件、批量评分、成绩汇总 CSV）/ 投票（含匿名）/ 讨论 / 抢答 / 正式考试（SurveyKing + 编程题代码沙箱自动评测 + 简答 / 人工阅卷编程题 + 题库选题与随机抽题 + 多次作答取最高 + 选项按次乱序 + 跨考试成绩汇总 CSV）/ 切屏监测 / 学情预警与站内提醒 / 学员错题本（知识点归类 + 已掌握标记 + 重练组卷 / 在线判分 / CSV 导出 + 手动移除 + 薄弱知识点趋势）/ 课堂投屏 / 学习不通 AI 助手（会话 + 学情上下文 + SSE 代理 + 提醒 / 批量评分（含条件分段评语模板）/ 题库或自定义出题（含编程题正式考试草稿）动作提案，教师确认后执行）
 │   ├── server/               # Node 22 + Express + MySQL 服务（端口 9705，含 Dockerfile）
 │   └── web/                  # 无构建单页前端「学习不通 · AI 学习工作台」
 ├── scripts/
@@ -76,7 +77,7 @@ docker compose --profile core up -d --build     # 核心：mysql + s3 + playedu 
 docker compose --profile core --profile live --profile gateway up -d   # 追加直播与统一网关
 ```
 
-AI 助手默认以**本地演示模式**（`AI_MOCK=1`）启动，无需模型 Key 即可跑通全链路；在 `deploy/.env` 设置 `AI_MOCK=0` 以及 `AI_BASE_URL` / `AI_API_KEY` / `AI_MODEL` 后自动切换单模型真实模型（推荐国内 OpenAI 兼容接口，默认豆包火山方舟）。v0.0.17 起还可以设置 `AI_FREE_POOL=1` + `AI_BASE_URL` + `AI_API_KEY`，从支持 New API 公开定价接口的中转站自动读取免费模型池：某个模型额度用完、限流、超时或不可用时自动换下一个，无需固定 `AI_MODEL`。本机无 Docker 时，按 `docs/runbook.md` 第 8 节直跑 `integration` 与 `apps/ai-engine`（引擎无第三方依赖，`node src/server.js` 即可启动，秒级就绪）。
+AI 助手默认以**本地演示模式**（`AI_MOCK=1`）启动，无需模型 Key 即可跑通全链路；在 `deploy/.env` 设置 `AI_MOCK=0` 以及 `AI_BASE_URL` / `AI_API_KEY` / `AI_MODEL` 后自动切换单模型真实模型（推荐国内 OpenAI 兼容接口，默认豆包火山方舟）。v0.0.17 起还可以设置 `AI_FREE_POOL=1` + `AI_BASE_URL` + `AI_API_KEY`，从支持 New API 公开定价接口的中转站自动读取免费模型池：某个模型额度用完、限流、超时或不可用时自动换下一个，无需固定 `AI_MODEL`。本机无 Docker 时，按 `docs/runbook.md` 第 8 节直跑 `integration` 与 `apps/ai-engine`（引擎无构建，`npm install --omit=dev` 后 `node src/server.js` 即可启动，秒级就绪）。
 
 | 入口 | 地址 | 默认账号 |
 |---|---|---|
@@ -285,6 +286,10 @@ AI 助手默认以**本地演示模式**（`AI_MOCK=1`）启动，无需模型 K
   - [x] 5 条 CSV 导出弃用 `csvCell` / 手写拼接，统一改由 `csv-stringify@6.9.0` 生成 BOM + CRLF，保留下载响应头、私有缓存与中文文件名
   - [x] 手写安全响应头替换为 `helmet@8.3.1`（严格 CSP、COOP、CORP、nosniff、Referrer-Policy、X-Frame-Options）；移除 2 处封面 `onerror` 内联事件并改为捕获阶段监听
   - [x] Cookie 解析 / 序列化与 `Content-Disposition` 改用 `cookie@0.7.2`、`content-disposition@0.5.4`；版本对齐 `0.1.1`；验收：五条 CSV 导出 BOM / CRLF / 列数一致、Cookie 安全属性、Helmet 响应头、助手 Markdown（含 XSS 清洗 / CSP）桌面 + 390px 渲染通过、教师 / 学员多页面巡检无 JS 报错 / 无 CSP 违规 / 无横向溢出、引擎单测 12 / 12；2 张 `hub-v011-*.png` 截图入库；演示数据恢复基线
+- [x] **v0.1.2 深度生态替换与全站复查**（2026-12-26，见 `docs/v012-deep-ecosystem.md`）：
+  - [x] 手写会话令牌改 `jsonwebtoken` 标准 HS256 JWT（`iss / iat / exp`）；分散 20+ 处手写日期字符串拼接 / +8h 换算改 `dayjs` + `utc`（后端 + 前端本地 vendor，统一按北京时间解析）；Haversine 改 `geolib`；自定义 FNV/Mulberry32 洗牌 PRNG 改 `seedrandom`；上传文件名清洗改 `sanitize-filename`
+  - [x] hub / 引擎 / 前端三处手写 SSE 行缓冲统一改 `eventsource-parser`（引擎唯一依赖 + 前端本地 ESM vendor，前端改原生 ES Module）；新增 `compression` gzip（AI 流式接口跳过）与 `express-rate-limit` 登录限流（20 次 / 15 分钟失败锁定，返回标准 RateLimit 头）
+  - [x] 版本对齐 `0.1.2`；验收：标准 JWT 载荷与旧令牌 401、五条 CSV 导出（BOM / CRLF / 列数）、真实免费模型全链路流式回答（hub → 引擎 → 前端逐字渲染）、引擎单测 12 / 12、教师 / 学员桌面 + 390px 共 18 页巡检零 JS 报错 / 零 CSP 违规 / 零横向溢出、gzip 响应头与 SSE 不压缩、登录限流 401×20 + 429×3、确定性选项顺序复现、部署静态预检通过；演示数据恢复基线
 - [ ] 部署主机运行时实测：在安装 Docker 的部署主机执行 compose（含 RustFS、kkFileView / SRS / LiveKit / RAGFlow / ruoyi-vue-pro），绑定真实公网域名并签发 HTTPS 证书上线（本机无 Docker 与公网域名；静态预检、本地 MySQL SurveyKing、本地 HTTPS、备份恢复均已实测）
 
 ## 关键约束（来自许可证）

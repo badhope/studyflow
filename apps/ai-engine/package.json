@@ -1,6 +1,6 @@
 {
   "name": "studyflow-ai-engine",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "type": "module",
   "description": "学习不通 AI 引擎：轻量、无构建的学习助手服务，支持平台实时学情上下文、SSE 流式回答与 OpenAI 兼容模型接入",
@@ -12,5 +12,8 @@
     "dev": "node --watch src/server.js",
     "test": "node --test"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": {
+    "eventsource-parser": "^4.1.3"
+  }
 }

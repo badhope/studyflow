@@ -5,7 +5,7 @@
 
 # 构建产物（仅 Java 构建目录）
 **/target/
-integration/**/node_modules/
+**/node_modules/
 *.class
 
 # 运行数据与日志（仅仓库根目录）

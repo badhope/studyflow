@@ -220,10 +220,11 @@ python3 scripts/seed-demo.py   # 幂等：部门 / 分类 / 图片 / 视频 / �
 
 ### 8.1 启动 StudyFlow 学习引擎（v0.0.15 重构，v0.0.17 免费模型池，端口 3001）
 
-源码位于 `apps/ai-engine`（由原 SciFlow 学习助手改造思路重构为轻量实现，保留 MIT LICENSE 与 NOTICE）。**无第三方依赖、无构建步骤、无 SQLite 数据卷**，Node 22 直接运行：
+源码位于 `apps/ai-engine`（由原 SciFlow 学习助手改造思路重构为轻量实现，保留 MIT LICENSE 与 NOTICE）。**无构建步骤、仅 `eventsource-parser` 一个纯 JS 运行时依赖、无 SQLite 数据卷**，Node 22 安装依赖后直接运行：
 
 ```bash
 cd apps/ai-engine
+npm install --omit=dev --registry=https://registry.npmmirror.com
 AI_MOCK=1 HOST=127.0.0.1 PORT=3001 \
   nohup /opt/nodejs/22/bin/node src/server.js > /tmp/ai_engine.log 2>&1 &
 curl -s http://127.0.0.1:3001/api/health
@@ -298,6 +299,8 @@ v0.0.29 AI 自定义出题扩展到编程题：教师在 `#/assistant` 按行输
 v0.0.30 题库难度与正式考试抽题筛选：班级题库添加 / 编辑题目新增「难度」下拉（简单 / 中等 / 困难，旧题默认中等），题库列表与教师试卷展示难度标签；新建正式考试弹窗的「随机抽题」面板新增「限定知识点」「限定难度」，切换后各题型「匹配 N 题」实时更新，无匹配题型自动禁用，提示条显示筛选条件与合计；未填写内容的空白手动题目块会自动忽略，只做随机抽题也能直接保存。接口 `drawRules[]` 支持可选 `knowledgePoint` / `difficulty`，候选不足返回含筛选条件的中文 400；无新增表 / 环境变量，`integration_question` 启动时幂等新增 `difficulty` 列；验收见 `docs/v30-exam-draw-filters-acceptance.md`。
 
 v0.1.1 外部生态替换：`integration/web/vendor/` 随仓库分发 `marked` 与 `DOMPurify`（含 LICENSE，无需构建）；`integration/server` 新增 npm 依赖 `helmet / csv-stringify / cookie / content-disposition`（`npm install --omit=dev` 会自动安装）；`GET /api/health` 返回 `version: 0.1.1`；助手 Markdown 走 marked + DOMPurify，CSV 导出走 csv-stringify，安全响应头走 helmet（含严格 CSP，页面不再使用内联事件），Cookie / 下载文件名走 cookie / content-disposition；验收见 `docs/v011-ecosystem-replace.md`。
+
+v0.1.2 深度生态替换：`integration/server` 新增依赖 `jsonwebtoken / dayjs / geolib / seedrandom / sanitize-filename / compression / express-rate-limit / eventsource-parser`（`npm install --omit=dev` 自动安装）；`apps/ai-engine` 新增唯一依赖 `eventsource-parser`（本地启动前先 `npm install --omit=dev`，Docker 已更新自动安装）；前端本地 vendor 新增 `dayjs` 与 `eventsource-parser`（`app.js` 改为原生 ES Module，浏览器直接 `import`）。会话改为标准 HS256 JWT（升级后旧登录 Cookie 失效一次，重新登录即可）；时间统一按北京时间 `+08:00` 解析；选项乱序使用 `seedrandom`，上线后按新顺序重排一次；登录接口增加 20 次 / 15 分钟失败限流（返回 429 与 `RateLimit` 头）；`/app.js` 与 JSON 启用 gzip，`/api/assistant/*` 流式接口不压缩；`GET /api/health` 返回 `version: 0.1.2`。验收见 `docs/v012-deep-ecosystem.md`。
 
 v0.1.0 全面检查与体验优化：`GET /api/health` 增加 `version`（`0.1.0`）；5 处 CSV 导出统一带 UTF-8 BOM、CRLF、`Cache-Control: private, no-store` 与中文文件名回退；隐藏 `X-Powered-By`，统一 `X-Content-Type-Options: nosniff`、`Referrer-Policy: same-origin`、`X-Frame-Options: SAMEORIGIN`；500 错误统一返回「服务器内部错误，请稍后重试」并只在服务端日志记录细节；前端合并重复字母 / 题型常量、删除死代码、放大品牌副标题与角色标记 / 返回链接 / 任务点删除按钮，AI 助手欢迎区格式说明收进可展开详情。无新增表 / 迁移 / 环境变量；验收见 `docs/v010-audit-polish.md`。
 

@@ -18,7 +18,7 @@ v0.1.0 把重复的手写实现合并成了单一辅助函数，但仍有 4 类�
 ## 2. 明确保留、不硬套库的部分（有判断依据）
 
 - **AI 回答原始 HTML 转义**：`marked` 只负责 Markdown 结构，自定义 `Renderer.html` 把原始 HTML 当文本转义，再由 DOMPurify 清洗；AI 回答不能再通过原始 HTML 注入图片或事件属性（与旧版安全边界一致）。
-- **SSE 行解析**：`apps/ai-engine` 刻意保持零第三方依赖、无构建、无 npm 安装即可直接 `node src/server.js` 启动；`model.js` 与 hub 的 SSE 解析只有十几行、只消费自家引擎输出，换用 `eventsource-parser` 会给引擎增加依赖与 Docker npm 安装步骤，收益不足，暂保留并记为边界。
+- **SSE 行解析**：v0.1.1 时 `apps/ai-engine` 保持零第三方依赖、无构建；v0.1.2 已进一步改为 `eventsource-parser`（引擎唯一依赖），见 `docs/v012-deep-ecosystem.md`。
 - **Haversine 距离 / 随机分组 / 问卷题型解析等业务算法**：属于业务规则或标准数学公式，没有现成「完整生态」可无痛替换；保持现有实现与测试覆盖。
 - **已有生态**：HTTP（Express）、上传（multer）、数据库（mysql2）、二维码（qrcode）继续使用，不重复实现。
 
