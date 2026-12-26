@@ -5,7 +5,7 @@
 ## 目录结构
 
 ```
-xuexitong-platform/
+studyflow/
 ├── apps/                 # 8 个上游项目 + 自研 StudyFlow 引擎（单一 Git 仓库，保留各自 LICENSE）
 │   ├── README.md             # 合并台账：上游地址、合并前 commit、协议
 │   ├── playedu/              # 课程 / 视频 / 学员 / 学习进度        Apache-2.0
@@ -58,8 +58,9 @@ xuexitong-platform/
 │   ├── v010-audit-polish.md # v0.1.0 全面检查、去重合并与体验优化验收记录
 │   ├── v011-ecosystem-replace.md # v0.1.1 外部生态替换（marked + DOMPurify / helmet / csv-stringify / cookie / content-disposition）与全站复查验收记录
 │   ├── v012-deep-ecosystem.md # v0.1.2 深度生态替换（JWT / dayjs / geolib / seedrandom / eventsource-parser / sanitize-filename / compression / rate-limit）验收记录
+│   ├── v013-fresh-schema.md # v0.1.3 全新 schema 重建、旧兼容彻底删除与全站补丁验收记录
 │   └── screenshots/          # 验收截图（网关 / 管理后台 / PC / H5 / SurveyKing / 工作台 / AI 助手）
-├── integration/              # 自研教学薄层（v0.1.2 深度生态替换（JWT / dayjs / geolib / seedrandom / eventsource-parser / sanitize-filename / compression / rate-limit）；v0.1.1 外部生态替换（marked + DOMPurify / helmet / csv-stringify / cookie / content-disposition）；v0.1.0 全面检查与体验优化（CSV 导出合并 / 安全响应头 / 常量去重 / 字号与触控 / 助手欢迎区减负）；v0.0.30 题库难度标注 + 正式考试抽题按知识点 / 难度筛选；v0.0.29 AI 自定义出题扩展到编程题，生成正式考试草稿；v0.0.28 编程题代码沙箱自动评测（Python / JS / C / C++ + 测试用例）；v0.0.27 教师 AI 评语模板支持条件分段；v0.0.26 随堂测验扩展到填空 / 计算，AI 自定义出题同步支持；含 v0.0.25 审计收口、v0.0.24 正式考试新题型与 v0.0.23 错题闭环）：统一登录 / 班级 / 任务点 / 签到 / 随机分组 / 随堂测验 2.0（含逐题正确率分析）/ 作业（含附件、批量评分、成绩汇总 CSV）/ 投票（含匿名）/ 讨论 / 抢答 / 正式考试（SurveyKing + 编程题代码沙箱自动评测 + 简答 / 人工阅卷编程题 + 题库选题与随机抽题 + 多次作答取最高 + 选项按次乱序 + 跨考试成绩汇总 CSV）/ 切屏监测 / 学情预警与站内提醒 / 学员错题本（知识点归类 + 已掌握标记 + 重练组卷 / 在线判分 / CSV 导出 + 手动移除 + 薄弱知识点趋势）/ 课堂投屏 / 学习不通 AI 助手（会话 + 学情上下文 + SSE 代理 + 提醒 / 批量评分（含条件分段评语模板）/ 题库或自定义出题（含编程题正式考试草稿）动作提案，教师确认后执行）
+├── integration/              # 自研教学薄层（v0.1.3 全新 schema 重建 + 旧兼容彻底删除 + 全站补丁；v0.1.2 深度生态替换（JWT / dayjs / geolib / seedrandom / eventsource-parser / sanitize-filename / compression / rate-limit）；v0.1.1 外部生态替换（marked + DOMPurify / helmet / csv-stringify / cookie / content-disposition）；v0.1.0 全面检查与体验优化（CSV 导出合并 / 安全响应头 / 常量去重 / 字号与触控 / 助手欢迎区减负）；v0.0.30 题库难度标注 + 正式考试抽题按知识点 / 难度筛选；v0.0.29 AI 自定义出题扩展到编程题，生成正式考试草稿；v0.0.28 编程题代码沙箱自动评测（Python / JS / C / C++ + 测试用例）；v0.0.27 教师 AI 评语模板支持条件分段；v0.0.26 随堂测验扩展到填空 / 计算，AI 自定义出题同步支持；含 v0.0.25 审计收口、v0.0.24 正式考试新题型与 v0.0.23 错题闭环）：统一登录 / 班级 / 任务点 / 签到 / 随机分组 / 随堂测验 2.0（含逐题正确率分析）/ 作业（含附件、批量评分、成绩汇总 CSV）/ 投票（含匿名）/ 讨论 / 抢答 / 正式考试（SurveyKing + 编程题代码沙箱自动评测 + 简答 / 人工阅卷编程题 + 题库选题与随机抽题 + 多次作答取最高 + 选项按次乱序 + 跨考试成绩汇总 CSV）/ 切屏监测 / 学情预警与站内提醒 / 学员错题本（知识点归类 + 已掌握标记 + 重练组卷 / 在线判分 / CSV 导出 + 手动移除 + 薄弱知识点趋势）/ 课堂投屏 / 学习不通 AI 助手（会话 + 学情上下文 + SSE 代理 + 提醒 / 批量评分（含条件分段评语模板）/ 题库或自定义出题（含编程题正式考试草稿）动作提案，教师确认后执行）
 │   ├── server/               # Node 22 + Express + MySQL 服务（端口 9705，含 Dockerfile）
 │   └── web/                  # 无构建单页前端「学习不通 · AI 学习工作台」
 ├── scripts/
@@ -290,6 +291,11 @@ AI 助手默认以**本地演示模式**（`AI_MOCK=1`）启动，无需模型 K
   - [x] 手写会话令牌改 `jsonwebtoken` 标准 HS256 JWT（`iss / iat / exp`）；分散 20+ 处手写日期字符串拼接 / +8h 换算改 `dayjs` + `utc`（后端 + 前端本地 vendor，统一按北京时间解析）；Haversine 改 `geolib`；自定义 FNV/Mulberry32 洗牌 PRNG 改 `seedrandom`；上传文件名清洗改 `sanitize-filename`
   - [x] hub / 引擎 / 前端三处手写 SSE 行缓冲统一改 `eventsource-parser`（引擎唯一依赖 + 前端本地 ESM vendor，前端改原生 ES Module）；新增 `compression` gzip（AI 流式接口跳过）与 `express-rate-limit` 登录限流（20 次 / 15 分钟失败锁定，返回标准 RateLimit 头）
   - [x] 版本对齐 `0.1.2`；验收：标准 JWT 载荷与旧令牌 401、五条 CSV 导出（BOM / CRLF / 列数）、真实免费模型全链路流式回答（hub → 引擎 → 前端逐字渲染）、引擎单测 12 / 12、教师 / 学员桌面 + 390px 共 18 页巡检零 JS 报错 / 零 CSP 违规 / 零横向溢出、gzip 响应头与 SSE 不压缩、登录限流 401×20 + 429×3、确定性选项顺序复现、部署静态预检通过；演示数据恢复基线
+- [x] **v0.1.3 全新 schema、删除旧兼容与全站补丁**（2026-12-26，见 `docs/v013-fresh-schema.md`）：
+  - [x] 删除全部旧版自动迁移 / ALTER 补列 / 旧数据回填代码，把历史补列合并进最终 DDL；新增 `integration_schema_meta` 与 `SCHEMA_VERSION=1`，旧库启动直接报错要求重建；本地库已实际备份 1223 行并 DROP 全部旧表后按全新 DDL 重建再回填
+  - [x] 删除旧接口兼容：测验不再回退旧 `integration_quiz_submission`、教师阅卷只接受 `attemptId`（旧 `userId` 载荷 400）、任务点只读规范 camelCase 字段、静态前端只保留 hash 入口 `/`；清理旧 `xuexitong` 命名（compose 项目名 / 默认密钥 / S3 临时目录 / 本地目录与文档统一 `studyflow`）
+  - [x] 完整策略补丁：生产环境 `SESSION_SECRET` 强校验、compose 强制填写密钥、`/api/*` 统一 JSON 404、非法 JSON 400 / 请求过大 413、hub `SIGTERM/SIGINT` 优雅退出、`/api/health` 返回 `schemaVersion`
+  - [x] 验收：全新空库 33 张表安装成功、旧结构启动 exit 1、生产弱密钥 exit 1、本地数据 1223 行恢复且新列 / 基线校验通过、接口契约与五条 CSV / 真实 AI 全链路 / 桌面 + 手机 18 页巡检 / 引擎单测 12 / 12 / 静态预检全部通过；无新增依赖与环境变量
 - [ ] 部署主机运行时实测：在安装 Docker 的部署主机执行 compose（含 RustFS、kkFileView / SRS / LiveKit / RAGFlow / ruoyi-vue-pro），绑定真实公网域名并签发 HTTPS 证书上线（本机无 Docker 与公网域名；静态预检、本地 MySQL SurveyKing、本地 HTTPS、备份恢复均已实测）
 
 ## 关键约束（来自许可证）

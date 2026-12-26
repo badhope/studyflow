@@ -139,7 +139,7 @@ S3_PORT=9000 S3_BACKEND_PORT=9001 S3_DATA_DIR=.local/s3-data node scripts/local/
 
 3）PlayEdu API（9898，首次启动自动建表）：
 ```bash
-DB_HOST=127.0.0.1 DB_PORT=3306 DB_NAME=playedu DB_USER=root DB_PASS=playeduxyz SERVER_PORT=9898 SA_TOKEN_JWT_SECRET_KEY=xuexitong-local-demo-key \
+DB_HOST=127.0.0.1 DB_PORT=3306 DB_NAME=playedu DB_USER=root DB_PASS=playeduxyz SERVER_PORT=9898 SA_TOKEN_JWT_SECRET_KEY=studyflow-local-demo-key \
   $JAVA_HOME/bin/java -jar apps/playedu/playedu-api/playedu-api/target/playedu-api.jar &
 ```
 启动后在管理后台「系统设置 → S3存储」或 `PUT /backend/v1/app-config` 写入：
@@ -244,7 +244,7 @@ curl -s http://127.0.0.1:3001/api/health
 ```bash
 cd integration/server
 npm install --omit=dev --registry=https://registry.npmmirror.com
-PORT=9705 SESSION_SECRET=xuexitong-hub-local-secret \
+PORT=9705 SESSION_SECRET=studyflow-hub-local-secret \
   DB_HOST=127.0.0.1 DB_PORT=3306 DB_NAME=playedu DB_USER=root DB_PASS=playeduxyz \
   PLAYEDU_API=http://127.0.0.1:9898 S3_PUBLIC_ENDPOINT=http://127.0.0.1:9000 \
   PUBLIC_HUB_URL=http://portal.study.localhost:8088 \
@@ -261,7 +261,7 @@ curl -s http://127.0.0.1:9705/api/health
 - 学员：`zhangsan@example.com / student123`（李四 `lisi@example.com`、王五 `wangwu@example.com` 同密码）
 - 教师：`admin@playedu.xyz / playedu`
 
-首次启动会在 `playedu` 库自动创建 31 张 `integration_*` 表与 `learn_event`（v0.0.8 新增 `integration_discussion_like`、`integration_rush`、`integration_rush_response`，并幂等补 `integration_poll.anonymous`、`integration_discussion.pinned / essence` 列；v0.0.9 新增 `integration_group_set`，并幂等补 `integration_signin.mode / gesture / radius_m / place_lat / place_lng / place_name` 与 `integration_signin_record.method / lat / lng / distance_m` 列；v0.0.10 新增 `integration_question` 班级题库与 `integration_quiz_attempt` 作答明细，并幂等补 `integration_quiz.max_attempts / shuffle_options` 列、把旧 `integration_quiz_submission` 回填为第 1 次作答；v0.0.11 新增 `integration_file` 作业附件元数据表，并在启动时创建 `UPLOAD_DIR` 目录；v0.0.13 新增 `integration_ai_conversation` 与 `integration_ai_message` 两张 AI 助手会话 / 消息表；v0.0.14 新增 `integration_reminder` 学情提醒表；v0.0.16 新增 `integration_ai_action` AI 教师动作提案表）。环境变量见 `deploy/.env.example` 的 `INTEGRATION_*` / `PUBLIC_*_URL` / `SURVEYKING_ADMIN_*` / `AI_ENGINE_URL` / `AI_*`；`PUBLIC_HUB_URL` 用于生成签到二维码链接（学员手机要能访问）；`SURVEYKING_URL` 为 integration 访问 SurveyKing 的地址（本地 `http://127.0.0.1:1991`，Docker compose 已内置 `http://surveyking:1991`），`SURVEYKING_ADMIN_USER` / `SURVEYKING_ADMIN_PASSWORD` 必须与 SurveyKing 实际管理员账号密码一致（本地 `admin` / `123456`，首次登录若在卷王改过密码需同步修改），否则建卷 / 发布返回 502；`UPLOAD_DIR` 为作业附件落盘目录（本地默认 `integration/server/uploads`，Docker compose 固定 `/data/uploads` 并用 `integration-uploads` 命名卷持久化）；`AI_ENGINE_URL` 为 StudyFlow 学习引擎地址（本地 `http://127.0.0.1:3001`，Docker compose 为 `http://ai-engine:3001`）。 v0.0.28 起编程题代码沙箱无需新增环境变量：本地主机需在 `PATH` 提供 `python3`、`node`、`gcc`、`g++`（`prlimit` 可选）；`integration` Docker 镜像已预装 `python3 g++ util-linux util-linux-misc`；可用 `GET /api/health` 的 `codeSandbox` 或教师登录后 `GET /api/code-languages` 核对语言可用性；若修改命令路径可用 `CODE_SANDBOX_PYTHON / CODE_SANDBOX_GCC / CODE_SANDBOX_GPP` 覆盖。v0.0.30 题库难度无需新增环境变量：`integration_question` 启动时幂等补 `difficulty` 列（旧题默认 `medium`）。
+首次启动会在 `playedu` 库自动创建 **32 张 `integration_*` 表**（含 `integration_schema_meta`）与 `learn_event`，写入 `schema_version=1`。**v0.1.3 起只支持全新结构，不再执行任何旧库迁移 / 补列 / 回填；检测到旧 `integration_*` 表但无 `integration_schema_meta` 会直接拒绝启动**，升级前需备份数据并清空旧 `integration_*` 与 `learn_event` 后重建。`GET /api/health` 返回 `version` 与 `schemaVersion`；生产环境（`NODE_ENV=production`）必须设置至少 32 位随机 `SESSION_SECRET`，示例或默认值会拒绝启动。环境变量见 `deploy/.env.example` 的 `INTEGRATION_*` / `PUBLIC_*_URL` / `SURVEYKING_ADMIN_*` / `AI_ENGINE_URL` / `AI_*`；`PUBLIC_HUB_URL` 用于生成签到二维码链接（学员手机要能访问）；`SURVEYKING_URL` 为 integration 访问 SurveyKing 的地址（本地 `http://127.0.0.1:1991`，Docker compose 已内置 `http://surveyking:1991`），`SURVEYKING_ADMIN_USER` / `SURVEYKING_ADMIN_PASSWORD` 必须与 SurveyKing 实际管理员账号密码一致（本地 `admin` / `123456`，首次登录若在卷王改过密码需同步修改），否则建卷 / 发布返回 502；`UPLOAD_DIR` 为作业附件落盘目录（本地默认 `integration/server/uploads`，Docker compose 固定 `/data/uploads` 并用 `integration-uploads` 命名卷持久化）；`AI_ENGINE_URL` 为 StudyFlow 学习引擎地址（本地 `http://127.0.0.1:3001`，Docker compose 为 `http://ai-engine:3001`）。 v0.0.28 起编程题代码沙箱无需新增环境变量：本地主机需在 `PATH` 提供 `python3`、`node`、`gcc`、`g++`（`prlimit` 可选）；`integration` Docker 镜像已预装 `python3 g++ util-linux util-linux-misc`；可用 `GET /api/health` 的 `codeSandbox` 或教师登录后 `GET /api/code-languages` 核对语言可用性；若修改命令路径可用 `CODE_SANDBOX_PYTHON / CODE_SANDBOX_GCC / CODE_SANDBOX_GPP` 覆盖。v0.0.30 题库难度无需新增环境变量：`integration_question` 启动时幂等补 `difficulty` 列（旧题默认 `medium`）。
 
 v0.0.4 课堂互动：教师班级页发起签到后，面板右侧出现签到二维码（`${PUBLIC_HUB_URL}/?signin=<签到码>`），学员手机扫码直达并在登录后自动签到；「随堂测验」卡片可新建单选测验（默认 60 分及格，发布后自动生成「测验及格」任务点），学员在工作台或班级页作答提交后立刻出分；「学情预警」卡片按 任务点 40% + 签到 30% + 进度 30% 计算综合分并给出预警名单。
 
@@ -301,6 +301,8 @@ v0.0.30 题库难度与正式考试抽题筛选：班级题库添加 / 编辑题
 v0.1.1 外部生态替换：`integration/web/vendor/` 随仓库分发 `marked` 与 `DOMPurify`（含 LICENSE，无需构建）；`integration/server` 新增 npm 依赖 `helmet / csv-stringify / cookie / content-disposition`（`npm install --omit=dev` 会自动安装）；`GET /api/health` 返回 `version: 0.1.1`；助手 Markdown 走 marked + DOMPurify，CSV 导出走 csv-stringify，安全响应头走 helmet（含严格 CSP，页面不再使用内联事件），Cookie / 下载文件名走 cookie / content-disposition；验收见 `docs/v011-ecosystem-replace.md`。
 
 v0.1.2 深度生态替换：`integration/server` 新增依赖 `jsonwebtoken / dayjs / geolib / seedrandom / sanitize-filename / compression / express-rate-limit / eventsource-parser`（`npm install --omit=dev` 自动安装）；`apps/ai-engine` 新增唯一依赖 `eventsource-parser`（本地启动前先 `npm install --omit=dev`，Docker 已更新自动安装）；前端本地 vendor 新增 `dayjs` 与 `eventsource-parser`（`app.js` 改为原生 ES Module，浏览器直接 `import`）。会话改为标准 HS256 JWT（升级后旧登录 Cookie 失效一次，重新登录即可）；时间统一按北京时间 `+08:00` 解析；选项乱序使用 `seedrandom`，上线后按新顺序重排一次；登录接口增加 20 次 / 15 分钟失败限流（返回 429 与 `RateLimit` 头）；`/app.js` 与 JSON 启用 gzip，`/api/assistant/*` 流式接口不压缩；`GET /api/health` 返回 `version: 0.1.2`。验收见 `docs/v012-deep-ecosystem.md`。
+
+v0.1.3 全新 schema 与去兼容：删除全部旧版自动迁移 / ALTER / 回填代码，最终表结构合并进 CREATE TABLE；新增 `integration_schema_meta` 版本守卫；旧 `userId` 阅卷载荷、旧测验 submission 回退、旧路径 SPA 入口与双字段兼容全部删除；本地工作目录 / compose 项目名 / 默认密钥统一为 `studyflow`；`deploy/docker-compose.yml` 强制要求 `INTEGRATION_SESSION_SECRET`；新增 `/api/*` JSON 404、非法 JSON 400、请求过大 413、`SIGTERM/SIGINT` 优雅退出；验收与重建步骤见 `docs/v013-fresh-schema.md`。
 
 v0.1.0 全面检查与体验优化：`GET /api/health` 增加 `version`（`0.1.0`）；5 处 CSV 导出统一带 UTF-8 BOM、CRLF、`Cache-Control: private, no-store` 与中文文件名回退；隐藏 `X-Powered-By`，统一 `X-Content-Type-Options: nosniff`、`Referrer-Policy: same-origin`、`X-Frame-Options: SAMEORIGIN`；500 错误统一返回「服务器内部错误，请稍后重试」并只在服务端日志记录细节；前端合并重复字母 / 题型常量、删除死代码、放大品牌副标题与角色标记 / 返回链接 / 任务点删除按钮，AI 助手欢迎区格式说明收进可展开详情。无新增表 / 迁移 / 环境变量；验收见 `docs/v010-audit-polish.md`。
 

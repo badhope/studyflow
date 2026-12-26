@@ -11,7 +11,7 @@
 # - 所有服务都在同一个默认网络内，服务间用服务名互访（mysql / s3 / playedu / ai-engine / integration / surveyking / kkfileview / srs / livekit）。
 # - PlayEdu 的视频/图片上传依赖 S3 协议对象存储，由 core 里的 s3(RustFS) 提供；首次进入管理后台需在「系统设置 → S3存储」填入 .env 中的 S3_* 配置。
 
-name: xuexitong-platform
+name: studyflow
 
 x-logging: &default-logging
   driver: json-file
@@ -169,7 +169,7 @@ services:
       PLAYEDU_API: http://playedu:9898
       S3_PUBLIC_ENDPOINT: http://s3:9000
       S3_BUCKET: ${S3_BUCKET:-playedu}
-      SESSION_SECRET: ${INTEGRATION_SESSION_SECRET:-change-me-hub-session-secret}
+      SESSION_SECRET: ${INTEGRATION_SESSION_SECRET:?set INTEGRATION_SESSION_SECRET in deploy/.env}
       PLAYEDU_PC_URL: ${PUBLIC_PC_URL:-http://study.localhost:8088}
       PLAYEDU_ADMIN_URL: ${PUBLIC_ADMIN_URL:-http://admin.study.localhost:8088}
       PLAYEDU_H5_URL: ${PUBLIC_H5_URL:-http://h5.study.localhost:8088}

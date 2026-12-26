@@ -5,14 +5,14 @@
 //   2) aws-chunked 流式上传体解码 —— AWS SDK v1 对 InputStream 的 putObject 默认使用 STREAMING-AWS4-HMAC-SHA256-PAYLOAD
 //   3) GET /<bucket>/<key>?uploadId= —— ListParts（PlayEdu 分片合并前会列分片）
 //   4) DELETE /<bucket>/<key>?uploadId= —— AbortMultipartUpload
-// 用法：node scripts/local/s3-adapter.js  （环境变量：S3_PORT 默认 9000，S3_BACKEND_PORT 默认 9001，S3_DATA_DIR 默认 /tmp/xuexitong-s3）
+// 用法：node scripts/local/s3-adapter.js  （环境变量：S3_PORT 默认 9000，S3_BACKEND_PORT 默认 9001，S3_DATA_DIR 默认 /tmp/studyflow-s3）
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 
 const LISTEN_PORT = Number(process.env.S3_PORT || 9000);
 const BACKEND_PORT = Number(process.env.S3_BACKEND_PORT || 9001);
-const DATA_DIR = process.env.S3_DATA_DIR || '/tmp/xuexitong-s3';
+const DATA_DIR = process.env.S3_DATA_DIR || '/tmp/studyflow-s3';
 
 const ACL_XML = `<?xml version="1.0" encoding="UTF-8"?>
 <AccessControlPolicy xmlns="http://s3.amazonaws.com/doc/2006-03-01/">

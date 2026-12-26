@@ -38,7 +38,7 @@
 
 - 仓库：`badhope/sciflow`（GitHub 镜像 `github.com/badhope/sciflow`，源站 `gitcode.com/badhope/sciflow`），协议 MIT，本轮合入的 `main` HEAD 为 `f6bb6c4`。
 - 依赖安装：`pnpm install --frozen-lockfile`；服务端构建 `pnpm --filter @sciflow/server build`。
-- 合入位置：`xuexitong-platform/apps/sciflow`；作为 8 个上游项目之一记入 `apps/README.md` 与 `docs/licenses.md`。
+- 合入位置：`studyflow/apps/sciflow`；作为 8 个上游项目之一记入 `apps/README.md` 与 `docs/licenses.md`。
 - 运行方式：`node apps/server/dist/apps/server/src/main.js`，监听 `127.0.0.1:3001`；SQLite 数据文件放在 `.local/sciflow/assistant.db`（不入库）。
 
 ### 3.2 改造点
@@ -126,7 +126,7 @@ AI_MODEL=...
 
 | 文件 | 改动 |
 |---|---|
-| `deploy/docker-compose.yml` | 新增 `sciflow` 服务（profile `core`，构建 `../apps/sciflow` target server，镜像 `SCIFLOW_IMAGE=xuexitong-ai:local`；`PORT=3001`、`HOST=0.0.0.0`、`ALLOW_INSECURE_BIND=1`、`AUTH_MODE=none`、`DATABASE_PATH=/data/assistant.db`、`AI_MOCK` 默认 1、`AI_BASE_URL/AI_API_KEY/AI_MODEL`、`AGENT_TOOLS=off`、健康检查 `/api/health`；不映射宿主端口，卷 `sciflow-data:/data`）
+| `deploy/docker-compose.yml` | 新增 `sciflow` 服务（profile `core`，构建 `../apps/sciflow` target server，镜像 `SCIFLOW_IMAGE=studyflow-ai:local`；`PORT=3001`、`HOST=0.0.0.0`、`ALLOW_INSECURE_BIND=1`、`AUTH_MODE=none`、`DATABASE_PATH=/data/assistant.db`、`AI_MOCK` 默认 1、`AI_BASE_URL/AI_API_KEY/AI_MODEL`、`AGENT_TOOLS=off`、健康检查 `/api/health`；不映射宿主端口，卷 `sciflow-data:/data`）
 | `integration` 服务 | 环境变量新增 `SCIFLOW_URL=http://sciflow:3001`，`depends_on` 增加 `sciflow: condition: service_healthy` |
 | `deploy/.env.example` | 新增 `SCIFLOW_URL` 与 `AI_MOCK / AI_BASE_URL / AI_API_KEY / AI_MODEL` 说明 |
 | `deploy/nginx/nginx.conf`、本地 `.local/nginx/gateway.conf` | portal server 新增 `location /api/assistant/`：`proxy_buffering off; proxy_cache off; proxy_read_timeout 300s;`，保证 SSE 不被网关缓冲 |

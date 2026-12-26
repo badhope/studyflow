@@ -32,6 +32,8 @@ const { createParser: createSseParser } = require('eventsource-parser');
 const { stringify: csvStringify } = require('csv-stringify/sync');
 const { CODE_LANGUAGES, CODE_LIMITS, availableCodeLanguages, languageAvailable, runCodeSandbox } = require('./code-sandbox');
 const HUB_VERSION = require('../package.json').version;
+const SCHEMA_VERSION = '1';
+const DEFAULT_SESSION_SECRET = 'studyflow-hub-local-secret-change-me';
 dayjs.extend(utc);
 const SH_UTC_OFFSET_MIN = 480; // 学习不通按北京时间展示与比较数据库时间
 
@@ -40,7 +42,10 @@ const DB_NAME = process.env.DB_NAME || 'playedu';
 const PLAYEDU_API = (process.env.PLAYEDU_API || 'http://127.0.0.1:9898').replace(/\/$/, '');
 const S3_PUBLIC_ENDPOINT = (process.env.S3_PUBLIC_ENDPOINT || 'http://127.0.0.1:9000').replace(/\/$/, '');
 const S3_BUCKET = process.env.S3_BUCKET || 'playedu';
-const SESSION_SECRET = process.env.SESSION_SECRET || 'xuexitong-hub-local-secret-change-me';
+const SESSION_SECRET = process.env.SESSION_SECRET || DEFAULT_SESSION_SECRET;
+if (process.env.NODE_ENV === 'production' && (!process.env.SESSION_SECRET || /change-me|local-secret/.test(SESSION_SECRET))) {
+  throw new Error('生产环境必须设置独立的 SESSION_SECRET，不能使用默认或示例密钥');
+}
 const PUBLIC_HUB_URL = (process.env.PUBLIC_HUB_URL || 'http://portal.study.localhost:8088').replace(/\/$/, '');
 const SURVEYKING_URL = (process.env.SURVEYKING_URL || 'http://127.0.0.1:1991').replace(/\/$/, '');
 const SURVEYKING_ADMIN_USER = process.env.SURVEYKING_ADMIN_USER || 'admin';
@@ -135,6 +140,12 @@ async function ensureSchema() {
       teacher_id INT NOT NULL,
       title VARCHAR(80) NOT NULL DEFAULT '课堂签到',
       code CHAR(6) NOT NULL,
+      mode VARCHAR(16) NOT NULL DEFAULT 'code' COMMENT 'code / gesture / location',
+      gesture VARCHAR(64) NOT NULL DEFAULT '' COMMENT '手势签到点序，如 0-1-4-7',
+      radius_m INT NOT NULL DEFAULT 100 COMMENT '定位签到半径（米）',
+      place_lat DECIMAL(10,7) NULL COMMENT '定位签到中心纬度',
+      place_lng DECIMAL(10,7) NULL COMMENT '定位签到中心经度',
+      place_name VARCHAR(80) NOT NULL DEFAULT '' COMMENT '定位签到地点名',
       duration_min INT NOT NULL DEFAULT 5,
       status VARCHAR(16) NOT NULL DEFAULT 'open' COMMENT 'open / closed',
       created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -147,6 +158,10 @@ async function ensureSchema() {
       signin_id INT UNSIGNED NOT NULL,
       user_id INT NOT NULL,
       signed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      method VARCHAR(16) NOT NULL DEFAULT 'code' COMMENT 'code / gesture / location',
+      lat DECIMAL(10,7) NULL,
+      lng DECIMAL(10,7) NULL,
+      distance_m INT NULL,
       PRIMARY KEY (signin_id, user_id),
       KEY idx_user (user_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='自研薄层·签到记录'`,
@@ -180,6 +195,8 @@ async function ensureSchema() {
       teacher_id INT NOT NULL,
       title VARCHAR(120) NOT NULL,
       pass_score INT NOT NULL DEFAULT 60,
+      max_attempts INT NOT NULL DEFAULT 1 COMMENT '最多作答次数，0 表示不限',
+      shuffle_options TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 表示学员端打乱选项顺序',
       questions JSON NOT NULL,
       status VARCHAR(16) NOT NULL DEFAULT 'open' COMMENT 'open / closed',
       created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -274,6 +291,7 @@ async function ensureSchema() {
       question VARCHAR(200) NOT NULL,
       options JSON NOT NULL,
       status VARCHAR(16) NOT NULL DEFAULT 'open' COMMENT 'open / closed',
+      anonymous TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 表示匿名投票',
       created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       KEY idx_class (class_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='自研薄层·课堂投票'`,
@@ -292,6 +310,8 @@ async function ensureSchema() {
       author_role VARCHAR(16) NOT NULL DEFAULT 'student' COMMENT 'teacher / student',
       title VARCHAR(160) NOT NULL,
       content TEXT NULL,
+      pinned TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 表示置顶',
+      essence TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 表示精华',
       created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       KEY idx_class (class_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='自研薄层·主题讨论'`,
@@ -469,80 +489,25 @@ async function ensureSchema() {
       UNIQUE KEY uk_wrong_removal_user_hash (user_id, question_hash),
       KEY idx_wrong_removal_user (user_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·学员手动移出错题本记录（v0.0.23）'`,
+    `CREATE TABLE IF NOT EXISTS integration_schema_meta (
+      k VARCHAR(32) NOT NULL PRIMARY KEY,
+      v VARCHAR(64) NOT NULL,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·数据结构版本（仅支持全新结构）'`,
   ];
+  const tableNames = (await q(
+    'SELECT TABLE_NAME AS t FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN (?,?)',
+    ['integration_class', 'integration_schema_meta'])).map((x) => x.t);
+  if (tableNames.includes('integration_class') && !tableNames.includes('integration_schema_meta')) {
+    throw new Error('检测到旧版 integration_* 数据表结构（无 integration_schema_meta）；本项目已放弃旧库兼容，请先备份并清空 integration_* 与 learn_event 表后重新启动');
+  }
   for (const sql of tables) await pool.query(sql);
-  // v0.0.7 迁移：project_id 允许为空（全主观题考试不建 SurveyKing 项目）；补主观题阅卷与切屏监测字段
-  const hasCol = async (table, col) => !!(await q1(
-    'SELECT 1 AS x FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND COLUMN_NAME=?', [table, col]));
-  const addCol = async (table, col, ddl, after) => {
-    if (await hasCol(table, col)) return false;
-    await pool.query(`ALTER TABLE ${table} ADD COLUMN ${col} ${ddl}${after ? ` AFTER ${after}` : ''}`);
-    return true;
-  };
-  const nullable = await q1(
-    "SELECT IS_NULLABLE AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='integration_exam' AND COLUMN_NAME='project_id'");
-  if (nullable && nullable.n === 'NO') {
-    await pool.query("ALTER TABLE integration_exam MODIFY COLUMN project_id VARCHAR(32) NULL COMMENT 'SurveyKing 项目 ID（全主观题考试为空）'");
+  const meta = await q1("SELECT v FROM integration_schema_meta WHERE k='schema_version'");
+  if (!meta) {
+    await q("INSERT INTO integration_schema_meta (k, v) VALUES ('schema_version', ?)", [SCHEMA_VERSION]);
+  } else if (meta.v !== SCHEMA_VERSION) {
+    throw new Error(`数据库结构版本 ${meta.v} 与新版本 ${SCHEMA_VERSION} 不一致；请清空 integration_* 与 learn_event 表后重建`);
   }
-  await addCol('integration_exam_attempt', 'switch_count', "INT NOT NULL DEFAULT 0 COMMENT '切屏 / 离开页面次数'", 'expires_at');
-  await addCol('integration_exam_submission', 'code_results_json', "JSON NULL COMMENT 'v0.0.28 编程题代码沙箱逐题评测结果'", 'detail_json');
-  const addedObj = await addCol('integration_exam_submission', 'objective_score', "DECIMAL(7,2) NOT NULL DEFAULT 0 COMMENT '客观题得分'", 'detail_json');
-  await addCol('integration_exam_submission', 'subjective_score', "DECIMAL(7,2) NOT NULL DEFAULT 0 COMMENT '主观题得分'", 'objective_score');
-  await addCol('integration_exam_submission', 'pending_grade', "TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 表示含主观题待人工阅卷'", 'subjective_score');
-  await addCol('integration_exam_submission', 'graded_at', 'DATETIME NULL', 'pending_grade');
-  await addCol('integration_exam_submission', 'graded_by', 'INT NULL', 'graded_at');
-  await addCol('integration_exam_submission', 'switch_count', "INT NOT NULL DEFAULT 0 COMMENT '切屏 / 离开页面次数'", 'graded_by');
-  if (addedObj) {
-    // 旧版本纯客观题成绩：客观题得分即总分
-    await pool.query('UPDATE integration_exam_submission SET objective_score=score WHERE score > 0');
-  }
-  // v0.0.8 迁移：匿名投票、讨论置顶 / 精华、抢答相关表由上方自动建表
-  await addCol('integration_poll', 'anonymous', "TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 表示匿名投票'", 'status');
-  await addCol('integration_discussion', 'pinned', "TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 表示置顶'", 'content');
-  await addCol('integration_discussion', 'essence', "TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 表示精华'", 'pinned');
-  // v0.0.9 迁移：签到方式（签到码 / 手势 / 定位）与定位留痕；随机分组表由上方自动建表
-  await addCol('integration_signin', 'mode', "VARCHAR(16) NOT NULL DEFAULT 'code' COMMENT 'code / gesture / location'", 'code');
-  await addCol('integration_signin', 'gesture', "VARCHAR(64) NOT NULL DEFAULT '' COMMENT '手势签到点序，如 0-1-4-7'", 'mode');
-  await addCol('integration_signin', 'radius_m', "INT NOT NULL DEFAULT 100 COMMENT '定位签到半径（米）'", 'gesture');
-  await addCol('integration_signin', 'place_lat', "DECIMAL(10,7) NULL COMMENT '定位签到中心纬度'", 'radius_m');
-  await addCol('integration_signin', 'place_lng', "DECIMAL(10,7) NULL COMMENT '定位签到中心经度'", 'place_lat');
-  await addCol('integration_signin', 'place_name', "VARCHAR(80) NOT NULL DEFAULT '' COMMENT '定位签到地点名'", 'place_lng');
-  await addCol('integration_signin_record', 'method', "VARCHAR(16) NOT NULL DEFAULT 'code' COMMENT 'code / gesture / location'", 'user_id');
-  await addCol('integration_signin_record', 'lat', 'DECIMAL(10,7) NULL', 'method');
-  await addCol('integration_signin_record', 'lng', 'DECIMAL(10,7) NULL', 'lat');
-  await addCol('integration_signin_record', 'distance_m', 'INT NULL', 'lng');
-  // v0.0.10 迁移：多次作答取最高分、选项乱序；题库与作答明细表由上方自动建表
-  await addCol('integration_quiz', 'max_attempts', "INT NOT NULL DEFAULT 1 COMMENT '最多作答次数，0 表示不限'", 'pass_score');
-  await addCol('integration_quiz', 'shuffle_options', "TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 表示学员端打乱选项顺序'", 'max_attempts');
-  // v0.0.18 迁移：正式考试多次作答取最高分、选项乱序；答卷表改为每次作答一行
-  await addCol('integration_exam', 'max_attempts', "INT NOT NULL DEFAULT 1 COMMENT '最多作答次数，0 表示不限'", 'pass_score');
-  await addCol('integration_exam', 'shuffle_options', "TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 表示学员端打乱选项顺序'", 'max_attempts');
-  // v0.0.19 迁移：正式考试建卷时从班级题库随机抽题的题数（0 表示未随机抽题）
-  await addCol('integration_exam', 'bank_draw_count', "INT NOT NULL DEFAULT 0 COMMENT 'v0.0.19 建卷时从班级题库随机抽取的题数'", 'shuffle_options');
-  await addCol('integration_exam_attempt', 'attempt_no', "INT NOT NULL DEFAULT 1 COMMENT '当前第几次作答'", 'user_id');
-  // v0.0.21 迁移：题库与题目快照支持知识点；错题掌握状态表由上方自动建表
-  await addCol('integration_question', 'knowledge_point', "VARCHAR(40) NOT NULL DEFAULT '' COMMENT '知识点（v0.0.21）'", 'analysis');
-  // v0.0.30 迁移：题库难度标注（旧题默认 medium）
-  await addCol('integration_question', 'difficulty', "VARCHAR(12) NOT NULL DEFAULT 'medium' COMMENT '难度：easy / medium / hard（v0.0.30）'", 'knowledge_point');
-  const mAtPrec = await q1("SELECT DATETIME_PRECISION AS p FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='integration_wrong_mastery' AND COLUMN_NAME='mastered_at'");
-  if (mAtPrec && Number(mAtPrec.p || 0) < 3) await pool.query('ALTER TABLE integration_wrong_mastery MODIFY COLUMN mastered_at DATETIME(3) NULL');
-  const hasExamSubId = await hasCol('integration_exam_submission', 'id');
-  if (!hasExamSubId) {
-    await pool.query("ALTER TABLE integration_exam_submission ADD COLUMN id INT UNSIGNED NOT NULL AUTO_INCREMENT UNIQUE FIRST");
-    await addCol('integration_exam_submission', 'attempt_no', "INT NOT NULL DEFAULT 1 COMMENT '第几次作答'", 'exam_id');
-    await pool.query('ALTER TABLE integration_exam_submission DROP PRIMARY KEY, ADD PRIMARY KEY (id), ADD UNIQUE KEY uk_exam_user_attempt (exam_id, user_id, attempt_no)');
-    const extraIdIdx = await q1("SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='integration_exam_submission' AND INDEX_NAME='id'");
-    if (extraIdIdx) await pool.query('ALTER TABLE integration_exam_submission DROP INDEX id');
-  } else {
-    await addCol('integration_exam_submission', 'attempt_no', "INT NOT NULL DEFAULT 1 COMMENT '第几次作答'", 'exam_id');
-    const hasUk = await q1("SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='integration_exam_submission' AND INDEX_NAME='uk_exam_user_attempt'");
-    if (!hasUk) await pool.query('ALTER TABLE integration_exam_submission ADD UNIQUE KEY uk_exam_user_attempt (exam_id, user_id, attempt_no)');
-  }
-  // 旧单次答卷回填为第 1 次作答记录（靠唯一键幂等，可重复执行）
-  await pool.query(
-    `INSERT IGNORE INTO integration_quiz_attempt (quiz_id, user_id, attempt_no, answers, score, correct_count, total_count, submitted_at)
-     SELECT quiz_id, user_id, 1, answers, score, correct_count, total_count, submitted_at FROM integration_quiz_submission`
-  );
 }
 
 async function addEvent({ userId, role = 'student', classId = null, courseId = null, eventType, payload = null }) {
@@ -642,8 +607,8 @@ async function getCourseHours(courseId, userId = null) {
 }
 
 async function isTaskPointDone(userId, tp) {
-  const sourceId = tp.source_id ?? tp.sourceId;
-  const courseId = tp.course_id ?? tp.courseId;
+  const sourceId = tp.sourceId;
+  const courseId = tp.courseId;
   if (tp.source === 'playedu_hour') {
     const r = await q1(
       'SELECT is_finished FROM user_course_hour_records WHERE user_id=? AND hour_id=? AND course_id=? ORDER BY id DESC LIMIT 1',
@@ -1567,15 +1532,17 @@ async function listClassTaskPoints(classId, userId = null) {
   const rows = await q('SELECT * FROM integration_task_point WHERE class_id=? ORDER BY course_id, id', [classId]);
   const out = [];
   for (const tp of rows) {
-    out.push({
+    const item = {
       id: tp.id,
       classId: tp.class_id,
       courseId: tp.course_id,
       source: tp.source,
       sourceId: tp.source_id,
       title: tp.title,
-      done: userId == null ? null : await isTaskPointDone(userId, tp),
-    });
+      done: null,
+    };
+    if (userId != null) item.done = await isTaskPointDone(userId, item);
+    out.push(item);
   }
   return out;
 }
@@ -2129,7 +2096,7 @@ app.get('/api/me', (req, res) => {
 
 app.get('/api/health', asyncH(async (req, res) => {
   const r = await q1('SELECT COUNT(*) AS n FROM integration_class');
-  res.json({ ok: true, service: 'integration-hub', version: HUB_VERSION, classes: r ? r.n : 0, codeSandbox: availableCodeLanguages(), time: new Date().toISOString() });
+  res.json({ ok: true, service: 'integration-hub', version: HUB_VERSION, schemaVersion: SCHEMA_VERSION, classes: r ? r.n : 0, codeSandbox: availableCodeLanguages(), time: new Date().toISOString() });
 }));
 
 // v0.0.28 代码沙箱支持的语言与当前服务器可用性
@@ -2479,13 +2446,9 @@ app.post('/api/student/events', auth('student'), asyncH(async (req, res) => {
 }));
 
 async function loadQuizAttempts(quizId, userId) {
-  let rows = await q(
+  const rows = await q(
     'SELECT attempt_no, answers, score, correct_count, total_count, submitted_at FROM integration_quiz_attempt WHERE quiz_id=? AND user_id=? ORDER BY attempt_no ASC',
     [quizId, userId]);
-  if (!rows.length) {
-    const legacy = await q1('SELECT answers, score, correct_count, total_count, submitted_at FROM integration_quiz_submission WHERE quiz_id=? AND user_id=?', [quizId, userId]);
-    if (legacy) rows = [{ ...legacy, attempt_no: 1 }];
-  }
   return rows.map((a) => {
     const ans = typeof a.answers === 'string' ? safeJson(a.answers) : a.answers;
     return {
@@ -4607,18 +4570,10 @@ app.post('/api/teacher/exams/:id/grade', auth('teacher'), asyncH(async (req, res
   const subjectiveQs = questions.filter((qq) => isManualExamQuestion(qq));
   if (!subjectiveQs.length) return res.status(400).json({ error: '本场考试没有需要人工阅卷的题目' });
   const attemptId = Number(req.body?.attemptId || 0);
-  const userId = Number(req.body?.userId || 0);
-  if (!attemptId && !userId) return res.status(400).json({ error: '缺少作答记录' });
+  if (!Number.isInteger(attemptId) || attemptId <= 0) return res.status(400).json({ error: '缺少作答记录 attemptId' });
   const scores = req.body?.scores && typeof req.body.scores === 'object' ? req.body.scores : {};
-  let sub;
-  if (attemptId) {
-    sub = await q1('SELECT * FROM integration_exam_submission WHERE id=? AND exam_id=?', [attemptId, row.id]);
-  } else {
-    sub = await q1(
-      'SELECT * FROM integration_exam_submission WHERE exam_id=? AND user_id=? ORDER BY pending_grade DESC, attempt_no DESC, id DESC LIMIT 1',
-      [row.id, userId]);
-  }
-  if (!sub) return res.status(404).json({ error: '该学员尚未提交本场考试' });
+  const sub = await q1('SELECT * FROM integration_exam_submission WHERE id=? AND exam_id=?', [attemptId, row.id]);
+  if (!sub) return res.status(404).json({ error: '作答记录不存在或不属于本场考试' });
   const subUserId = Number(sub.user_id);
   const attemptNo = Number(sub.attempt_no || 1);
   const detail = (typeof sub.detail_json === 'string' ? safeJson(sub.detail_json) : sub.detail_json) || {};
@@ -6806,13 +6761,16 @@ app.post('/api/assistant/conversations/:id/messages', auth(), asyncH(async (req,
   if (!res.writableEnded) res.end();
 }));
 
-// ---- 静态前端 ----
+// ---- 静态前端（仅支持全新的 hash 路由入口 /）----
+app.use('/api', (req, res) => res.status(404).json({ error: '接口不存在' }));
 const WEB_DIR = path.join(__dirname, '..', '..', 'web');
 app.use(express.static(WEB_DIR, { index: 'index.html', maxAge: 0 }));
-app.get(['/', '/login', '/student', '/teacher', '/assistant', '/class/*'], (req, res) => res.sendFile(path.join(WEB_DIR, 'index.html')));
+app.get('/', (req, res) => res.sendFile(path.join(WEB_DIR, 'index.html')));
 
 app.use((err, req, res, next) => {
   if (res.headersSent) return next(err);
+  if (err && err.type === 'entity.parse.failed') return res.status(400).json({ error: '请求内容不是合法的 JSON' });
+  if (err && err.type === 'entity.too.large') return res.status(413).json({ error: '请求内容过大' });
   const status = Number(err && err.status) || 500;
   if (status >= 500) console.error('[hub] error:', err);
   res.status(status).json({ error: status >= 500 ? '服务器内部错误，请稍后重试' : (err.message || '请求不正确') });
@@ -6821,9 +6779,20 @@ app.use((err, req, res, next) => {
 (async () => {
   fs.mkdirSync(UPLOAD_DIR, { recursive: true });
   await ensureSchema();
-  http.createServer(app).listen(PORT, '0.0.0.0', () => {
+  const server = http.createServer(app);
+  server.listen(PORT, '0.0.0.0', () => {
     console.log(`[hub] integration service listening on :${PORT}`);
   });
+  const shutdown = (signal) => {
+    console.log(`[hub] received ${signal}, shutting down...`);
+    server.close(async () => {
+      try { await pool.end(); } catch { /* ignore */ }
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(1), 10000).unref();
+  };
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
 })().catch((e) => {
   console.error('[hub] start failed:', e);
   process.exit(1);
