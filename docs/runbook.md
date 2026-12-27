@@ -366,3 +366,12 @@ v0.3.0 教师首页课程中心改版：教师登录后的首页改为学习通�
 - **WebGL 回退**：`--disable-webgl` 或动态 import 失败时，星图舞台显示 15 个可点击知识点列表（仍可联动详情），控制按钮隐藏；课程中心显示 CSS 发光球回退。
 - **PWA**：Service Worker 缓存 `studyflow-v0.8.0-1`，预缓存 `/star-map.js`、`/vendor/three.module.min.js`、`/assets/nebula-bg.webp`。
 - **验收与文档**：`docs/v080-3d-star-map-observatory.md`；线上 `GET /api/health` 应返回 `0.8.0` / `schemaVersion 1`；headless Playwright 需加 `--enable-webgl --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader`（真实浏览器无需）。
+
+### 8.9 v0.9.0 深度学习交互可视化实验室
+
+- **模块**：`integration/web/dl-viz.js`（导出 `DL_LABS`、`mountDeepLearningViz`、`disposeDeepViz`），无外部依赖；样式在 `app.css` 的 `v0.9.0` 区块。
+- **入口**：深度课课时阅读器 `#/learn/deep-learning/<0-6>` 标题下方「交互可视化实验室」卡；课程详情页 `#/learn/deep-learning` 的「7 个可以动手拖的实验」入口条。
+- **7 个实验**：01 神经元与激活函数 / 02 损失函数与反向传播 / 03 优化器对比 / 04 CNN 卷积实验室 / 05 注意力热力图 / 06 训练循环模拟器 / 07 混淆矩阵与阈值（详见 `docs/v090-dl-visual-labs.md`）。
+- **清理**：路由切换 / 课时重绘时自动 `disposeDeepViz()` 清 interval / timeout / RAF / window 监听；新增可视化时务必用 `baseHelpers` 注册。
+- **PWA**：Service Worker 缓存 `studyflow-v0.9.0-1`，PRECACHE 含 `/dl-viz.js`。
+- **验收与文档**：`docs/v090-dl-visual-labs.md`；线上 `GET /api/health` 应返回 `0.9.0`；公网 Playwright 50/50。

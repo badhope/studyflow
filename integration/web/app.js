@@ -2,6 +2,7 @@
 import { createParser as createSseParser } from './vendor/eventsource-parser/index.js';
 import { BUILTIN_COURSES } from './builtin-courses.js';
 import { mountKnowledgeStarMap, mountHeroOrb, disposeStarMaps } from './star-map.js';
+import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
 (() => {
   'use strict';
   if (window.dayjs && window.dayjs_plugin_utc) window.dayjs.extend(window.dayjs_plugin_utc);
@@ -1199,8 +1200,8 @@ import { mountKnowledgeStarMap, mountHeroOrb, disposeStarMaps } from './star-map
           <div class="obs-hero-copy">
             <div class="obs-eyebrow">学习不通 · 知识星图课程中心</div>
             <h1>深度学习核心课<br><span>从感知机到 Transformer</span></h1>
-            <p class="obs-sub">在 3D 知识星图中探索 7 节核心课与 15 个知识点：从感知机、反向传播到 CNN、Transformer 与 PyTorch 实战。每节配代码、要点与即时自测，学完点亮你的星图。</p>
-            <div class="obs-hero-meta"><span>7 节核心课</span><b>·</b><span>15 个知识点</span><b>·</b><span>18 条知识连线</span></div>
+            <p class="obs-sub">在 3D 知识星图中探索 7 节核心课与 15 个知识点：从感知机、反向传播到 CNN、Transformer 与 PyTorch 实战。每节配代码、要点、交互可视化实验与即时自测，学完点亮你的星图。</p>
+            <div class="obs-hero-meta"><span>7 节核心课</span><b>·</b><span>15 个知识点</span><b>·</b><span>7 个交互可视化</span><b>·</b><span>18 条知识连线</span></div>
             <div class="obs-hero-actions">
               <a class="obs-btn primary lg" href="#/learn/${deep.id}">进入知识星图 →</a>
               <a class="obs-btn ghost lg" href="#/learn/${deep.id}/0">开始第 1 课 →</a>
@@ -1226,7 +1227,7 @@ import { mountKnowledgeStarMap, mountHeroOrb, disposeStarMaps } from './star-map
                   <span class="obs-course-orb tone-${ci % 3}"><i></i></span>
                   <span class="obs-course-main">
                     <b>${esc(c.title)}${c.featured ? '<em>核心课程</em>' : ''}</b>
-                    <small>${c.graph ? `7 节 · ${c.graph.nodes.length} 个知识点 · ${c.graph.edges.length} 条知识连线` : `${esc(c.tag)} · ${c.lessons.length} 节 · 约 ${c.minutes} 分钟`}</small>
+                    <small>${c.graph ? `7 节 · ${c.graph.nodes.length} 个知识点 · 7 个交互可视化 · ${c.graph.edges.length} 条知识连线` : `${esc(c.tag)} · ${c.lessons.length} 节 · 约 ${c.minutes} 分钟`}</small>
                     <span class="obs-course-progress"><span class="bar"><i style="width:${pct}%"></i></span><em>${done} / ${c.lessons.length} 节</em></span>
                   </span>
                   <span class="obs-course-go">${done ? '继续 →' : '开始 →'}</span>
@@ -1288,6 +1289,7 @@ import { mountKnowledgeStarMap, mountHeroOrb, disposeStarMaps } from './star-map
             <div class="obs-eyebrow">${esc(course.tag)} · ${esc(course.level)} · 约 ${course.minutes} 分钟</div>
             <h1>${esc(course.title)}</h1>
             <p class="obs-sub">${esc(course.subtitle)}</p>
+            ${course.id === 'deep-learning' ? `<div class="obs-hero-meta obs-course-meta"><span>7 节核心课</span><b>·</b><span>15 个知识点</span><b>·</b><span>7 个交互可视化</span><b>·</b><span>18 条知识连线</span></div>` : ''}
           </div>
           <div class="obs-course-actions">
             <a class="obs-btn primary" id="learn-continue-btn" href="#/learn/${course.id}/${startIdx}">${done.length ? '继续学习 →' : '从第一课开始 →'}</a>
@@ -1320,6 +1322,20 @@ import { mountKnowledgeStarMap, mountHeroOrb, disposeStarMaps } from './star-map
           <button type="button" data-star-action="reset">⌖ 重置视角</button>
         </div>
         <p class="star-hint">拖动旋转 · 滚轮 / 双指缩放 · 点击节点查看知识点 · 共 ${graph.nodes.length} 个知识点 / ${(graph.edges || []).length} 条先修关联</p>` : ''}
+        ${course.id === 'deep-learning' ? `<section class="obs-viz-strip-section" id="learn-viz-strip">
+          <div class="obs-section-head">
+            <div><div class="obs-eyebrow">交互可视化实验室</div><h2>7 个可以动手拖的实验</h2></div>
+            <span class="obs-count">每节课内嵌 · 点卡片直达对应课时</span>
+          </div>
+          <div class="obs-viz-strip">
+            ${DL_LABS.map((lab, i) => `<a class="obs-viz-card obs-glass" href="#/learn/deep-learning/${i}">
+              <span class="obs-viz-num">0${i + 1}</span>
+              <b>${esc(lab.title)}</b>
+              <small>${esc(lab.short)}</small>
+              <em>去实验室 →</em>
+            </a>`).join('')}
+          </div>
+        </section>` : ''}
         <section class="obs-lesson-section">
           <div class="obs-section-head">
             <div><div class="obs-eyebrow">课程目录</div><h2>${course.lessons.length} 节核心内容</h2></div>
@@ -1328,7 +1344,7 @@ import { mountKnowledgeStarMap, mountHeroOrb, disposeStarMaps } from './star-map
           <div class="obs-lesson-list">
             ${course.lessons.map((l, i) => `<a class="obs-lesson-row${doneSet.has(i) ? ' done' : ''}" href="#/learn/${course.id}/${i}">
               <span class="obs-lesson-num">${doneSet.has(i) ? '✓' : pad(i + 1)}</span>
-              <span class="obs-lesson-main"><b>第 ${i + 1} 课 · ${esc(l.title)}</b><small>${esc(l.intro)}</small></span>
+              <span class="obs-lesson-main"><b>第 ${i + 1} 课 · ${esc(l.title)}${course.id === 'deep-learning' && DL_LABS[i] ? '<em class="obs-lab-tag">交互实验</em>' : ''}</b><small>${esc(l.intro)}</small></span>
               <span class="obs-lesson-meta">${l.minutes} 分钟${doneSet.has(i) ? ' · 已学完' : ''} <i>→</i></span>
             </a>`).join('')}
           </div>
@@ -1385,6 +1401,7 @@ import { mountKnowledgeStarMap, mountHeroOrb, disposeStarMaps } from './star-map
     const lesson = course.lessons[idx];
     if (!lesson) return renderLearnCourse(course);
     disposeStarMaps();
+    disposeDeepViz();
     setObsTheme(true);
     markLessonVisited(course.id, idx);
     const done = courseDoneIndexes(course);
@@ -1404,6 +1421,13 @@ import { mountKnowledgeStarMap, mountHeroOrb, disposeStarMaps } from './star-map
           <p class="sub">${esc(lesson.intro)}</p>
           ${renderLearnNodeChips(course, lesson, idx)}
         </header>
+        ${course.id === 'deep-learning' && DL_LABS[idx] ? `<section class="obs-glass dl-viz-section" id="lesson-viz" aria-label="交互可视化实验室">
+          <div class="dl-viz-head">
+            <div><div class="obs-eyebrow">交互可视化实验室 · 0${idx + 1}</div><h2>${esc(DL_LABS[idx].title)}</h2><p>${esc(DL_LABS[idx].hint)}</p></div>
+            <span class="dl-viz-badge">可交互</span>
+          </div>
+          <div class="dl-viz-slot" data-dl-viz="${idx}"></div>
+        </section>` : ''}
         <article class="learn-article">
           ${lesson.sections.map((sec) => `<section class="learn-section">
             <h2>${esc(sec.heading)}</h2>
@@ -1436,6 +1460,11 @@ import { mountKnowledgeStarMap, mountHeroOrb, disposeStarMaps } from './star-map
         </div>
       </main>`;
     bindLearnHeader();
+    const vizSlot = $('.dl-viz-slot[data-dl-viz]', appEl);
+    if (vizSlot) {
+      const mounted = mountDeepLearningViz(vizSlot, idx);
+      state.deepViz = mounted;
+    }
 
     // 自测：答对高亮，答错提示再想想，并显示解析
     let solved = 0;
@@ -1491,6 +1520,7 @@ import { mountKnowledgeStarMap, mountHeroOrb, disposeStarMaps } from './star-map
       window.scrollTo(0, 0);
     }
     disposeStarMaps();
+    disposeDeepViz();
     if (!courseId) { renderLearnHome(); return; }
     const course = BUILTIN_COURSES.find((c) => c.id === courseId);
     if (!course) {
@@ -7612,6 +7642,7 @@ import { mountKnowledgeStarMap, mountHeroOrb, disposeStarMaps } from './star-map
     clearTimer();
     closeModal();
     disposeStarMaps();
+    disposeDeepViz();
     setObsTheme(false);
     const screenMatch = /^#\/screen\/(\d+)\?key=([A-Za-z0-9]+)/.exec(location.hash || '');
     if (screenMatch) return renderScreen(Number(screenMatch[1]), screenMatch[2]);
