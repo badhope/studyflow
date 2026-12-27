@@ -31,6 +31,10 @@ const { getPreciseDistance } = require('geolib');
 const { createParser: createSseParser } = require('eventsource-parser');
 const { stringify: csvStringify } = require('csv-stringify/sync');
 const { CODE_LANGUAGES, CODE_LIMITS, availableCodeLanguages, languageAvailable, runCodeSandbox } = require('./code-sandbox');
+const {
+  DEFAULT_COURSE_ID, GUIDANCE_MODES, normalizeTutorConfig, validateTutorConfigInput, rowToTutorConfig,
+  getCourse, courseOptions, computeTutorSnapshot, resolveFocus, buildStarterQuestions, buildTutorPromptBlock,
+} = require('./tutor');
 const HUB_VERSION = require('../package.json').version;
 const SCHEMA_VERSION = '1';
 const DEFAULT_SESSION_SECRET = 'studyflow-hub-local-secret-change-me';
@@ -560,6 +564,18 @@ async function ensureSchema() {
       PRIMARY KEY (user_id, course_id),
       KEY idx_builtin_course (course_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·内置课程学习进度（v0.7.0，同步自学员本地进度）'`,
+    `CREATE TABLE IF NOT EXISTS integration_ai_teaching_config (
+      class_id INT UNSIGNED NOT NULL PRIMARY KEY,
+      enabled TINYINT(1) NOT NULL DEFAULT 1,
+      course_id VARCHAR(64) NOT NULL DEFAULT 'deep-learning',
+      guidance_mode VARCHAR(20) NOT NULL DEFAULT 'socratic',
+      persona VARCHAR(40) NOT NULL DEFAULT '耐心助教',
+      custom_prompt VARCHAR(800) NOT NULL DEFAULT '',
+      welcome_message VARCHAR(240) NOT NULL DEFAULT '',
+      starter_questions_json TEXT NULL,
+      updated_by INT NULL,
+      updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·教师为班级配置的 AI 学习导师（v0.11.0）'`,
     `CREATE TABLE IF NOT EXISTS integration_schema_meta (
       k VARCHAR(32) NOT NULL PRIMARY KEY,
       v VARCHAR(64) NOT NULL,
@@ -6745,7 +6761,7 @@ async function executeTeacherAiAction(row, user) {
   throw new HttpError(400, '不支持的动作类型');
 }
 
-async function buildStudentAssistantContext(user, requestedClassId) {
+async function buildStudentAssistantContext(user, requestedClassId, opts = {}) {
   const uid = user.uid;
   const target = await resolveAssistantClass(user, requestedClassId);
   const classes = await q(
@@ -6757,7 +6773,9 @@ async function buildStudentAssistantContext(user, requestedClassId) {
   lines.push(`生成时间：${new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })}`);
   if (!classes.length) {
     lines.push('当前尚未加入任何班级。可提醒学员联系任课教师加入教学班。');
-    return { context: lines.join('\n'), label: '你的学习数据', classId: null, className: '' };
+    const tut = await buildStudentTutorBlock(user, null, opts);
+    if (tut.block) lines.push('', tut.block);
+    return { context: lines.join('\n').slice(0, 13500), label: '你的学习数据', classId: null, className: '' };
   }
   const targetId = target ? Number(target.id) : null;
   const coursesCount = new Set();
@@ -6950,8 +6968,55 @@ async function buildStudentAssistantContext(user, requestedClassId) {
       }).join('；')}`);
     }
   }
-  const context = lines.join('\n').slice(0, 7500);
+  const tut = await buildStudentTutorBlock(user, targetId, opts);
+  if (tut.block) lines.push('', tut.block);
+  const context = lines.join('\n').slice(0, 13500);
   return { context, label: target ? `你的学习数据 · ${ctxText(target.name, 20)}` : '你的学习数据', classId: target ? targetId : null, className: target ? target.name : '' };
+}
+
+async function loadClassTutorConfig(classId) {
+  const row = await q1('SELECT * FROM integration_ai_teaching_config WHERE class_id=?', [Number(classId)]);
+  return rowToTutorConfig(row);
+}
+
+async function resolveStudentTutorScope(user, requestedClassId) {
+  const classes = await q(
+    `SELECT c.id, c.name, c.term FROM integration_class c
+       JOIN integration_class_member m ON m.class_id=c.id AND m.user_id=? ORDER BY c.id DESC`, [user.uid]);
+  let cls = null;
+  if (requestedClassId) {
+    cls = classes.find((c) => Number(c.id) === Number(requestedClassId));
+    if (!cls) throw new HttpError(403, '你不在该班级中');
+  } else {
+    cls = classes[0] || null;
+  }
+  if (!cls) {
+    const config = normalizeTutorConfig({});
+    const course = getCourse(config.courseId);
+    return { cls: null, config, course, snapshot: computeTutorSnapshot(course, null), progressUpdatedAt: null };
+  }
+  const config = await loadClassTutorConfig(cls.id);
+  const course = getCourse(config.courseId);
+  const row = await q1(
+    'SELECT progress_json, updated_at FROM integration_builtin_progress WHERE user_id=? AND course_id=?',
+    [user.uid, course.id]);
+  let parsed = {};
+  if (row && row.progress_json) {
+    try { parsed = JSON.parse(row.progress_json) || {}; } catch { parsed = {}; }
+  }
+  return {
+    cls, config, course,
+    snapshot: computeTutorSnapshot(course, parsed),
+    progressUpdatedAt: row ? row.updated_at : null,
+  };
+}
+
+async function buildStudentTutorBlock(user, requestedClassId, opts = {}) {
+  const scope = await resolveStudentTutorScope(user, requestedClassId);
+  const block = scope.config.enabled
+    ? buildTutorPromptBlock(scope.config, scope.snapshot, { className: scope.cls ? scope.cls.name : '', focusNode: opts.focusNode || null })
+    : '## AI 学习导师\n- 任课教师暂未启用 AI 学习导师；请按普通课程问答帮助学生，不要声称已按导师模式带学。';
+  return { block, scope };
 }
 
 async function buildTeacherAssistantContext(user, requestedClassId) {
@@ -7024,10 +7089,10 @@ async function buildTeacherAssistantContext(user, requestedClassId) {
   return { context, label: target ? `班级学情 · ${ctxText(target.name, 20)}` : '全部班级学情', classId: target ? targetId : null, className: target ? target.name : '' };
 }
 
-async function buildAssistantContext(user, requestedClassId) {
+async function buildAssistantContext(user, requestedClassId, opts = {}) {
   return user.role === 'teacher'
     ? buildTeacherAssistantContext(user, requestedClassId)
-    : buildStudentAssistantContext(user, requestedClassId);
+    : buildStudentAssistantContext(user, requestedClassId, opts);
 }
 
 const mapAiConversation = (row) => ({
@@ -7057,6 +7122,94 @@ async function getAiConversationOut(id, user) {
 app.get('/api/assistant/status', auth(), asyncH(async (req, res) => {
   const st = await getAiEngineStatus(true);
   res.json({ assistant: { name: ASSISTANT_NAME, engine: 'StudyFlow', ...st } });
+}));
+
+// ---- v0.11.0 AI 学习导师：教师按班级配置、学员按知识图谱与掌握情况逐步带学 ----
+function tutorConfigOut(config, extra = {}) {
+  const course = getCourse(config.courseId);
+  return {
+    ...config,
+    courseTitle: course ? course.title : '',
+    guidanceLabel: (GUIDANCE_MODES[config.guidanceMode] || GUIDANCE_MODES.socratic).label,
+    ...extra,
+  };
+}
+
+app.get('/api/assistant/tutor', auth(), asyncH(async (req, res) => {
+  const user = req.user;
+  const focusNode = typeof req.query.node === 'string' ? req.query.node.slice(0, 32) : null;
+  if (user.role === 'teacher') {
+    const cid = Number(req.query.classId || 0);
+    if (!cid) return res.status(400).json({ error: '请先选择一个班级' });
+    const own = await classOwnedBy(cid, user.uid);
+    if (!own.ok) return res.status(own.status).json({ error: own.msg });
+    const config = await loadClassTutorConfig(cid);
+    const course = getCourse(config.courseId);
+    res.json({
+      role: 'teacher',
+      class: { id: own.cls.id, name: own.cls.name },
+      config: tutorConfigOut(config),
+      course: { id: course.id, title: course.title },
+      snapshot: null,
+      starters: buildStarterQuestions(null, config, null),
+      updatedAt: null,
+    });
+    return;
+  }
+  const scope = await resolveStudentTutorScope(user, req.query.classId || null);
+  const focus = resolveFocus(scope.snapshot, focusNode);
+  res.json({
+    role: 'student',
+    class: scope.cls ? { id: scope.cls.id, name: scope.cls.name } : null,
+    config: tutorConfigOut(scope.config),
+    course: { id: scope.course.id, title: scope.course.title },
+    snapshot: scope.snapshot,
+    starters: buildStarterQuestions(scope.snapshot, scope.config, focus),
+    updatedAt: scope.progressUpdatedAt || null,
+  });
+}));
+
+app.get('/api/teacher/classes/:id/ai-config', auth('teacher'), asyncH(async (req, res) => {
+  const classId = Number(req.params.id);
+  const own = await classOwnedBy(classId, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  const row = await q1('SELECT * FROM integration_ai_teaching_config WHERE class_id=?', [classId]);
+  const config = rowToTutorConfig(row);
+  res.json({
+    class: { id: own.cls.id, name: own.cls.name },
+    config: tutorConfigOut(config, { isDefault: !row, updatedAt: row ? row.updated_at : null }),
+    courseOptions: courseOptions(),
+    guidanceModes: Object.entries(GUIDANCE_MODES).map(([id, v]) => ({ id, ...v })),
+    defaults: tutorConfigOut(normalizeTutorConfig({})),
+  });
+}));
+
+app.put('/api/teacher/classes/:id/ai-config', auth('teacher'), asyncH(async (req, res) => {
+  const classId = Number(req.params.id);
+  const own = await classOwnedBy(classId, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  const checked = validateTutorConfigInput(req.body || {});
+  if (checked.error) return res.status(400).json({ error: checked.error });
+  const c = checked.config;
+  await q(
+    `INSERT INTO integration_ai_teaching_config
+       (class_id, enabled, course_id, guidance_mode, persona, custom_prompt, welcome_message, starter_questions_json, updated_by)
+     VALUES (?,?,?,?,?,?,?,?,?)
+     ON DUPLICATE KEY UPDATE
+       enabled=VALUES(enabled), course_id=VALUES(course_id), guidance_mode=VALUES(guidance_mode),
+       persona=VALUES(persona), custom_prompt=VALUES(custom_prompt), welcome_message=VALUES(welcome_message),
+       starter_questions_json=VALUES(starter_questions_json), updated_by=VALUES(updated_by)`,
+    [classId, c.enabled ? 1 : 0, c.courseId, c.guidanceMode, c.persona, c.customPrompt, c.welcomeMessage,
+      JSON.stringify(c.starterQuestions), req.user.uid]);
+  const row = await q1('SELECT * FROM integration_ai_teaching_config WHERE class_id=?', [classId]);
+  const saved = rowToTutorConfig(row);
+  res.json({
+    ok: true,
+    class: { id: own.cls.id, name: own.cls.name },
+    config: tutorConfigOut(saved, { isDefault: false, updatedAt: row ? row.updated_at : null }),
+    courseOptions: courseOptions(),
+    guidanceModes: Object.entries(GUIDANCE_MODES).map(([id, v]) => ({ id, ...v })),
+  });
 }));
 
 app.get('/api/assistant/conversations', auth(), asyncH(async (req, res) => {
@@ -7183,7 +7336,7 @@ app.post('/api/assistant/conversations/:id/messages', auth(), asyncH(async (req,
   if (!message) return res.status(400).json({ error: '请输入问题' });
   if (message.length > 4000) return res.status(400).json({ error: '单条提问请控制在 4000 字以内' });
   const requestedClass = Object.prototype.hasOwnProperty.call(req.body || {}, 'classId') ? req.body.classId : conv.class_id;
-  const built = await buildAssistantContext(user, requestedClass);
+  const built = await buildAssistantContext(user, requestedClass, { focusNode: typeof req.body?.focusNode === 'string' ? req.body.focusNode.slice(0, 32) : null });
   const prior = await q(
     'SELECT role, content FROM integration_ai_message WHERE conversation_id=? ORDER BY id DESC LIMIT 12', [conv.id]);
   const history = prior.reverse()

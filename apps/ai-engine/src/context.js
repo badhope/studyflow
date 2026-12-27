@@ -3,7 +3,7 @@
  */
 
 export const MAX_MESSAGE_CHARS = 4000;
-export const MAX_CONTEXT_CHARS = 8000;
+export const MAX_CONTEXT_CHARS = 14000;
 export const MAX_HISTORY_MESSAGES = 20;
 export const MAX_HISTORY_CHARS = 4000;
 

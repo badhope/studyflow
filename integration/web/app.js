@@ -1166,10 +1166,13 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
         if (node) {
           const lesson = course.lessons[node.lesson] || {};
           const rel = getNodeRelations(course, node.id).map((r) => r.name).join('、');
+          const isStudent = state.me && state.me.role === 'student';
           try {
-            sessionStorage.setItem('studyflow_ai_prefill', `我在学习不通的课程「${course.title}」里看知识星图，选中知识点「${node.name}」（第 ${Number(node.lesson) + 1} 课：${lesson.title || ''}，当前${STAR_STATUS_LABEL[lessonNodeState(course, node.lesson, readLearnProgress()[course.id] || {})]}）。它的说明是：${node.desc || ''}；相关知识点：${rel || '无'}。请用通俗的方式讲清这个知识点，并给我 2 道自测题，先别给答案。`);
+            sessionStorage.setItem('studyflow_ai_prefill', isStudent
+              ? `我在学习不通的课程「${course.title}」里看知识图谱，想先补知识点「${node.name}」（第 ${Number(node.lesson) + 1} 课：${lesson.title || ''}）。它的说明是：${node.desc || ''}；相关知识点：${rel || '无'}。请当我的 AI 学习导师，从这个知识点开始一步一步引导我，先问我一个问题看看我哪里没懂，先别直接给完整答案。`
+              : `我在学习不通的课程「${course.title}」里看知识星图，选中知识点「${node.name}」（第 ${Number(node.lesson) + 1} 课：${lesson.title || ''}，当前${STAR_STATUS_LABEL[lessonNodeState(course, node.lesson, readLearnProgress()[course.id] || {})]}）。它的说明是：${node.desc || ''}；相关知识点：${rel || '无'}。请用通俗的方式讲清这个知识点，并给我 2 道自测题，先别给答案。`);
           } catch { /* ignore */ }
-          location.hash = '#/assistant';
+          location.hash = isStudent ? `#/assistant?tutor=1&node=${encodeURIComponent(node.id)}` : '#/assistant';
         }
         return;
       }
@@ -1271,10 +1274,10 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
           </section>
           <aside class="obs-side-stack">
             <section class="obs-ai-panel obs-glass">
-              <div class="obs-ai-head"><span class="obs-ai-seal">助</span><div><div class="obs-eyebrow">AI 助教</div><h2>陪你一起学</h2></div></div>
-              <p>把薄弱知识点、学习顺序、自测题交给 AI 助教；它会结合你的真实学习进度来回答。</p>
+              <div class="obs-ai-head"><span class="obs-ai-seal">导</span><div><div class="obs-eyebrow">AI 学习导师</div><h2>一步步带你补漏</h2></div></div>
+              <p>AI 导师会先看你的知识图谱和真实掌握情况，再按老师配置的带学方式，一次一小步陪你查漏补缺。</p>
               <div class="obs-ai-actions">
-                <button type="button" class="obs-btn ghost" id="obs-ai-plan">制定学习顺序 →</button>
+                <button type="button" class="obs-btn ghost" id="obs-ai-plan">从薄弱点开始带学 →</button>
                 <button type="button" class="obs-btn ghost" id="obs-ai-weak">检查我的薄弱点 →</button>
               </div>
             </section>
@@ -1290,13 +1293,23 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
     bindLearnHeader();
     const plan = $('#obs-ai-plan');
     if (plan) plan.addEventListener('click', () => {
-      try { sessionStorage.setItem('studyflow_ai_prefill', '请帮我安排学习不通的深度学习核心课学习顺序，按 7 节课和 15 个知识点规划每天 20 分钟的节奏，并告诉我每个阶段怎么自测。'); } catch { /* ignore */ }
-      location.hash = '#/assistant';
+      const isStudent = state.me && state.me.role === 'student';
+      try {
+        sessionStorage.setItem('studyflow_ai_prefill', isStudent
+          ? '请结合我的知识图谱和掌握情况，先判断我当前卡在哪里，然后从最薄弱的知识点开始一步一步带我学；每次只讲一小步或问一个问题，先别一次讲完。'
+          : '请帮我安排学习不通的深度学习核心课学习顺序，按 7 节课和 15 个知识点规划每天 20 分钟的节奏，并告诉我每个阶段怎么自测。');
+      } catch { /* ignore */ }
+      location.hash = isStudent ? '#/assistant?tutor=1' : '#/assistant';
     });
     const weak = $('#obs-ai-weak');
     if (weak) weak.addEventListener('click', () => {
-      try { sessionStorage.setItem('studyflow_ai_prefill', '请检查我在学习不通的深度学习核心课学习进度，告诉我最该补的 3 个薄弱知识点和下一步学习建议。'); } catch { /* ignore */ }
-      location.hash = '#/assistant';
+      const isStudent = state.me && state.me.role === 'student';
+      try {
+        sessionStorage.setItem('studyflow_ai_prefill', isStudent
+          ? '请先检查我在学习不通的深度学习核心课学习进度和知识图谱，告诉我最该补的 3 个薄弱知识点，然后从第一个薄弱点开始一步一步带我补。'
+          : '请检查我在学习不通的深度学习核心课学习进度，告诉我最该补的 3 个薄弱知识点和下一步学习建议。');
+      } catch { /* ignore */ }
+      location.hash = isStudent ? '#/assistant?tutor=1' : '#/assistant';
     });
     const orbEl = $('#learn-hero-orb');
     if (orbEl) mountHeroOrb(orbEl).then((ctrl) => { state.heroOrb = ctrl; });
@@ -1385,7 +1398,7 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
         </section>
         <section class="obs-course-foot obs-glass">
           <div><div class="obs-eyebrow">想换个方式学？</div><h2>让 AI 助教陪你把这门课学明白</h2></div>
-          ${state.me ? `<button type="button" class="obs-btn ghost" id="learn-course-ask">让 AI 助教规划学习顺序 →</button>` : `<a class="obs-btn ghost" href="#/">登录后问 AI 助教 →</a>`}
+          ${state.me ? `<button type="button" class="obs-btn ghost" id="learn-course-ask">${state.me.role === 'student' ? '让 AI 导师带我查漏补缺 →' : '让 AI 助教规划学习顺序 →'}</button>` : `<a class="obs-btn ghost" href="#/">登录后让 AI 导师带我学 →</a>`}
         </section>
       </main>`;
     bindLearnHeader();
@@ -1427,8 +1440,13 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
     }
     const ask = $('#learn-course-ask');
     if (ask) ask.addEventListener('click', () => {
-      try { sessionStorage.setItem('studyflow_ai_prefill', `请帮我安排内置课程「${course.title}」的学习顺序，并告诉我每天 20 分钟该怎么学。`); } catch { /* ignore */ }
-      location.hash = '#/assistant';
+      const isStudent = state.me && state.me.role === 'student';
+      try {
+        sessionStorage.setItem('studyflow_ai_prefill', isStudent
+          ? `我在学内置课程「${course.title}」。请当我的 AI 学习导师，结合我的知识图谱和掌握情况找出最该补的知识点，并从第一个薄弱点开始一步一步带我学，先别一次讲完。`
+          : `请帮我安排内置课程「${course.title}」的学习顺序，并告诉我每天 20 分钟该怎么学。`);
+      } catch { /* ignore */ }
+      location.hash = isStudent ? `#/assistant?tutor=1&course=${encodeURIComponent(course.id)}` : '#/assistant';
     });
   }
   function renderLearnLesson(course, idx) {
@@ -1488,7 +1506,7 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
             ${nextIdx == null ? '' : `<a class="obs-btn ghost" href="#/learn/${course.id}/${nextIdx}">下一节 →</a>`}
           </div>
           <div class="learn-reader-main-actions">
-            ${state.me ? `<button type="button" class="obs-btn ghost" id="learn-ask-btn">问 AI 助教这一课 →</button>` : `<a class="obs-btn ghost" href="#/">登录后问 AI 助教 →</a>`}
+            ${state.me ? `<button type="button" class="obs-btn ghost" id="learn-ask-btn">${state.me.role === 'student' ? '让 AI 导师带我这课 →' : '问 AI 助教这一课 →'}</button>` : `<a class="obs-btn ghost" href="#/">登录后让 AI 导师带学 →</a>`}
             <button type="button" class="obs-btn primary${isDone ? ' is-done' : ''}" id="learn-complete-btn" data-lesson-idx="${idx}">${isDone ? '✓ 已学完（点击可取消）' : `学完这一节${nextIdx == null ? '，完成本课' : ''} →`}</button>
           </div>
         </div>
@@ -1529,10 +1547,13 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
     $$('[data-learn-copy]', appEl).forEach((b) => b.addEventListener('click', () => copyText(b.dataset.learnCopy, '代码已复制')));
     const ask = $('#learn-ask-btn');
     if (ask) ask.addEventListener('click', () => {
+      const isStudent = state.me && state.me.role === 'student';
       try {
-        sessionStorage.setItem('studyflow_ai_prefill', `请用更通俗的话帮我复习内置课程「${course.title}」第 ${idx + 1} 课「${lesson.title}」，重点讲：${lesson.keyPoints.join('；')}。最后出 2 道练习题，先别给答案。`);
+        sessionStorage.setItem('studyflow_ai_prefill', isStudent
+          ? `我在学内置课程「${course.title}」第 ${idx + 1} 课「${lesson.title}」，重点是：${lesson.keyPoints.join('；')}。请当我的 AI 学习导师，从这节课开始一步一步引导我，先问我一个最关键的问题看看我哪里没懂，先别直接给完整答案。`
+          : `请用更通俗的话帮我复习内置课程「${course.title}」第 ${idx + 1} 课「${lesson.title}」，重点讲：${lesson.keyPoints.join('；')}。最后出 2 道练习题，先别给答案。`);
       } catch { /* ignore */ }
-      location.hash = '#/assistant';
+      location.hash = isStudent ? `#/assistant?tutor=1&lesson=${idx}` : '#/assistant';
     });
     const completeBtn = $('#learn-complete-btn');
     if (completeBtn) completeBtn.addEventListener('click', () => {
@@ -1706,9 +1727,9 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
     if (aiBtn) aiBtn.addEventListener('click', () => {
       const weakNames = weakNodes.slice(0, 3).map((n) => n.name).join('、') || '无（已全部掌握）';
       try {
-        sessionStorage.setItem('studyflow_ai_prefill', `我在学习不通的深度学习核心课，已学完 ${stats.doneCount}/${stats.totalLessons} 节，自测答对 ${stats.quizCorrect}/${stats.quizTotal} 题，还需要补的知识点：${weakNames}。请帮我制定一个 3 天补弱计划，并先讲清第一个薄弱点。`);
+        sessionStorage.setItem('studyflow_ai_prefill', `我在学习不通的深度学习核心课，已学完 ${stats.doneCount}/${stats.totalLessons} 节，自测答对 ${stats.quizCorrect}/${stats.quizTotal} 题，还需要补的知识点：${weakNames}。请当我的 AI 学习导师，先讲清第一个薄弱点，并一步一步带我补，先别一次讲完。`);
       } catch { /* ignore */ }
-      location.hash = '#/assistant';
+      location.hash = `#/assistant?tutor=1&node=${encodeURIComponent(initialNode.id)}`;
     });
   }
 
@@ -5856,6 +5877,85 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
     });
   }
 
+  // v0.11.0 教师班级 AI 学习导师配置
+  async function initTeacherAiTutorConfig(classId) {
+    const form = $('#ai-tutor-config-form');
+    if (!form) return;
+    const tagEl = $('#ai-tutor-config-tag');
+    const noteEl = $('#ai-tutor-save-note');
+    const saveBtn = $('#ai-tutor-save-btn');
+    const courseSel = $('#ai-tutor-course');
+    const modeSel = $('#ai-tutor-mode');
+    const enabledEl = $('#ai-tutor-enabled');
+    const personaEl = $('#ai-tutor-persona');
+    const promptEl = $('#ai-tutor-prompt');
+    const welcomeEl = $('#ai-tutor-welcome');
+    const startersEl = $('#ai-tutor-starters');
+    const promptCount = $('#ai-tutor-prompt-count');
+    let info = null;
+    const syncCount = () => { if (promptCount && promptEl) promptCount.textContent = `${promptEl.value.length} / 800`; };
+    const fill = (cfg) => {
+      if (!cfg) return;
+      enabledEl.checked = !!cfg.enabled;
+      courseSel.value = cfg.courseId || 'deep-learning';
+      modeSel.value = cfg.guidanceMode || 'socratic';
+      personaEl.value = cfg.persona || '';
+      promptEl.value = cfg.customPrompt || '';
+      welcomeEl.value = cfg.welcomeMessage || '';
+      startersEl.value = (cfg.starterQuestions || []).join('\n');
+      syncCount();
+      if (tagEl) {
+        tagEl.textContent = !cfg.enabled ? '已停用' : (cfg.isDefault ? '默认推荐配置' : '已启用 · ' + (cfg.guidanceLabel || '引导式'));
+        tagEl.className = `tag ${cfg.enabled ? 'teal' : 'grey'}`;
+      }
+      if (noteEl) noteEl.textContent = cfg.isDefault ? '当前使用推荐默认配置，保存后才会写入本班设置' : (cfg.updatedAt ? `上次保存：${fmtDateTime(cfg.updatedAt)}` : '配置已保存');
+    };
+    try {
+      info = await api(`/api/teacher/classes/${classId}/ai-config`);
+    } catch (e) {
+      if (tagEl) tagEl.textContent = '加载失败';
+      if (noteEl) noteEl.textContent = e.message || '加载 AI 导师配置失败';
+      return;
+    }
+    if (courseSel && Array.isArray(info.courseOptions)) {
+      courseSel.innerHTML = info.courseOptions.map((c) => `<option value="${esc(c.id)}">${esc(c.title)}${c.hasCustomGraph ? ` · ${c.nodeCount} 个知识点` : ' · 按课时递进'}</option>`).join('');
+    }
+    fill(info.config);
+    promptEl.addEventListener('input', syncCount);
+    form.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      if (saveBtn) saveBtn.disabled = true;
+      const starters = startersEl.value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+      if (starters.length > 4) { toast('推荐开场问题最多 4 条', 'error'); if (saveBtn) saveBtn.disabled = false; return; }
+      try {
+        const r = await api(`/api/teacher/classes/${classId}/ai-config`, {
+          method: 'PUT',
+          body: {
+            enabled: enabledEl.checked,
+            courseId: courseSel.value,
+            guidanceMode: modeSel.value,
+            persona: personaEl.value.trim(),
+            customPrompt: promptEl.value.trim(),
+            welcomeMessage: welcomeEl.value.trim(),
+            starterQuestions: starters,
+          },
+        });
+        fill(r.config);
+        if (noteEl) noteEl.textContent = '已保存，本班学生打开 AI 助手后会看到新配置';
+        toast('AI 导师配置已保存', 'ok');
+      } catch (e) {
+        toast(e.message || '保存失败', 'error');
+      } finally {
+        if (saveBtn) saveBtn.disabled = false;
+      }
+    });
+    const resetBtn = $('#ai-tutor-reset-btn');
+    if (resetBtn) resetBtn.addEventListener('click', () => {
+      fill(info.defaults || info.config);
+      if (noteEl) noteEl.textContent = '已填入推荐配置，点「保存 AI 导师配置」后生效';
+    });
+  }
+
   async function renderTeacherClass(id, params = new URLSearchParams()) {
     clearTimer();
     let d;
@@ -5938,6 +6038,7 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
         </div>
         <div class="hero-actions">
           <a class="btn primary" href="/#/screen/${cls.id}?key=${encodeURIComponent(cls.inviteCode)}" target="_blank" rel="noopener">课堂投屏 ↗</a>
+          <button class="btn" id="ai-config-jump">AI 导师配置</button>
           <button class="btn" id="back-top">返回班级列表</button>
         </div>
       </div>
@@ -5976,6 +6077,63 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
               </div>`).join('')}</div>` : `<div class="risk-ok">✓ 当前没有需要预警的学员</div>`}
             ${(d.reminders || []).length ? `<div class="small muted mt8">最近提醒：${d.reminders.slice(0, 4).map((r) => `${esc(r.name)}（${r.readAt ? '已读' : '未读'}）`).join(' · ')}</div>` : ''}
             <div class="small muted mt8">预警规则：任务点 &lt; 50%、签到 &lt; 50%（至少 2 次签到）、课程进度 &lt; 30% 或零学习时长、已批改考试平均 &lt; 40 分为「重点关注」；任务点 &lt; 80%、签到 &lt; 70%、进度 &lt; 60%、考试平均 &lt; 60 分为「需要关注」。考试平均分按百分制折算，待批改考试暂不计入。<br/>${weightHint}</div>
+          </div>
+
+          <div class="card ai-tutor-config-card" id="ai-tutor-config-card" data-panel-card="learn" data-panel-order="1.5">
+            <div class="card-head">
+              <div>
+                <div class="eyebrow">AI 学习导师</div>
+                <h2>为本班配置 AI 带学方式</h2>
+                <p class="small muted ai-tutor-config-lead">配置后，学生打开 AI 助手时会看到你的带学要求；AI 会先看班级知识图谱和他的掌握情况，再一步一步引导查漏补缺，而不是一口气灌完整章。</p>
+              </div>
+              <span class="tag grey" id="ai-tutor-config-tag">加载中…</span>
+            </div>
+            <form id="ai-tutor-config-form" class="ai-tutor-form">
+              <div class="ai-tutor-form-grid">
+                <label class="ai-tutor-field ai-tutor-switch">
+                  <input type="checkbox" id="ai-tutor-enabled" />
+                  <span><b>启用 AI 学习导师</b><em>关闭后学生仍可普通提问，但不再启用分步带学</em></span>
+                </label>
+                <label class="ai-tutor-field">
+                  <span>带学课程</span>
+                  <select id="ai-tutor-course" class="input small" aria-label="带学课程"><option value="deep-learning">深度学习核心课</option></select>
+                </label>
+                <label class="ai-tutor-field">
+                  <span>带学方式</span>
+                  <select id="ai-tutor-mode" class="input small" aria-label="带学方式">
+                    <option value="socratic">引导式（推荐）· 先问后讲，一步步带</option>
+                    <option value="explain">讲解式 · 先讲清楚，再提一个问题检查</option>
+                    <option value="coach">训练式 · 先用小题诊断，再针对错因练</option>
+                  </select>
+                </label>
+                <label class="ai-tutor-field">
+                  <span>AI 老师的角色 / 口吻</span>
+                  <input id="ai-tutor-persona" class="input small" maxlength="40" placeholder="例如：耐心的 AI 助教、严格的解题教练" />
+                </label>
+              </div>
+              <label class="ai-tutor-field">
+                <span>教学重点与补充要求 <em class="ai-tutor-count" id="ai-tutor-prompt-count">0 / 800</em></span>
+                <textarea id="ai-tutor-prompt" class="input ai-tutor-textarea" maxlength="800" placeholder="例如：先检查反向传播和优化器；多举生活里的例子；每次只问一个问题，等学生回答后再继续；讲到公式时先给直觉。"></textarea>
+              </label>
+              <details class="ai-tutor-more">
+                <summary>更多设置：欢迎语与推荐开场问题</summary>
+                <div class="ai-tutor-more-body">
+                  <label class="ai-tutor-field">
+                    <span>欢迎语（显示在学生 AI 导师顶部）</span>
+                    <textarea id="ai-tutor-welcome" class="input ai-tutor-textarea" maxlength="240" placeholder="留空将使用推荐欢迎语"></textarea>
+                  </label>
+                  <label class="ai-tutor-field">
+                    <span>推荐开场问题 <em class="ai-tutor-count">每行一条，最多 4 条</em></span>
+                    <textarea id="ai-tutor-starters" class="input ai-tutor-textarea" placeholder="例如：&#10;从「反向传播」开始，一步一步带我学&#10;先测测我现在哪里没掌握&#10;用一道小例题帮我理解优化器"></textarea>
+                  </label>
+                </div>
+              </details>
+              <div class="ai-tutor-form-actions">
+                <button class="btn primary" type="submit" id="ai-tutor-save-btn">保存 AI 导师配置</button>
+                <button class="btn" type="button" id="ai-tutor-reset-btn">恢复推荐配置</button>
+                <span class="small muted" id="ai-tutor-save-note"></span>
+              </div>
+            </form>
           </div>
 
           ${weakCardHtml}
@@ -6346,14 +6504,23 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
 
     mountPanelCards();
     const tabStorageKey = 'xt-tab-teacher-' + id;
-    const requestedTab = String(params.get('tab') || '');
+    const focusKey = String(params.get('focus') || '');
+    let requestedTab = String(params.get('tab') || '');
+    if (focusKey === 'ai') requestedTab = 'learn';
     if (['teach', 'interact', 'learn'].includes(requestedTab)) {
       try { sessionStorage.setItem(tabStorageKey, requestedTab); } catch { /* ignore */ }
     }
     setupWorkspaceTabs(tabStorageKey, 'teach');
-    const focusKey = String(params.get('focus') || '');
+    initTeacherAiTutorConfig(id);
+    const aiConfigJump = $('#ai-config-jump');
+    if (aiConfigJump) aiConfigJump.addEventListener('click', () => {
+      const tab = $('.workspace-tab[data-workspace-tab="learn"]');
+      if (tab) tab.click();
+      setTimeout(() => { const c = $('#ai-tutor-config-card'); if (c) c.scrollIntoView({ behavior: 'smooth', block: 'center' }); }, 120);
+    });
     if (focusKey) {
       const targets = {
+        ai: ['#ai-tutor-config-card', ''],
         signin: ['#signin-card', '#signin-title'],
         quiz: ['#quiz-card', '#new-quiz-btn'],
         homework: ['#homework-card', '#new-hw-btn'],
@@ -7042,6 +7209,7 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
   const aiState = {
     roleKey: null, status: null, conversations: [], activeId: null, messages: [],
     classes: [], classId: null, streaming: false, abort: null, meta: null, actionBusy: null,
+    tutor: null, tutorLoading: false, tutorError: '', tutorFocusNode: null, tutorRequestSeq: 0, tutorCollapsed: false,
   };
 
   function aiTimeShort(v) {
@@ -7102,6 +7270,212 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
     return tpl.innerHTML || '<p></p>';
   }
 
+  // v0.11.0 AI 学习导师：知识图谱 SVG、建议起点与带学面板
+  function tutorFocusOf(snapshot, focusId) {
+    if (!snapshot) return null;
+    const node = focusId && Array.isArray(snapshot.nodes) ? snapshot.nodes.find((n) => n.id === focusId) : null;
+    if (node) {
+      return {
+        nodeId: node.id, name: node.name, desc: node.desc, lesson: node.lesson, lessonTitle: node.lessonTitle,
+        state: node.state,
+        reason: node.state === 'mastered' ? '你想复习这个已掌握的知识点，可以快速检查是否真的理解' : '你想先看这个知识点，导师会围绕它引导',
+      };
+    }
+    return snapshot.nextStep || null;
+  }
+  const TUTOR_NODE_SHORT = {
+    n1: '感知机', n2: '激活函数', n3: '损失函数', n4: '反向传播', n5: '学习率',
+    n6: '优化器', n7: '正则化', n8: '卷积池化', n9: 'CNN', n10: 'RNN/LSTM',
+    n11: '注意力', n12: '训练循环', n13: '数据评估', n14: '误差调参', n15: '导出部署',
+  };
+  function tutorShortName(node, max = 6) {
+    const src = node && typeof node === 'object' ? node : { name: node };
+    if (src.id && TUTOR_NODE_SHORT[src.id]) return TUTOR_NODE_SHORT[src.id];
+    const s = String(src.name || '').replace(/\s+/g, ' ').trim();
+    return s.length > max ? `${s.slice(0, max)}…` : s;
+  }
+  function aiTutorGraphHtml(snapshot, focusId) {
+    if (!snapshot || !Array.isArray(snapshot.nodes) || !snapshot.nodes.length) return '';
+    const nodes = snapshot.nodes;
+    const maxLesson = Math.max(...nodes.map((n) => Number(n.lesson) || 0), 0);
+    const maxRow = Math.max(...nodes.map((n) => Number(n.row) || 0), 0);
+    const xOf = (l) => 14 + Number(l || 0) * 101;
+    const yOf = (r) => 26 + Number(r || 0) * 64;
+    const W = Math.max(420, 14 + maxLesson * 101 + 90 + 14);
+    const H = Math.max(150, 26 + maxRow * 64 + 34 + 28);
+    const map = new Map(nodes.map((n) => [n.id, { x: xOf(n.lesson), y: yOf(n.row), w: 90, h: 34 }]));
+    const edgeHtml = (snapshot.edges || []).map((e) => {
+      const a = map.get(e[0]); const b = map.get(e[1]);
+      if (!a || !b) return '';
+      const x1 = a.x + a.w; const y1 = a.y + a.h / 2; const x2 = b.x; const y2 = b.y + b.h / 2;
+      const dx = Math.max(18, Math.abs(x2 - x1) * 0.45);
+      const d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+      return `<path class="ai-tg-edge" d="${d}" marker-end="url(#aiTgArrow)" />`;
+    }).join('');
+    const nodeHtml = nodes.map((n) => {
+      const b = map.get(n.id); if (!b) return '';
+      const isFocus = n.id === focusId || (!focusId && snapshot.nextStep && n.id === snapshot.nextStep.nodeId);
+      return `<g class="ai-tg-node ${esc(n.state)}${isFocus ? ' focus' : ''}" data-tutor-node="${esc(n.id)}" tabindex="0" role="button" aria-label="${esc(`${n.name}，第 ${n.lesson + 1} 课，${n.state === 'mastered' ? '已掌握' : n.state === 'learning' ? '学习中' : '未开始'}，点击聚焦`)}">
+        <title>${esc(`${n.name} · 第 ${n.lesson + 1} 课 · ${n.state === 'mastered' ? '已掌握' : n.state === 'learning' ? '学习中' : '未开始'}`)}</title>
+        <rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="17"></rect>
+        <text x="${b.x + b.w / 2}" y="${b.y + 21}" text-anchor="middle">${esc(tutorShortName(n, 6))}</text>
+      </g>`;
+    }).join('');
+    return `<svg class="ai-tutor-graph-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="课程知识图谱：点击知识点让 AI 导师聚焦">
+      <defs>
+        <marker id="aiTgArrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 0 L 8 4 L 0 8 z" fill="currentColor"></path>
+        </marker>
+      </defs>
+      <g class="ai-tg-edges">${edgeHtml}</g>
+      <g class="ai-tg-nodes">${nodeHtml}</g>
+    </svg>`;
+  }
+  function aiTutorPanelHtml() {
+    if (!state.me || state.me.role !== 'student') return '';
+    if (!aiState.tutor) {
+      if (aiState.tutorError) return `<section class="ai-tutor-panel ai-tutor-panel-msg" id="ai-tutor-panel">暂时没有读到导师配置：${esc(aiState.tutorError)}</section>`;
+      return `<section class="ai-tutor-panel ai-tutor-panel-msg" id="ai-tutor-panel"><span class="ai-tutor-loading-dot"></span>正在结合你的知识图谱和掌握情况…</section>`;
+    }
+    const t = aiState.tutor;
+    const cfg = t.config || {};
+    const snap = t.snapshot;
+    const focus = tutorFocusOf(snap, aiState.tutorFocusNode) || (snap && snap.nextStep) || null;
+    const focusId = focus ? focus.nodeId : null;
+    const cls = t.class && t.class.name ? t.class.name : '';
+    const stateText = (st) => (st === 'mastered' ? '已掌握' : st === 'learning' ? '学习中' : '未开始');
+    const starters = Array.isArray(t.starters) ? t.starters : [];
+    return `<section class="ai-tutor-panel" id="ai-tutor-panel" aria-label="AI 学习导师带学面板">
+      <div class="ai-tutor-head">
+        <div class="ai-tutor-head-copy">
+          <div class="eyebrow">AI 导师带学 · 知识图谱查漏补缺</div>
+          <h2>${esc(t.course?.title || snap?.courseTitle || '课程学习')}</h2>
+          <p>${esc(cfg.welcomeMessage || '我是你的 AI 学习导师。先结合你的知识图谱和掌握情况找准位置，再陪着你一步一步把薄弱点补上。')}</p>
+        </div>
+        <div class="ai-tutor-head-side">
+          <div class="ai-tutor-badges">
+            <span class="tag teal">${esc(cfg.guidanceLabel || '引导式')}</span>
+            ${cfg.persona ? `<span class="tag grey">${esc(cfg.persona)}</span>` : ''}
+            ${cls ? `<span class="tag grey">${esc(cls)} 配置</span>` : ''}
+          </div>
+          ${snap ? `<div class="ai-tutor-head-actions">
+            <button type="button" class="btn small" data-tutor-scroll-chat>开始对话 ↓</button>
+            <button type="button" class="btn small" data-tutor-toggle>${aiState.tutorCollapsed ? '展开知识图谱' : '收起图谱'}</button>
+          </div>` : ''}
+        </div>
+      </div>
+      ${!cfg.enabled ? `<div class="ai-tutor-off">任课老师暂时关闭了 AI 学习导师。你仍然可以在下面正常向 AI 助手提问；老师重新开启后，会恢复按知识图谱分步带学。</div>` : ''}
+      ${snap && aiState.tutorCollapsed ? `<div class="ai-tutor-collapsed-line">
+        <span>已掌握 <b>${snap.masteredCount}/${snap.totalNodes}</b> 个知识点${focus ? ` · 下一步：${esc(focus.name)}` : ''}</span>
+        <button type="button" class="link-btn" data-tutor-toggle>展开知识图谱与建议 →</button>
+      </div>` : ''}
+      ${snap && !aiState.tutorCollapsed ? `<div class="ai-tutor-layout">
+        <div class="ai-tutor-graph-card">
+          <div class="ai-tutor-graph-head">
+            <b>知识图谱</b>
+            <span>已掌握 <b>${snap.masteredCount}</b> / ${snap.totalNodes} 个知识点</span>
+          </div>
+          <div class="ai-tutor-graph-scroll">${aiTutorGraphHtml(snap, focusId)}</div>
+          <div class="ai-tutor-legend">
+            <span><i class="mastered"></i>已掌握</span>
+            <span><i class="learning"></i>学习中</span>
+            <span><i class="todo"></i>未开始</span>
+            <em>点知识点，让导师先讲这里</em>
+          </div>
+          <div class="ai-tutor-swipe-hint">← 左右滑动查看完整图谱 →</div>
+        </div>
+        <div class="ai-tutor-side">
+          <div class="ai-tutor-stats">
+            <div><span>课时进度</span><b>${snap.doneCount}<small> / ${snap.lessonCount} 节</small></b></div>
+            <div><span>自测正确率</span><b>${snap.accuracy}<small>%</small></b></div>
+            <div><span>知识点掌握</span><b>${snap.masteredCount}<small> / ${snap.totalNodes}</small></b></div>
+          </div>
+          ${cfg.enabled && focus ? `<div class="ai-tutor-next">
+            <div class="ai-tutor-next-kicker">${focus.state === 'mastered' ? '复习这个知识点' : '建议从这里开始'}</div>
+            <b>${esc(focus.name)}${focus.lessonTitle ? ` <em>第 ${focus.lesson + 1} 课</em>` : ''}</b>
+            <p>${esc(focus.reason || '结合先修关系，从这里补齐最顺。')}</p>
+            <div class="ai-tutor-next-actions">
+              <button type="button" class="btn primary small" data-tutor-start="${esc(focus.nodeId || '')}">让导师从这一步带我 →</button>
+              <a class="btn small" href="#/learn/${esc(snap.courseId)}/${Number(focus.lesson) || 0}">先看第 ${Number(focus.lesson) + 1} 课</a>
+            </div>
+          </div>` : ''}
+          ${cfg.enabled && starters.length ? `<div class="ai-tutor-starters">
+            <span class="ai-tutor-mini-label">可以直接这样问</span>
+            <div class="ai-tutor-chips">
+              ${starters.map((q) => `<button type="button" class="ai-tutor-chip" data-tutor-prompt="${esc(q)}">${esc(q)}</button>`).join('')}
+            </div>
+          </div>` : ''}
+          ${cfg.enabled && cfg.customPrompt ? `<div class="ai-tutor-focus-note"><b>老师重点</b><p>${esc(cfg.customPrompt)}</p></div>` : ''}
+        </div>
+      </div>` : (!aiState.tutorCollapsed ? `<div class="ai-tutor-empty">这门课暂时没有知识点图谱，导师会按课时顺序带你学。</div>` : '')}
+    </section>`;
+  }
+  function paintAiTutorPanel() {
+    const slot = $('#ai-tutor-slot');
+    if (!slot) return;
+    slot.innerHTML = aiTutorPanelHtml();
+    const panel = $('#ai-tutor-panel');
+    if (!panel) return;
+    const selectNode = (nodeId) => {
+      if (!nodeId) return;
+      aiState.tutorFocusNode = nodeId;
+      paintAiTutorPanel();
+      if (!aiState.messages.length) paintAiThread();
+    };
+    $$('[data-tutor-node]', panel).forEach((el) => {
+      el.addEventListener('click', () => selectNode(el.dataset.tutorNode));
+      el.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); selectNode(el.dataset.tutorNode); } });
+    });
+    $$('[data-tutor-start]', panel).forEach((b) => b.addEventListener('click', () => {
+      const t = aiState.tutor || {};
+      const snap = t.snapshot || {};
+      const focus = tutorFocusOf(snap, b.dataset.tutorStart || aiState.tutorFocusNode);
+      if (!focus) return;
+      aiState.tutorFocusNode = focus.nodeId;
+      paintAiTutorPanel();
+      sendAiMessage(`我准备好了，请从「${focus.name}」开始一步一步引导我。每次只讲一小步或问一个问题，先别直接给完整答案。`);
+      setTimeout(() => {
+        const target = $('#ai-composer') || $('#ai-thread');
+        if (target) target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 160);
+    }));
+    $$('[data-tutor-prompt]', panel).forEach((b) => b.addEventListener('click', () => sendAiMessage(b.dataset.tutorPrompt || '')));
+    $$('[data-tutor-toggle]', panel).forEach((b) => b.addEventListener('click', () => {
+      aiState.tutorCollapsed = !aiState.tutorCollapsed;
+      paintAiTutorPanel();
+    }));
+    $$('[data-tutor-scroll-chat]', panel).forEach((b) => b.addEventListener('click', () => {
+      const target = $('#ai-composer') || $('#ai-thread');
+      if (target) target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      const input = $('#ai-input');
+      if (input) input.focus({ preventScroll: true });
+    }));
+  }
+  async function loadAiTutor(classId) {
+    if (!state.me || state.me.role !== 'student') return;
+    const seq = ++aiState.tutorRequestSeq;
+    aiState.tutorLoading = true;
+    aiState.tutorError = '';
+    paintAiTutorPanel();
+    try {
+      const q = classId ? `?classId=${encodeURIComponent(classId)}` : '';
+      const r = await api(`/api/assistant/tutor${q}`);
+      if (seq !== aiState.tutorRequestSeq) return;
+      aiState.tutor = r;
+      aiState.tutorLoading = false;
+      const ids = new Set((r.snapshot?.nodes || []).map((n) => n.id));
+      if (!aiState.tutorFocusNode || !ids.has(aiState.tutorFocusNode)) aiState.tutorFocusNode = r.snapshot?.nextStep?.nodeId || null;
+      paintAiTutorPanel();
+      if (!aiState.messages.length) paintAiThread();
+    } catch (e) {
+      if (seq !== aiState.tutorRequestSeq) return;
+      aiState.tutorLoading = false;
+      aiState.tutorError = e.message || '加载失败';
+      paintAiTutorPanel();
+      if (!aiState.messages.length) paintAiThread();
+    }
+  }
+
   function aiQuickPrompts() {
     const clsName = (aiState.classes.find((c) => Number(c.id) === Number(aiState.classId)) || {}).name || '';
     if (state.me.role === 'teacher') {
@@ -7111,6 +7485,24 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
         { title: '给预警学员发提醒', desc: '先拟好内容，你确认后再发送', prompt: clsName ? `给「${clsName}」的预警学员发一条学情提醒` : '给预警学员发一条学情提醒' },
         { title: '用题库拟小测草稿', desc: '抽 4 道题，生成未开放的草稿', prompt: clsName ? `帮我用「${clsName}」的班级题库拟一份随堂测验草稿，4 道题，选项乱序，3 次取最高` : '帮我用班级题库拟一份随堂测验草稿，4 道题，选项乱序，3 次取最高' },
       ];
+    }
+    const tutor = aiState.tutor;
+    if (tutor && tutor.snapshot && tutor.config && tutor.config.enabled !== false) {
+      const snap = tutor.snapshot;
+      const focus = tutorFocusOf(snap, aiState.tutorFocusNode);
+      const starters = Array.isArray(tutor.starters) ? tutor.starters.slice(0, 4) : [];
+      const descs = [
+        '导师按先修关系，一次只带你走一小步',
+        '先用一个小问题看看你哪里卡住',
+        '围绕这个知识点看例子或练一题',
+        '把下一步复习安排清楚',
+      ];
+      const prompts = starters.map((prompt, i) => ({
+        title: i === 0 && focus ? `从「${focus.name}」开始` : (prompt.length > 15 ? `${prompt.slice(0, 15)}…` : prompt),
+        desc: descs[i] || '按老师配置的带学方式，陪你一步步查漏补缺',
+        prompt,
+      }));
+      if (prompts.length) return prompts;
     }
     return [
       { title: '今天先做什么', desc: '把待办按紧急程度排一遍', prompt: '帮我排一下今天和这周的待办，按紧急程度列出，并告诉我先做哪一件。' },
@@ -7123,13 +7515,18 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
   function aiWelcomeHtml() {
     const prompts = aiQuickPrompts();
     const clsName = (aiState.classes.find((c) => Number(c.id) === Number(aiState.classId)) || {}).name || '';
+    const tutor = aiState.tutor;
+    const tutorOn = state.me.role === 'student' && tutor && tutor.config && tutor.config.enabled !== false && tutor.snapshot;
     const who = state.me.role === 'teacher' && state.me.name === '超级管理员' ? '老师' : state.me.name;
-    return `<div class="ai-welcome">
-      <div class="ai-welcome-mark">问</div>
-      <h2>${greeting()}，${esc(who)}。今天想先解决哪件事？</h2>
+    const tutorLead = tutorOn
+      ? `我会按老师配置的「${esc(tutor.config.guidanceLabel || '引导式')}」方式，结合你的知识图谱（已掌握 ${tutor.snapshot.masteredCount}/${tutor.snapshot.totalNodes} 个知识点）和真实掌握情况，一次只推进一小步。你可以直接回答我的问题，也可以说“我卡住了”。`
+      : '我会读你的课程进度、任务点、作业、测验与考试记录，帮你把下一步排清楚；讲题时只讲思路，不替你交答案。';
+    return `<div class="ai-welcome${tutorOn ? ' ai-welcome-tutor' : ''}">
+      <div class="ai-welcome-mark">${tutorOn ? '导' : '问'}</div>
+      <h2>${tutorOn ? `${greeting()}，${esc(who)}。${esc(tutor.config.persona || 'AI 导师')}从现在开始陪你带学。` : `${greeting()}，${esc(who)}。今天想先解决哪件事？`}</h2>
       <p class="ai-welcome-lead">${state.me.role === 'teacher'
         ? '我会读你所带班级的实时学情：预警、待批改、测验掌握情况，再给出今天就能做的动作。所有写操作都会先出方案，等你点确认才执行。'
-        : '我会读你的课程进度、任务点、作业、测验与考试记录，帮你把下一步排清楚；讲题时只讲思路，不替你交答案。'}</p>
+        : tutorLead}</p>
       ${state.me.role === 'teacher' ? `<details class="ai-welcome-more">
         <summary>查看评语模板与编程题出题格式</summary>
         <div class="ai-welcome-examples">
@@ -7371,6 +7768,7 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
       aiState.classId = d.conversation.classId || null;
       aiState.meta = null;
       syncAiClassSelect();
+      if (state.me.role === 'student') loadAiTutor(aiState.classId);
       paintAiThread();
       paintAiConversations();
     } catch (e) { toast(e.message, 'error'); }
@@ -7413,6 +7811,7 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
       } catch (e) { toast(e.message, 'error'); }
     }
     paintAiScopeNote();
+    if (state.me.role === 'student') loadAiTutor(aiState.classId);
     if (!aiState.messages.length) paintAiThread();
   }
 
@@ -7443,7 +7842,7 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
       const res = await fetch(`/api/assistant/conversations/${convId}/messages`, {
         method: 'POST', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message, classId: aiState.classId }),
+        body: JSON.stringify({ message, classId: aiState.classId, focusNode: aiState.tutorFocusNode || undefined }),
         signal: ac.signal,
       });
       if (!res.ok) {
@@ -7541,14 +7940,17 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
 
   function paintAssistantShell() {
     const st = aiState.status || {};
+    const isStudent = state.me.role === 'student';
     appEl.innerHTML = `
     ${topbar()}
-    <main class="page assistant-page">
+    <main class="page assistant-page${isStudent ? ' assistant-page-tutor' : ''}">
       <div class="assistant-head">
         <div>
-          <div class="eyebrow">AI 助手 · StudyFlow 引擎</div>
-          <h1>学习不通 AI 助手</h1>
-          <p class="sub">课程、作业、测验和学情，都可以从这里问起。回答会结合你当前能看到的数据。</p>
+          <div class="eyebrow">${isStudent ? 'AI 学习导师 · StudyFlow 引擎' : 'AI 助手 · StudyFlow 引擎'}</div>
+          <h1>${isStudent ? 'AI 学习导师' : '学习不通 AI 助手'}</h1>
+          <p class="sub">${isStudent
+            ? '结合你的知识图谱和真实掌握情况，按老师配置的带学方式，一次一小步查漏补缺；课程、作业、测验问题也可以直接问。'
+            : '课程、作业、测验和学情，都可以从这里问起。回答会结合你当前能看到的数据。'}</p>
         </div>
         <div class="assistant-head-actions">
           <span id="ai-status-badge" class="ai-status ${st.online === false ? 'offline' : st.mock ? 'mock' : 'online'}"></span>
@@ -7564,6 +7966,7 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
           <div id="ai-conv-list" class="ai-conv-list"></div>
         </aside>
         <section class="assistant-main card">
+          <div id="ai-tutor-slot">${isStudent ? aiTutorPanelHtml() : ''}</div>
           <div class="ai-main-top">
             <div class="ai-scope">
               <label for="ai-class-select">回答范围</label>
@@ -7573,7 +7976,7 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
           </div>
           <div id="ai-thread" class="ai-thread" aria-live="polite"></div>
           <form id="ai-composer" class="ai-composer">
-            <textarea id="ai-input" class="ai-input" rows="2" maxlength="4000" placeholder="问问课程、作业、考试或学情…（Enter 发送，Shift + Enter 换行）"></textarea>
+            <textarea id="ai-input" class="ai-input" rows="2" maxlength="4000" placeholder="${isStudent ? '回答导师的问题，或直接说出你卡住的地方…（Enter 发送，Shift + Enter 换行）' : '问问课程、作业、考试或学情…（Enter 发送，Shift + Enter 换行）'}"></textarea>
             <div class="ai-composer-foot">
               <span class="ai-composer-hint" id="ai-hint">${esc(makeAiScopeHint())}</span>
               <div class="ai-composer-btns">
@@ -7587,6 +7990,7 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
     </main>`;
     bindTopbar();
     paintAiStatus();
+    paintAiTutorPanel();
   }
 
   function bindAiEvents() {
@@ -7613,7 +8017,7 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
     if (n2) n2.addEventListener('click', newAiConversation);
   }
 
-  async function renderAssistant() {
+  async function renderAssistant(params = new URLSearchParams()) {
     clearTimer();
     closeModal();
     window.scrollTo(0, 0);
@@ -7622,8 +8026,14 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
       Object.assign(aiState, {
         roleKey: state.me.role, status: null, conversations: [], activeId: null, messages: [],
         classes: [], classId: null, streaming: false, abort: null, meta: null,
+        tutor: null, tutorLoading: false, tutorError: '', tutorFocusNode: null, tutorRequestSeq: 0, tutorCollapsed: false,
       });
     }
+    const classParam = Number(params.get('classId') || 0) || null;
+    const nodeParam = (params.get('node') || '').slice(0, 32) || null;
+    if (classParam) aiState.classId = classParam;
+    if (nodeParam) aiState.tutorFocusNode = nodeParam;
+    aiState.tutorCollapsed = false;
     appEl.innerHTML = `${topbar()}<main class="page"><div class="card"><div class="empty">正在准备 AI 助手…</div></div></main>`;
     bindTopbar();
     try {
@@ -7636,6 +8046,7 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
       aiState.status = statusRes.assistant;
       aiState.conversations = convRes.conversations || [];
       aiState.classes = (classes.classes || []).map((c) => ({ id: c.id, name: c.name }));
+      if (classParam && aiState.classes.some((c) => Number(c.id) === Number(classParam))) aiState.classId = classParam;
       if (aiState.activeId && !aiState.conversations.some((c) => Number(c.id) === Number(aiState.activeId))) {
         aiState.activeId = null; aiState.messages = [];
       }
@@ -7644,7 +8055,15 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
         const d = await api(`/api/assistant/conversations/${first.id}`);
         aiState.activeId = first.id;
         aiState.messages = d.messages || [];
-        aiState.classId = d.conversation.classId || null;
+        aiState.classId = classParam || d.conversation.classId || null;
+      }
+      if (state.me.role === 'student') {
+        try {
+          const q = aiState.classId ? `?classId=${encodeURIComponent(aiState.classId)}` : '';
+          aiState.tutor = await api(`/api/assistant/tutor${q}`);
+          aiState.tutorError = '';
+          if (!aiState.tutorFocusNode) aiState.tutorFocusNode = aiState.tutor.snapshot?.nextStep?.nodeId || null;
+        } catch (e) { aiState.tutorError = e.message || '加载失败'; }
       }
     } catch (e) {
       if (!state.me) return;
@@ -7689,7 +8108,8 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
     if (learnMatch) return renderLearnPage(learnMatch[1] || '', learnMatch[2] == null ? '' : learnMatch[2]);
     if (!state.me) { renderLogin(); return; }
     if (hash === '#/analysis') return state.me.role === 'teacher' ? renderTeacherAnalysis() : renderStudentAnalysis();
-    if (hash === '#/assistant') return renderAssistant();
+    const aiRoute = /^#\/assistant(?:\?(.*))?$/.exec(hash);
+    if (aiRoute) return renderAssistant(new URLSearchParams(aiRoute[1] || ''));
     const isTeacher = state.me.role === 'teacher';
     if (isTeacher) {
       // 防止把学员本地缓存的 hash 带到教师端
