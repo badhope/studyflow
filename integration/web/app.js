@@ -34,7 +34,19 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
   const pad = (n) => String(n).padStart(2, '0');
-  const setObsTheme = (on) => document.body.classList.toggle('theme-observatory', !!on);
+  const OBS_THEME_KEY = 'studyflow_obs_theme_v1';
+  const getObsThemePref = () => { try { return localStorage.getItem(OBS_THEME_KEY) === 'dark' ? 'dark' : 'light'; } catch { return 'light'; } };
+  const obsThemeToggleLabel = () => (getObsThemePref() === 'dark' ? '☀ 日间' : '☾ 夜间');
+  const setObsTheme = (on) => {
+    const dark = !!on && getObsThemePref() === 'dark';
+    document.body.classList.toggle('theme-observatory', !!on);
+    document.body.classList.toggle('theme-observatory-light', !!(on && !dark));
+    document.body.classList.toggle('theme-observatory-dark', !!(on && dark));
+  };
+  const toggleObsTheme = () => {
+    try { localStorage.setItem(OBS_THEME_KEY, getObsThemePref() === 'dark' ? 'light' : 'dark'); } catch { /* ignore */ }
+    route();
+  };
   // 数据库时间统一按北京时间（+08:00）解析与展示，交给 dayjs；兼容带时区字符串与 Date 兜底
   const parseDate = (s) => {
     if (!s) return null;
@@ -353,6 +365,7 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
         <a class="link-btn" href="#/learn"${location.hash.startsWith('#/learn') ? ' aria-current="page"' : ''}>课程中心</a>
         <a class="link-btn analysis-top-link" href="#/analysis"${location.hash === '#/analysis' ? ' aria-current="page"' : ''}>学习分析</a>
         <a class="link-btn" href="#/resources"${location.hash === '#/resources' ? ' aria-current="page"' : ''}>资源中心</a>
+        <button type="button" class="link-btn obs-theme-toggle" id="obs-theme-toggle" aria-label="切换日间 / 夜间主题">${obsThemeToggleLabel()}</button>
         <a class="link-btn assistant-link" href="#/assistant"${location.hash.startsWith('#/assistant') ? ' aria-current="page"' : ''}><span class="assistant-full">AI 助手</span><span class="assistant-short">AI</span></a>
         <a class="link-btn" href="${esc(state.links.pc)}" target="_blank" rel="noopener">学习端 ↗</a>
         ${isTeacher ? `<a class="link-btn" href="${esc(state.links.admin)}" target="_blank" rel="noopener">管理后台 ↗</a>` : `<a class="link-btn" href="${esc(state.links.exam)}" target="_blank" rel="noopener">考试系统 ↗</a>`}
@@ -362,12 +375,20 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
         </div>
         <button class="link-btn" id="logout-btn">退出</button>
       </div>
-    </header>`;
+    </header>
+    <nav class="obs-mobile-nav obs-mobile-nav-auth" aria-label="移动端快捷导航">
+      <a href="#/learn"${location.hash.startsWith('#/learn') ? ' class="active"' : ''}>课程</a>
+      <a href="#/analysis"${location.hash === '#/analysis' ? ' class="active"' : ''}>分析</a>
+      <a href="#/assistant"${location.hash.startsWith('#/assistant') ? ' class="active"' : ''}>AI 助手</a>
+      <a href="#/resources"${location.hash === '#/resources' ? ' class="active"' : ''}>资源</a>
+    </nav>`;
   }
 
   function bindTopbar() {
     const brand = $('#brand-home');
     if (brand) brand.addEventListener('click', () => { location.hash = state.me.role === 'teacher' ? '#/teacher' : '#/student'; });
+    const themeBtn = $('#obs-theme-toggle');
+    if (themeBtn) themeBtn.addEventListener('click', toggleObsTheme);
     const out = $('#logout-btn');
     if (out) out.addEventListener('click', async () => {
       try { await api('/api/auth/logout', { method: 'POST' }); } catch { /* ignore */ }
@@ -858,7 +879,12 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
           <a class="link-btn" href="#/resources" aria-current="page">资源中心</a>
           <a class="link-btn" href="#/">登录</a>
         </div>
-      </header>`;
+      </header>
+      <nav class="obs-mobile-nav res-mobile-nav" aria-label="移动端快捷导航">
+        <a href="#/learn">课程中心</a>
+        <a href="#/resources" class="active">资源中心</a>
+        <a href="#/">登录</a>
+      </nav>`;
     const totalResources = RESOURCE_CATEGORIES.reduce((n, c) => n + c.items.length, 0);
     appEl.innerHTML = `
       ${header}
@@ -1175,15 +1201,23 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
         <div class="topbar-spacer"></div>
         <a class="link-btn" href="#/learn" aria-current="page">课程中心</a>
         <a class="link-btn" href="#/resources">资源中心</a>
+        <button type="button" class="link-btn obs-theme-toggle" id="obs-theme-toggle" aria-label="切换日间 / 夜间主题">${obsThemeToggleLabel()}</button>
         <a class="link-btn" href="#/">登录</a>
       </div>
-    </header>`;
+    </header>
+    <nav class="obs-mobile-nav" aria-label="移动端快捷导航">
+      <a href="#/learn" class="active">课程中心</a>
+      <a href="#/resources">资源中心</a>
+      <a href="#/">登录</a>
+    </nav>`;
   }
   function learnHeader() { return state.me ? topbar() : learnPublicHeader(); }
   function bindLearnHeader() {
     if (state.me) { bindTopbar(); return; }
     const b = $('#brand-public');
     if (b) b.addEventListener('click', () => { location.hash = '#/'; });
+    const themeBtn = $('#obs-theme-toggle');
+    if (themeBtn) themeBtn.addEventListener('click', toggleObsTheme);
   }
   function renderLearnHome() {
     disposeStarMaps();

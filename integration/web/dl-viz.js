@@ -57,6 +57,7 @@ function baseHelpers(root) {
 function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 function shorten(n, d = 2) { return Number(n).toFixed(d); }
 function prefersReducedMotion() { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); }
+function isLightTheme() { return !!(document.body && document.body.classList.contains('theme-observatory-light')); }
 
 function setupNeuron(root) {
   const { on, cleanup } = baseHelpers(root);
@@ -112,6 +113,9 @@ function setupNeuron(root) {
     meter: root.querySelector('[data-meter]'), formula: root.querySelector('[data-formula]'),
   };
   let act = 'relu';
+  const LIGHT = isLightTheme();
+  const WIRE_POS = LIGHT ? '#0e8f77' : '#4fe3b0';
+  const WIRE_NEG = LIGHT ? '#bd6c12' : '#f2b35c';
   const IN = [
     { id: 'x1', x: 78, y: 108 },
     { id: 'x2', x: 78, y: 230 },
@@ -135,7 +139,7 @@ function setupNeuron(root) {
     const add = (x1, y1, x2, y2, weight, key) => {
       const wAbs = Math.abs(weight);
       const pos = weight >= 0;
-      const stroke = pos ? '#4fe3b0' : '#f2b35c';
+      const stroke = pos ? WIRE_POS : WIRE_NEG;
       const sw = 1.1 + wAbs * 2.4;
       const op = 0.25 + Math.min(0.55, wAbs * 0.45);
       bits.push(`<line class="dv-wire${wAbs > 0.35 ? ' flow' : ''}" data-edge="${key}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${stroke}" stroke-width="${sw}" opacity="${op}" style="stroke-dasharray:${wAbs > 0.35 ? '7 9' : 'none'}"></line>`);
@@ -176,16 +180,16 @@ function setupNeuron(root) {
     val.textContent = kind === 'input' ? shorten(v) : kind === 'out' ? shorten(v, 3) : shorten(v, 2);
     if (kind === 'input') {
       const t = clamp((v + 1) / 2, 0, 1);
-      circle.setAttribute('fill', v >= 0 ? `rgba(79,227,176,${0.12 + t * 0.42})` : `rgba(242,179,92,${0.12 + t * 0.42})`);
-      circle.setAttribute('stroke', v >= 0 ? '#59e6be' : '#f3bd6c');
+      circle.setAttribute('fill', v >= 0 ? (LIGHT ? `rgba(14,143,119,${0.1 + t * 0.34})` : `rgba(79,227,176,${0.12 + t * 0.42})`) : (LIGHT ? `rgba(189,108,18,${0.1 + t * 0.34})` : `rgba(242,179,92,${0.12 + t * 0.42})`));
+      circle.setAttribute('stroke', LIGHT ? (v >= 0 ? '#0e8f77' : '#bd6c12') : (v >= 0 ? '#59e6be' : '#f3bd6c'));
     } else if (kind === 'out') {
       const t = clamp(v, 0, 1);
-      circle.setAttribute('fill', `rgba(79,227,176,${0.16 + t * 0.58})`);
-      circle.setAttribute('stroke', '#7ff5d5');
+      circle.setAttribute('fill', LIGHT ? `rgba(14,143,119,${0.12 + t * 0.42})` : `rgba(79,227,176,${0.16 + t * 0.58})`);
+      circle.setAttribute('stroke', LIGHT ? '#0b7a66' : '#7ff5d5');
     } else {
       const t = clamp(Math.abs(v) / 1.8, 0, 1);
-      circle.setAttribute('fill', v >= 0 ? `rgba(79,227,176,${0.08 + t * 0.35})` : `rgba(242,179,92,${0.08 + t * 0.35})`);
-      circle.setAttribute('stroke', v >= 0 ? 'rgba(108,233,201,.7)' : 'rgba(242,179,92,.75)');
+      circle.setAttribute('fill', v >= 0 ? (LIGHT ? `rgba(14,143,119,${0.08 + t * 0.28})` : `rgba(79,227,176,${0.08 + t * 0.35})`) : (LIGHT ? `rgba(189,108,18,${0.08 + t * 0.28})` : `rgba(242,179,92,${0.08 + t * 0.35})`));
+      circle.setAttribute('stroke', LIGHT ? (v >= 0 ? 'rgba(14,143,119,.62)' : 'rgba(189,108,18,.65)') : (v >= 0 ? 'rgba(108,233,201,.7)' : 'rgba(242,179,92,.75)'));
     }
   }
   function update() {
@@ -438,8 +442,10 @@ function setupOptimizer(root) {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
     // background gradient
+    const LIGHT_OPT = isLightTheme();
     const bg = ctx.createLinearGradient(0, 0, w, h);
-    bg.addColorStop(0, 'rgba(4,26,27,.72)'); bg.addColorStop(1, 'rgba(2,13,18,.86)');
+    if (LIGHT_OPT) { bg.addColorStop(0, 'rgba(252,249,241,.94)'); bg.addColorStop(1, 'rgba(235,246,242,.94)'); }
+    else { bg.addColorStop(0, 'rgba(4,26,27,.72)'); bg.addColorStop(1, 'rgba(2,13,18,.86)'); }
     ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
     // contours
     const levels = [0.12, 0.3, 0.6, 1.0, 1.5, 2.1, 2.9, 3.8, 4.9, 6.2];
@@ -451,15 +457,15 @@ function setupOptimizer(root) {
         const [px, py] = toPx(Math.cos(ang) * rx, Math.sin(ang) * ry, w, h);
         if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
       }
-      ctx.strokeStyle = i % 2 ? 'rgba(113,221,194,.16)' : 'rgba(113,221,194,.09)';
+      ctx.strokeStyle = LIGHT_OPT ? (i % 2 ? 'rgba(16,120,102,.22)' : 'rgba(16,120,102,.11)') : (i % 2 ? 'rgba(113,221,194,.16)' : 'rgba(113,221,194,.09)');
       ctx.lineWidth = 1;
       ctx.stroke();
     });
     // axes
-    ctx.strokeStyle = 'rgba(160,214,204,.18)'; ctx.lineWidth = 1;
+    ctx.strokeStyle = LIGHT_OPT ? 'rgba(20,95,84,.24)' : 'rgba(160,214,204,.18)'; ctx.lineWidth = 1;
     ctx.beginPath(); const [ox, oy] = toPx(0, 0, w, h); ctx.moveTo(ox - 20, oy); ctx.lineTo(ox + 20, oy); ctx.moveTo(ox, oy - 20); ctx.lineTo(ox, oy + 20); ctx.stroke();
     // trajectories
-    const colors = { sgd: '#4fe3b0', momentum: '#f2b35c', adam: '#8ea7d8' };
+    const colors = LIGHT_OPT ? { sgd: '#0e8f77', momentum: '#c47816', adam: '#5476ad' } : { sgd: '#4fe3b0', momentum: '#f2b35c', adam: '#8ea7d8' };
     ['sgd', 'momentum', 'adam'].forEach((key) => {
       const obj = st[key];
       if (obj.hist.length > 1) {
@@ -473,9 +479,9 @@ function setupOptimizer(root) {
     });
     // start marker
     const [sx, sy] = toPx(-2.8, 1.7, w, h);
-    ctx.beginPath(); ctx.arc(sx, sy, 4, 0, Math.PI * 2); ctx.strokeStyle = 'rgba(255,255,255,.65)'; ctx.stroke();
+    ctx.beginPath(); ctx.arc(sx, sy, 4, 0, Math.PI * 2); ctx.strokeStyle = LIGHT_OPT ? 'rgba(28,72,66,.6)' : 'rgba(255,255,255,.65)'; ctx.stroke();
     // labels
-    ctx.fillStyle = 'rgba(190,229,220,.62)'; ctx.font = '12px system-ui, sans-serif';
+    ctx.fillStyle = LIGHT_OPT ? 'rgba(28,72,66,.72)' : 'rgba(190,229,220,.62)'; ctx.font = '12px system-ui, sans-serif';
     ctx.fillText('三维山谷投影：越靠中心损失越小', 14, 20);
   }
   function refreshUI() {
@@ -556,6 +562,7 @@ function setupCNN(root) {
     title: root.querySelector('[data-out="out-title"]'), windowLabel: root.querySelector('[data-out="window-label"]'),
     status: root.querySelector('[data-out="scan-status"]'),
   };
+  const LIGHT_CNN = isLightTheme();
   const kernels = {
     vedge: { label: '竖边缘', k: [[-1, 0, 1], [-1, 0, 1], [-1, 0, 1]] },
     hedge: { label: '横边缘', k: [[-1, -1, -1], [0, 0, 0], [1, 1, 1]] },
@@ -615,7 +622,7 @@ function setupCNN(root) {
     outputGridEl.style.setProperty('--cols', String(size));
     outputGridEl.innerHTML = vals.map((row, r) => row.map((v, c) => {
       const t = Math.min(1, Math.abs(v) / maxAbs);
-      const color = v >= 0 ? `rgba(79,227,176,${0.12 + t * 0.78})` : `rgba(242,179,92,${0.12 + t * 0.78})`;
+      const color = LIGHT_CNN ? (v >= 0 ? `rgba(10,138,114,${0.1 + t * 0.72})` : `rgba(190,112,18,${0.1 + t * 0.72})`) : (v >= 0 ? `rgba(79,227,176,${0.12 + t * 0.78})` : `rgba(242,179,92,${0.12 + t * 0.78})`);
       return `<button type="button" class="dv-cell dv-out-cell" data-outcell="${r},${c}" title="输出 (${r},${c}) = ${shorten(v)}" style="background:${color}">${v.toFixed(1)}</button>`;
     }).join('')).join('');
     out.title.textContent = `输出特征图 ${size}×${size}`;
@@ -869,8 +876,12 @@ function setupTraining(root) {
     const { w, h, dpr } = sizeCanvas();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
+    const LIGHT_TR = isLightTheme();
+    const TR_MAIN = LIGHT_TR ? '#0e8f77' : '#4fe3b0';
+    const TR_VAL = LIGHT_TR ? '#bd6c12' : '#f2b35c';
     const bg = ctx.createLinearGradient(0, 0, w, h);
-    bg.addColorStop(0, 'rgba(4,26,27,.72)'); bg.addColorStop(1, 'rgba(2,13,18,.86)');
+    if (LIGHT_TR) { bg.addColorStop(0, 'rgba(252,249,241,.94)'); bg.addColorStop(1, 'rgba(235,246,242,.94)'); }
+    else { bg.addColorStop(0, 'rgba(4,26,27,.72)'); bg.addColorStop(1, 'rgba(2,13,18,.86)'); }
     ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
     const padL = 52, padR = 20, padT = 24, padB = 34;
     const plotW = w - padL - padR, plotH = h - padT - padB;
@@ -878,7 +889,7 @@ function setupTraining(root) {
     const px = (e) => padL + (e / Math.max(1, epochs)) * plotW;
     const py = (v) => padT + (1 - clamp(v / maxLoss, 0, 1)) * plotH;
     // grid
-    ctx.strokeStyle = 'rgba(130,214,194,.1)'; ctx.fillStyle = 'rgba(190,229,220,.56)'; ctx.font = '11px system-ui, sans-serif'; ctx.lineWidth = 1;
+    ctx.strokeStyle = LIGHT_TR ? 'rgba(16,120,102,.16)' : 'rgba(130,214,194,.1)'; ctx.fillStyle = LIGHT_TR ? 'rgba(28,72,66,.72)' : 'rgba(190,229,220,.56)'; ctx.font = '11px system-ui, sans-serif'; ctx.lineWidth = 1;
     for (let i = 0; i <= 4; i++) {
       const y = padT + (i / 4) * plotH;
       ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + plotW, y); ctx.stroke();
@@ -890,7 +901,7 @@ function setupTraining(root) {
     }
     ctx.textAlign = 'left'; ctx.fillText('Loss', 12, 16); ctx.fillText('Epoch', padL + plotW / 2 - 14, h - 12);
     if (!series.length || cur === 0) {
-      ctx.fillStyle = 'rgba(190,229,220,.48)'; ctx.font = '13px system-ui, sans-serif'; ctx.textAlign = 'center';
+      ctx.fillStyle = LIGHT_TR ? 'rgba(28,72,66,.62)' : 'rgba(190,229,220,.48)'; ctx.font = '13px system-ui, sans-serif'; ctx.textAlign = 'center';
       ctx.fillText('点「开始训练」观察损失曲线', padL + plotW / 2, padT + plotH / 2); ctx.textAlign = 'left';
       return;
     }
@@ -900,20 +911,20 @@ function setupTraining(root) {
       series.slice(0, upto).forEach((s, i) => { const x = px(s.e), y = py(s[key]); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); });
       ctx.strokeStyle = color; ctx.globalAlpha = alpha; ctx.lineWidth = 2.4; ctx.lineJoin = 'round'; ctx.lineCap = 'round'; ctx.stroke(); ctx.globalAlpha = 1;
     };
-    line('train', '#4fe3b0', 0.95, cur);
-    line('val', '#f2b35c', 0.95, cur);
+    line('train', TR_MAIN, 0.95, cur);
+    line('val', TR_VAL, 0.95, cur);
     // current points
     const last = series[Math.min(cur, series.length) - 1];
     if (last) {
-      [['train', '#4fe3b0'], ['val', '#f2b35c']].forEach(([key, color]) => {
+      [['train', TR_MAIN], ['val', TR_VAL]].forEach(([key, color]) => {
         ctx.beginPath(); ctx.arc(px(last.e), py(last[key]), 5, 0, Math.PI * 2);
         ctx.fillStyle = color; ctx.shadowColor = color; ctx.shadowBlur = 12; ctx.fill(); ctx.shadowBlur = 0;
       });
     }
     // legend
     ctx.font = '12px system-ui, sans-serif';
-    ctx.fillStyle = '#4fe3b0'; ctx.fillRect(w - 164, 14, 10, 3); ctx.fillStyle = 'rgba(224,244,237,.8)'; ctx.fillText('训练损失', w - 148, 18);
-    ctx.fillStyle = '#f2b35c'; ctx.fillRect(w - 82, 14, 10, 3); ctx.fillStyle = 'rgba(224,244,237,.8)'; ctx.fillText('验证损失', w - 66, 18);
+    ctx.fillStyle = TR_MAIN; ctx.fillRect(w - 164, 14, 10, 3); ctx.fillStyle = LIGHT_TR ? 'rgba(28,72,66,.8)' : 'rgba(224,244,237,.8)'; ctx.fillText('训练损失', w - 148, 18);
+    ctx.fillStyle = TR_VAL; ctx.fillRect(w - 82, 14, 10, 3); ctx.fillStyle = LIGHT_TR ? 'rgba(28,72,66,.8)' : 'rgba(224,244,237,.8)'; ctx.fillText('验证损失', w - 66, 18);
   }
   function refreshUI() {
     out.epochs.textContent = String(epochs);
