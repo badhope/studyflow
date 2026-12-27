@@ -2,6 +2,8 @@
    - 本地 Three.js r160（vendor/three.module.min.js），无外部网络依赖
    - 读取真实知识图谱节点 / 先修边 / 掌握三态；3D 螺旋晶体星盘、环境反射、发光弧线、
      轨道环、星尘粒子、真实 Raycaster 点击、拖动旋转、滚轮 / 双指缩放、焦点标签与 HTML 兜底 */
+import { buildNodeArchetype, CHAPTER_COLORS, CHAPTER_NAMES } from './tutor-3d-models.js';
+
 const STATUS_LABEL = { mastered: '已掌握', learning: '学习中', todo: '未开始' };
 const STATUS_COLOR = { mastered: 0x0d9478, learning: 0xdb8312, todo: 0x607fa6 };
 const STATUS_EDGE = { mastered: 0x2f8d7f, learning: 0x7a6a52, todo: 0x6e849b };
@@ -204,55 +206,48 @@ export async function mountTutorConstellation(container, opts = {}) {
 
   const nodeVisuals = [];
   const nodeMap = new Map();
+  const pickMeshes = [];
   for (const node of ordered) {
     const state = node.state || 'todo';
     const colorHex = STATUS_COLOR[state] || STATUS_COLOR.todo;
+    const lesson = Number(node.lesson) || 0;
     const r = 0.235 + Math.min(0.07, (degree[node.id] || 1) * 0.012) + (state === 'mastered' ? 0.04 : state === 'learning' ? 0.028 : 0);
     const basePos = posMap.get(node.id);
-    const mesh = new THREE.Mesh(
-      new THREE.IcosahedronGeometry(r, 0),
-      new THREE.MeshPhysicalMaterial({
-        color: colorHex,
-        emissive: colorHex,
-        emissiveIntensity: state === 'todo' ? 0.28 : state === 'learning' ? 0.46 : 0.36,
-        roughness: 0.17, metalness: 0.3, clearcoat: 1, clearcoatRoughness: 0.05,
-        envMapIntensity: 1.45, flatShading: true,
-      })
-    );
-    mesh.position.copy(basePos);
-    mesh.userData = { nodeId: node.id };
-    root.add(mesh);
+    const model = buildNodeArchetype(THREE, node, {
+      r, state, stateColor: colorHex,
+      chapterColor: CHAPTER_COLORS[lesson % CHAPTER_COLORS.length],
+      glowTex, hash: hashId(node.id),
+    });
+    const group = model.group;
+    group.position.copy(basePos);
+    root.add(group);
+    const core = model.core;
 
-    // 内核微光（让晶体有“能量核心”）
-    const core = new THREE.Mesh(
-      new THREE.SphereGeometry(r * 0.4, 16, 12),
-      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: state === 'todo' ? 0.36 : 0.58, depthWrite: false, blending: THREE.AdditiveBlending })
-    );
-    mesh.add(core);
-
-    // 光晕
+    // 光晕（章节模型的外饰已承担主要辨识，光晕收敛一些避免糊成一团）
     const halo = new THREE.Sprite(new THREE.SpriteMaterial({
       map: glowTex, color: colorHex, transparent: true,
-      opacity: state === 'todo' ? 0.28 : state === 'learning' ? 0.58 : 0.44,
+      opacity: state === 'todo' ? 0.2 : state === 'learning' ? 0.46 : 0.34,
       depthWrite: false, blending: THREE.AdditiveBlending,
     }));
-    halo.scale.setScalar(r * (state === 'todo' ? 4.2 : 5.2));
+    halo.scale.setScalar(r * (state === 'todo' ? 3.4 : 4.2));
     halo.position.copy(basePos);
     root.add(halo);
 
     // 轨道细环
+    const chapterHex = CHAPTER_COLORS[lesson % CHAPTER_COLORS.length];
     const ring = new THREE.Mesh(
-      new THREE.TorusGeometry(r * 1.9, 0.012, 5, 48),
-      new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: state === 'mastered' ? 0.9 : state === 'learning' ? 0.8 : 0.42, depthWrite: false, blending: THREE.AdditiveBlending })
+      new THREE.TorusGeometry(r * 1.92, 0.014, 5, 56),
+      new THREE.MeshBasicMaterial({ color: chapterHex, transparent: true, opacity: state === 'mastered' ? 0.84 : state === 'learning' ? 0.76 : 0.38, depthWrite: false, blending: THREE.AdditiveBlending })
     );
     ring.rotation.x = Math.PI / 2.2;
     ring.rotation.y = ((hashId(node.id) % 360) / 180) * Math.PI;
     ring.position.copy(basePos);
     root.add(ring);
 
-    const vis = { node, mesh, core, halo, ring, basePos, r, state, phase: (hashId(node.id) % 628) / 100, baseEmissive: mesh.material.emissiveIntensity };
+    const vis = { node, mesh: core, group, core, coreInner: model.inner, halo, ring, basePos, r, state, phase: (hashId(node.id) % 628) / 100, baseEmissive: core.material.emissiveIntensity, model, pick: model.pick, shapeLabel: model.label };
     nodeVisuals.push(vis);
     nodeMap.set(node.id, vis);
+    pickMeshes.push(model.pick);
   }
 
   // ---------- 先修连线：发光弧线 + 流动光脉 ----------
@@ -347,8 +342,8 @@ export async function mountTutorConstellation(container, opts = {}) {
     const y = (-tmpVec.y * 0.5 + 0.5) * height;
     if (tmpVec.z > 1 || x < -40 || x > width + 40 || y < -40 || y > height + 40) { label.hidden = true; return; }
     label.hidden = false;
-    label.innerHTML = `<b>${escapeHtml(n.name)}</b><span>第 ${Number(n.lesson) + 1} 课 · ${statusLabel(n.state)}</span>`;
-    const side = Math.min(86, width * 0.3);
+    label.innerHTML = `<b>${escapeHtml(n.name)}</b><span>第 ${Number(n.lesson) + 1} 课 · ${statusLabel(n.state)} · ${escapeHtml(vis.shapeLabel || '知识点')}</span>`;
+    const side = Math.min(width < 420 ? 112 : 100, width * 0.38);
     label.style.left = `${clamp(x, side, Math.max(side, width - side))}px`;
     label.style.top = `${clamp(y - 16, 68, height - 8)}px`;
   }
@@ -358,10 +353,10 @@ export async function mountTutorConstellation(container, opts = {}) {
       const isSel = vis.node.id === selectedId;
       const isHover = vis.node.id === hoveredId;
       const mat = vis.mesh.material;
-      mat.emissiveIntensity = isSel ? 0.95 : isHover ? 0.78 : vis.baseEmissive;
-      vis.halo.material.opacity = isSel ? 0.9 : isHover ? 0.75 : vis.state === 'todo' ? 0.28 : vis.state === 'learning' ? 0.58 : 0.44;
-      vis.ring.material.opacity = isSel ? 1 : vis.state === 'mastered' ? 0.9 : vis.state === 'learning' ? 0.8 : 0.42;
-      vis.mesh.scale.setScalar(isSel ? 1.18 : isHover ? 1.09 : 1);
+      mat.emissiveIntensity = isSel ? 0.95 : isHover ? 0.82 : vis.baseEmissive;
+      vis.halo.material.opacity = isSel ? 0.78 : isHover ? 0.64 : vis.state === 'todo' ? 0.2 : vis.state === 'learning' ? 0.46 : 0.34;
+      vis.ring.material.opacity = isSel ? 1 : vis.state === 'mastered' ? 0.84 : vis.state === 'learning' ? 0.76 : 0.38;
+      vis.group.scale.setScalar(isSel ? 1.16 : isHover ? 1.08 : 1);
     }
     const selVis = selectedId ? nodeMap.get(selectedId) : null;
     selectionRing.visible = !!selVis;
@@ -419,7 +414,7 @@ export async function mountTutorConstellation(container, opts = {}) {
     const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
     const ny = -(((clientY - rect.top) / rect.height) * 2 - 1);
     raycaster.setFromCamera({ x: nx, y: ny }, camera);
-    const hits = raycaster.intersectObjects(nodeVisuals.map((v) => v.mesh), false);
+    const hits = raycaster.intersectObjects(pickMeshes, false);
     return hits.length ? hits[0].object.userData.nodeId : null;
   }
   function onPointerDown(ev) {
@@ -445,7 +440,8 @@ export async function mountTutorConstellation(container, opts = {}) {
         const rect = container.getBoundingClientRect();
         const n = nodeMap.get(id).node;
         tip.hidden = false;
-        tip.innerHTML = `<b>${escapeHtml(n.name)}</b><span>${statusLabel(n.state)} · 第 ${Number(n.lesson) + 1} 课</span>`;
+        const shape = nodeMap.get(id)?.shapeLabel || '';
+        tip.innerHTML = `<b>${escapeHtml(n.name)}</b><span>${statusLabel(n.state)} · 第 ${Number(n.lesson) + 1} 课${shape ? ` · ${escapeHtml(shape)}` : ''}</span>`;
         tip.style.left = `${clamp(ev.clientX - rect.left + 14, 8, Math.max(8, width - 160))}px`;
         tip.style.top = `${clamp(ev.clientY - rect.top - 12, 8, Math.max(8, height - 52))}px`;
       } else tip.hidden = true;
@@ -523,11 +519,12 @@ export async function mountTutorConstellation(container, opts = {}) {
 
     for (const vis of nodeVisuals) {
       const bob = Math.sin(t * 0.9 + vis.phase) * 0.032;
-      vis.mesh.position.copy(vis.basePos); vis.mesh.position.y += bob;
-      vis.halo.position.copy(vis.mesh.position);
-      vis.ring.position.copy(vis.mesh.position);
+      vis.group.position.copy(vis.basePos); vis.group.position.y += bob;
+      vis.halo.position.copy(vis.group.position);
+      vis.ring.position.copy(vis.group.position);
       vis.ring.rotation.z += dt * (vis.node.id === selectedId ? 0.55 : 0.12);
-      vis.core.material.opacity = (vis.node.id === selectedId ? 0.84 : vis.state === 'todo' ? 0.36 : 0.58) + 0.06 * Math.sin(t * 2 + vis.phase);
+      vis.coreInner.material.opacity = (vis.node.id === selectedId ? 0.84 : vis.state === 'todo' ? 0.36 : 0.58) + 0.06 * Math.sin(t * 2 + vis.phase);
+      vis.model.tick(t, vis.node.id === selectedId, vis.node.id === hoveredId);
     }
     for (const ev of edgeVisuals) {
       const p = ev.curve.getPointAt((ev.seed + t * ev.speed) % 1);

@@ -3,6 +3,7 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
 import { BUILTIN_COURSES } from './builtin-courses.js';
 import { mountKnowledgeStarMap, mountHeroOrb, disposeStarMaps } from './star-map.js';
 import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
+import { DL_SCENES, mountDeepLearningScene, disposeDeepScenes } from './dl-scenes.js';
 import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
 (() => {
   'use strict';
@@ -1455,6 +1456,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
     if (!lesson) return renderLearnCourse(course);
     disposeStarMaps();
     disposeDeepViz();
+    disposeDeepScenes();
     setObsTheme(true);
     markLessonVisited(course.id, idx);
     const done = courseDoneIndexes(course);
@@ -1474,9 +1476,14 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
           <p class="sub">${esc(lesson.intro)}</p>
           ${renderLearnNodeChips(course, lesson, idx)}
         </header>
-        ${course.id === 'deep-learning' && DL_LABS[idx] ? `<section class="obs-glass dl-viz-section" id="lesson-viz" aria-label="交互可视化实验室">
+        ${course.id === 'deep-learning' && DL_LABS[idx] ? `<section class="obs-glass dl-viz-section" id="lesson-viz" aria-label="章节动态实验室">
           <div class="dl-viz-head">
-            <div><div class="obs-eyebrow">交互可视化实验室 · 0${idx + 1}</div><h2>${esc(DL_LABS[idx].title)}</h2><p>${esc(DL_LABS[idx].hint)}</p></div>
+            <div><div class="obs-eyebrow">章节动态剧场 · 0${idx + 1}</div><h2>3D 动态演示 · ${esc(DL_SCENES[idx]?.title || DL_LABS[idx].title)}</h2><p>${esc(DL_SCENES[idx]?.subtitle || DL_LABS[idx].hint)}</p></div>
+            <span class="dl-viz-badge is-3d">3D 动态</span>
+          </div>
+          <div class="dl-3d-stage" data-dl-scene="${idx}" aria-label="${esc(DL_SCENES[idx]?.aria || DL_SCENES[idx]?.title || '3D 动态演示')}"></div>
+          <div class="dl-viz-subhead">
+            <div><div class="obs-eyebrow">动手调参 · 交互实验室</div><h3>${esc(DL_LABS[idx].title)}</h3><p>${esc(DL_LABS[idx].hint)}</p></div>
             <span class="dl-viz-badge">可交互</span>
           </div>
           <div class="dl-viz-slot" data-dl-viz="${idx}"></div>
@@ -1513,6 +1520,13 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
         </div>
       </main>`;
     bindLearnHeader();
+    const sceneSlot = $('.dl-3d-stage[data-dl-scene]', appEl);
+    if (sceneSlot) {
+      mountDeepLearningScene(sceneSlot, idx).then((ctrl) => {
+        if (sceneSlot.isConnected) state.deepScene = ctrl;
+        else { try { ctrl.dispose(); } catch { /* ignore */ } }
+      }).catch(() => { sceneSlot.classList.add('dl-3d-failed'); });
+    }
     const vizSlot = $('.dl-viz-slot[data-dl-viz]', appEl);
     if (vizSlot) {
       const mounted = mountDeepLearningViz(vizSlot, idx);
@@ -1577,6 +1591,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
     }
     disposeStarMaps();
     disposeDeepViz();
+    disposeDeepScenes();
     if (!courseId) { renderLearnHome(); return; }
     const course = BUILTIN_COURSES.find((c) => c.id === courseId);
     if (!course) {
@@ -7408,7 +7423,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
             <span><i class="mastered"></i>已掌握</span>
             <span><i class="learning"></i>学习中</span>
             <span><i class="todo"></i>未开始</span>
-            <em>点星盘节点，让导师先讲这里</em>
+            <em>核心色 = 掌握状态 · 外环与造型 = 章节知识形态 · 点节点聚焦</em>
           </div>
         </div>
         <div class="ai-tutor-side">
@@ -8169,6 +8184,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
     closeModal();
     disposeStarMaps();
     disposeDeepViz();
+    disposeDeepScenes();
     disposeTutor3d();
     setObsTheme(false);
     const screenMatch = /^#\/screen\/(\d+)\?key=([A-Za-z0-9]+)/.exec(location.hash || '');

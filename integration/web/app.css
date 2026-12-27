@@ -4072,3 +4072,84 @@ body.theme-observatory.theme-observatory-light .dv-range input[type="range"] { a
   .tutor-3d-label b { font-size: 12.5px; }
   .tutor-3d-label span { font-size: 11px; }
 }
+
+/* ==================== v0.13.0 章节 3D 动态剧场 ==================== */
+.dl-viz-badge.is-3d { color: #2b1902; background: linear-gradient(135deg, #f0b24e, #ffe0a0); box-shadow: 0 6px 18px rgba(240,162,52,.22); }
+.dl-viz-subhead { display: flex; align-items: flex-end; justify-content: space-between; gap: 14px; margin: 20px 0 2px; padding-top: 18px; border-top: 1px dashed rgba(22,99,85,.18); }
+.dl-viz-subhead h3 { font-family: var(--serif); font-size: 21px; line-height: 1.3; color: #163f36; margin: 3px 0 5px; }
+.dl-viz-subhead p { font-size: 13px; line-height: 1.65; color: #4c6d63; max-width: 640px; }
+.theme-observatory:not(.theme-observatory-light) .dl-viz-subhead { border-top-color: rgba(255,255,255,.1); }
+.theme-observatory:not(.theme-observatory-light) .dl-viz-subhead h3 { color: #f2fbf7; }
+.theme-observatory:not(.theme-observatory-light) .dl-viz-subhead p { color: rgba(206,233,225,.7); }
+
+.dl-3d-stage {
+  position: relative; height: 380px; margin: 12px 0 4px; border-radius: 18px; overflow: hidden;
+  border: 1px solid rgba(87,190,168,.3);
+  background:
+    radial-gradient(ellipse at 50% 42%, rgba(42,120,104,.16) 0%, rgba(10,42,43,.12) 36%, rgba(4,21,24,.58) 80%, rgba(2,14,17,.86) 100%),
+    url('/assets/nebula-bg.webp') center / cover;
+  box-shadow: inset 0 1px 0 rgba(177,244,228,.22), inset 0 0 70px rgba(1,13,15,.58), 0 14px 34px rgba(8,39,36,.2);
+  touch-action: pan-y;
+}
+.dl-3d-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: pan-y; cursor: grab; }
+.dl-3d-labels { position: absolute; inset: 0; z-index: 2; overflow: hidden; pointer-events: none; }
+.dl3d-anchor {
+  position: absolute; left: 0; top: 0; padding: 3px 8px; border-radius: 999px; font-size: 11px; line-height: 1.35;
+  color: #dff9f1; background: rgba(6,27,29,.72); border: 1px solid rgba(124,231,207,.22);
+  white-space: nowrap; backdrop-filter: blur(6px); will-change: transform;
+}
+.dl3d-anchor.dl3d-token-tag { font-size: 13px; font-weight: 700; padding: 4px 10px; color: #eafff8; }
+.dl3d-anchor.is-query { color: #2a1702; background: linear-gradient(135deg, #ffd27a, #ffb347); border-color: #ffe0a3; box-shadow: 0 0 16px rgba(255,193,94,.45); }
+.dl3d-anchor.dl3d-layer-tag, .dl3d-anchor.dl3d-stage-tag, .dl3d-anchor.dl3d-soft-tag { font-size: 10.5px; color: #bfeee4; background: rgba(6,27,29,.55); border-color: rgba(124,231,207,.16); }
+.dl3d-anchor.dl3d-stage-tag.is-active { color: #06211d; background: linear-gradient(135deg, #5fe4c7, #9ff8e4); border-color: transparent; font-weight: 700; box-shadow: 0 0 14px rgba(95,228,199,.35); }
+.dl3d-anchor.dl3d-amber-tag { color: #ffd58c; border-color: rgba(255,193,94,.45); background: rgba(36,24,6,.72); }
+.dl3d-anchor.dl3d-kernel-tag { color: #2b1902; background: linear-gradient(135deg, #ffd27a, #ffb347); border-color: #ffe2ad; font-weight: 700; }
+.dl3d-anchor.dl3d-matrix-tag { font-size: 10.5px; font-weight: 700; padding: 2px 6px; }
+.dl-3d-pill {
+  position: absolute; top: 12px; left: 13px; z-index: 3; display: flex; align-items: center; gap: 6px;
+  padding: 4px 9px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: .02em;
+  color: #c8f5e9; background: rgba(6,27,29,.66); border: 1px solid rgba(124,231,207,.22);
+  backdrop-filter: blur(8px); pointer-events: none;
+}
+.dl-3d-pill i { width: 6px; height: 6px; border-radius: 50%; background: #5ff0cf; box-shadow: 0 0 8px #5ff0cf; animation: dl3dPulse 1.8s ease-in-out infinite; }
+@keyframes dl3dPulse { 0%, 100% { opacity: .45; transform: scale(.85); } 50% { opacity: 1; transform: scale(1.15); } }
+.dl-3d-caption {
+  position: absolute; top: 12px; right: 13px; z-index: 3; max-width: 64%; padding: 4px 10px; border-radius: 10px;
+  font-size: 11.5px; line-height: 1.45; color: rgba(217,248,239,.92); text-align: right;
+  background: rgba(6,27,29,.64); border: 1px solid rgba(124,231,207,.16); backdrop-filter: blur(8px); pointer-events: none;
+}
+.dl-3d-legend {
+  position: absolute; left: 13px; bottom: 12px; z-index: 3; display: flex; flex-wrap: wrap; gap: 5px 9px;
+  max-width: calc(100% - 148px); pointer-events: none;
+}
+.dl-3d-legend span {
+  display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: rgba(215,248,239,.86);
+  background: rgba(6,27,29,.55); padding: 2px 7px; border-radius: 999px; border: 1px solid rgba(124,231,207,.12); backdrop-filter: blur(6px);
+}
+.dl-3d-legend i { width: 7px; height: 7px; border-radius: 50%; background: var(--c); box-shadow: 0 0 7px var(--c); }
+.dl-3d-controls { position: absolute; right: 11px; bottom: 10px; z-index: 5; display: flex; gap: 5px; }
+.dl-3d-controls button {
+  height: 30px; min-width: 30px; padding: 0 9px; border-radius: 9px; border: 1px solid rgba(124,231,207,.26);
+  background: rgba(6,27,29,.72); color: #d9f8ef; font-size: 11.5px; font-weight: 600; cursor: pointer;
+  backdrop-filter: blur(10px); transition: background .15s, border-color .15s, color .15s;
+}
+.dl-3d-controls button:hover { background: rgba(14,52,52,.92); border-color: rgba(124,231,207,.6); }
+.dl-3d-controls button.is-paused { color: #06211d; background: linear-gradient(135deg, #5fe4c7, #9ff8e4); border-color: transparent; }
+.dl-3d-hint { position: absolute; right: 13px; bottom: 47px; z-index: 3; font-size: 10.5px; color: rgba(196,236,226,.72); pointer-events: none; }
+.dl-3d-stage.dl-3d-failed { height: 124px; display: grid; place-items: center; background: linear-gradient(180deg, #fbf8ef, #eef6f2); border-color: rgba(22,99,85,.14); box-shadow: inset 0 1px 0 #fff; }
+.dl-3d-fallback-msg { font-size: 13px; line-height: 1.7; color: #3f635a; padding: 16px 22px; text-align: center; max-width: 520px; }
+
+@media (max-width: 640px) {
+  .dl-3d-stage { height: 330px; border-radius: 15px; }
+  .dl-3d-caption { max-width: 68%; font-size: 10.5px; padding: 3px 8px; }
+  .dl-3d-pill { font-size: 10px; padding: 3px 7px; }
+  .dl-3d-hint { display: none; }
+  .dl-3d-legend { left: 8px; right: 8px; bottom: 50px; max-width: none; gap: 4px 6px; }
+  .dl-3d-legend span { font-size: 10px; padding: 2px 6px; }
+  .dl-3d-controls { right: 8px; bottom: 10px; }
+  .dl3d-anchor { font-size: 10px; padding: 2px 6px; }
+  .dl3d-anchor.dl3d-token-tag { font-size: 11.5px; padding: 3px 8px; }
+  .dl3d-cloud-tag, .dl3d-threshold-tag { display: none !important; }
+  .dl-viz-subhead { flex-direction: column; align-items: flex-start; gap: 6px; }
+  .dl-viz-subhead h3 { font-size: 19px; }
+}
