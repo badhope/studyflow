@@ -3,6 +3,7 @@ import { createParser as createSseParser } from './vendor/eventsource-parser/ind
 import { BUILTIN_COURSES } from './builtin-courses.js';
 import { mountKnowledgeStarMap, mountHeroOrb, disposeStarMaps } from './star-map.js';
 import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
+import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
 (() => {
   'use strict';
   if (window.dayjs && window.dayjs_plugin_utc) window.dayjs.extend(window.dayjs_plugin_utc);
@@ -7209,7 +7210,7 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
   const aiState = {
     roleKey: null, status: null, conversations: [], activeId: null, messages: [],
     classes: [], classId: null, streaming: false, abort: null, meta: null, actionBusy: null,
-    tutor: null, tutorLoading: false, tutorError: '', tutorFocusNode: null, tutorRequestSeq: 0, tutorCollapsed: false,
+    tutor: null, tutorLoading: false, tutorError: '', tutorFocusNode: null, tutorRequestSeq: 0, tutorCollapsed: false, tutor3d: null, tutor3dSeq: 0,
   };
 
   function aiTimeShort(v) {
@@ -7331,6 +7332,31 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
       <g class="ai-tg-nodes">${nodeHtml}</g>
     </svg>`;
   }
+  function aiTutorNextHtml(snap, focus, cfg) {
+    if (!cfg.enabled) return '';
+    if (!focus) return `<div class="ai-tutor-next">
+      <div class="ai-tutor-next-kicker">全部掌握</div>
+      <b>知识图谱已全部点亮</b>
+      <p>可以点上方星盘里的任意节点复习，或者直接告诉导师你想再练哪一块。</p>
+    </div>`;
+    return `<div class="ai-tutor-next">
+      <div class="ai-tutor-next-kicker">${focus.state === 'mastered' ? '复习这个知识点' : '建议从这里开始'}</div>
+      <b>${esc(focus.name)}${focus.lessonTitle ? ` <em>第 ${focus.lesson + 1} 课</em>` : ''}</b>
+      <p>${esc(focus.reason || '结合先修关系，从这里补齐最顺。')}</p>
+      <div class="ai-tutor-next-actions">
+        <button type="button" class="btn primary small" data-tutor-start="${esc(focus.nodeId || '')}">让导师从这一步带我 →</button>
+        <a class="btn small" href="#/learn/${esc(snap.courseId)}/${Number(focus.lesson) || 0}">先看第 ${Number(focus.lesson) + 1} 课</a>
+      </div>
+    </div>`;
+  }
+  function disposeTutorPanel3d() {
+    aiState.tutor3dSeq += 1;
+    const ctrl = aiState.tutor3d;
+    aiState.tutor3d = null;
+    if (ctrl && typeof ctrl.dispose === 'function') {
+      try { ctrl.dispose(); } catch { /* ignore */ }
+    }
+  }
   function aiTutorPanelHtml() {
     if (!state.me || state.me.role !== 'student') return '';
     if (!aiState.tutor) {
@@ -7343,12 +7369,11 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
     const focus = tutorFocusOf(snap, aiState.tutorFocusNode) || (snap && snap.nextStep) || null;
     const focusId = focus ? focus.nodeId : null;
     const cls = t.class && t.class.name ? t.class.name : '';
-    const stateText = (st) => (st === 'mastered' ? '已掌握' : st === 'learning' ? '学习中' : '未开始');
     const starters = Array.isArray(t.starters) ? t.starters : [];
     return `<section class="ai-tutor-panel" id="ai-tutor-panel" aria-label="AI 学习导师带学面板">
       <div class="ai-tutor-head">
         <div class="ai-tutor-head-copy">
-          <div class="eyebrow">AI 导师带学 · 知识图谱查漏补缺</div>
+          <div class="eyebrow">AI 导师带学 · 3D 知识星盘查漏补缺</div>
           <h2>${esc(t.course?.title || snap?.courseTitle || '课程学习')}</h2>
           <p>${esc(cfg.welcomeMessage || '我是你的 AI 学习导师。先结合你的知识图谱和掌握情况找准位置，再陪着你一步一步把薄弱点补上。')}</p>
         </div>
@@ -7372,17 +7397,19 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
       ${snap && !aiState.tutorCollapsed ? `<div class="ai-tutor-layout">
         <div class="ai-tutor-graph-card">
           <div class="ai-tutor-graph-head">
-            <b>知识图谱</b>
+            <b>知识图谱 <em class="ai-tutor-3d-badge">3D 星盘</em></b>
             <span>已掌握 <b>${snap.masteredCount}</b> / ${snap.totalNodes} 个知识点</span>
           </div>
-          <div class="ai-tutor-graph-scroll">${aiTutorGraphHtml(snap, focusId)}</div>
+          <div class="ai-tutor-graph-stage" id="ai-tutor-graph-stage">
+            <div class="tutor-3d-mount" id="tutor-3d-mount" role="img" aria-label="3D 知识星盘，已掌握 ${snap.masteredCount}/${snap.totalNodes} 个知识点"></div>
+            <div class="tutor-3d-fallback"><div class="ai-tutor-graph-scroll">${aiTutorGraphHtml(snap, focusId)}</div></div>
+          </div>
           <div class="ai-tutor-legend">
             <span><i class="mastered"></i>已掌握</span>
             <span><i class="learning"></i>学习中</span>
             <span><i class="todo"></i>未开始</span>
-            <em>点知识点，让导师先讲这里</em>
+            <em>点星盘节点，让导师先讲这里</em>
           </div>
-          <div class="ai-tutor-swipe-hint">← 左右滑动查看完整图谱 →</div>
         </div>
         <div class="ai-tutor-side">
           <div class="ai-tutor-stats">
@@ -7390,15 +7417,7 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
             <div><span>自测正确率</span><b>${snap.accuracy}<small>%</small></b></div>
             <div><span>知识点掌握</span><b>${snap.masteredCount}<small> / ${snap.totalNodes}</small></b></div>
           </div>
-          ${cfg.enabled && focus ? `<div class="ai-tutor-next">
-            <div class="ai-tutor-next-kicker">${focus.state === 'mastered' ? '复习这个知识点' : '建议从这里开始'}</div>
-            <b>${esc(focus.name)}${focus.lessonTitle ? ` <em>第 ${focus.lesson + 1} 课</em>` : ''}</b>
-            <p>${esc(focus.reason || '结合先修关系，从这里补齐最顺。')}</p>
-            <div class="ai-tutor-next-actions">
-              <button type="button" class="btn primary small" data-tutor-start="${esc(focus.nodeId || '')}">让导师从这一步带我 →</button>
-              <a class="btn small" href="#/learn/${esc(snap.courseId)}/${Number(focus.lesson) || 0}">先看第 ${Number(focus.lesson) + 1} 课</a>
-            </div>
-          </div>` : ''}
+          <div id="ai-tutor-next-slot">${aiTutorNextHtml(snap, focus, cfg)}</div>
           ${cfg.enabled && starters.length ? `<div class="ai-tutor-starters">
             <span class="ai-tutor-mini-label">可以直接这样问</span>
             <div class="ai-tutor-chips">
@@ -7410,35 +7429,88 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
       </div>` : (!aiState.tutorCollapsed ? `<div class="ai-tutor-empty">这门课暂时没有知识点图谱，导师会按课时顺序带你学。</div>` : '')}
     </section>`;
   }
-  function paintAiTutorPanel() {
-    const slot = $('#ai-tutor-slot');
-    if (!slot) return;
-    slot.innerHTML = aiTutorPanelHtml();
+  function selectTutorNode(nodeId) {
+    if (!nodeId) return;
+    aiState.tutorFocusNode = nodeId;
+    const t = aiState.tutor || {};
+    const snap = t.snapshot || {};
+    const cfg = t.config || {};
+    const focus = tutorFocusOf(snap, nodeId);
+    if (aiState.tutor3d && aiState.tutor3d.ok && typeof aiState.tutor3d.select === 'function') aiState.tutor3d.select(nodeId);
+    const nextSlot = $('#ai-tutor-next-slot');
+    if (nextSlot) {
+      nextSlot.innerHTML = aiTutorNextHtml(snap, focus, cfg);
+      bindTutorNextActions(nextSlot);
+    }
     const panel = $('#ai-tutor-panel');
-    if (!panel) return;
-    const selectNode = (nodeId) => {
-      if (!nodeId) return;
-      aiState.tutorFocusNode = nodeId;
-      paintAiTutorPanel();
-      if (!aiState.messages.length) paintAiThread();
-    };
-    $$('[data-tutor-node]', panel).forEach((el) => {
-      el.addEventListener('click', () => selectNode(el.dataset.tutorNode));
-      el.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); selectNode(el.dataset.tutorNode); } });
-    });
-    $$('[data-tutor-start]', panel).forEach((b) => b.addEventListener('click', () => {
+    if (panel) {
+      $$('.ai-tg-node', panel).forEach((el) => el.classList.toggle('focus', el.dataset.tutorNode === nodeId));
+      const collapsed = $('.ai-tutor-collapsed-line', panel);
+      if (collapsed && focus) {
+        const span = collapsed.querySelector('span');
+        if (span) span.innerHTML = `已掌握 <b>${snap.masteredCount}/${snap.totalNodes}</b> 个知识点 · 下一步：${esc(focus.name)}`;
+      }
+    }
+    if (!aiState.messages.length) paintAiThread();
+  }
+  function bindTutorNextActions(scope) {
+    $$('[data-tutor-start]', scope).forEach((b) => b.addEventListener('click', () => {
       const t = aiState.tutor || {};
       const snap = t.snapshot || {};
       const focus = tutorFocusOf(snap, b.dataset.tutorStart || aiState.tutorFocusNode);
       if (!focus) return;
-      aiState.tutorFocusNode = focus.nodeId;
-      paintAiTutorPanel();
+      selectTutorNode(focus.nodeId);
       sendAiMessage(`我准备好了，请从「${focus.name}」开始一步一步引导我。每次只讲一小步或问一个问题，先别直接给完整答案。`);
       setTimeout(() => {
         const target = $('#ai-composer') || $('#ai-thread');
         if (target) target.scrollIntoView({ behavior: 'smooth', block: 'center' });
       }, 160);
     }));
+  }
+  function mountAiTutor3d(panel, snap, focusId) {
+    const mountEl = $('#tutor-3d-mount', panel);
+    const stage = $('#ai-tutor-graph-stage', panel);
+    if (!mountEl || !stage) return;
+    const seq = aiState.tutor3dSeq;
+    mountTutorConstellation(mountEl, {
+      nodes: snap.nodes,
+      edges: snap.edges,
+      selectedId: focusId,
+      ariaLabel: `3D 知识星盘：${snap.courseTitle}，已掌握 ${snap.masteredCount}/${snap.totalNodes} 个知识点，可拖动旋转、缩放、点击节点聚焦`,
+      onSelect: (id) => selectTutorNode(id),
+    }).then((ctrl) => {
+      if (seq !== aiState.tutor3dSeq || !panel.isConnected) {
+        try { ctrl.dispose(); } catch { /* ignore */ }
+        return;
+      }
+      if (ctrl.ok) {
+        aiState.tutor3d = ctrl;
+        stage.classList.add('is-3d');
+        stage.classList.remove('tutor-3d-failed');
+        mountEl.classList.add('tutor-3d-ready');
+      } else {
+        stage.classList.remove('is-3d');
+        stage.classList.add('tutor-3d-failed');
+      }
+    }).catch(() => {
+      if (seq === aiState.tutor3dSeq) stage.classList.add('tutor-3d-failed');
+    });
+  }
+  function paintAiTutorPanel() {
+    const slot = $('#ai-tutor-slot');
+    if (!slot) return;
+    disposeTutorPanel3d();
+    slot.innerHTML = aiTutorPanelHtml();
+    const panel = $('#ai-tutor-panel');
+    if (!panel) return;
+    const t = aiState.tutor || {};
+    const snap = t.snapshot || null;
+    const focus = tutorFocusOf(snap, aiState.tutorFocusNode);
+    bindTutorNextActions($('#ai-tutor-next-slot', panel) || panel);
+    $$('[data-tutor-node]', panel).forEach((el) => {
+      el.addEventListener('click', () => selectTutorNode(el.dataset.tutorNode));
+      el.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); selectTutorNode(el.dataset.tutorNode); } });
+    });
     $$('[data-tutor-prompt]', panel).forEach((b) => b.addEventListener('click', () => sendAiMessage(b.dataset.tutorPrompt || '')));
     $$('[data-tutor-toggle]', panel).forEach((b) => b.addEventListener('click', () => {
       aiState.tutorCollapsed = !aiState.tutorCollapsed;
@@ -7450,6 +7522,7 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
       const input = $('#ai-input');
       if (input) input.focus({ preventScroll: true });
     }));
+    if (snap && !aiState.tutorCollapsed) mountAiTutor3d(panel, snap, focus ? focus.nodeId : null);
   }
   async function loadAiTutor(classId) {
     if (!state.me || state.me.role !== 'student') return;
@@ -8026,7 +8099,7 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
       Object.assign(aiState, {
         roleKey: state.me.role, status: null, conversations: [], activeId: null, messages: [],
         classes: [], classId: null, streaming: false, abort: null, meta: null,
-        tutor: null, tutorLoading: false, tutorError: '', tutorFocusNode: null, tutorRequestSeq: 0, tutorCollapsed: false,
+        tutor: null, tutorLoading: false, tutorError: '', tutorFocusNode: null, tutorRequestSeq: 0, tutorCollapsed: false, tutor3d: null, tutor3dSeq: 0,
       });
     }
     const classParam = Number(params.get('classId') || 0) || null;
@@ -8096,6 +8169,7 @@ import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
     closeModal();
     disposeStarMaps();
     disposeDeepViz();
+    disposeTutor3d();
     setObsTheme(false);
     const screenMatch = /^#\/screen\/(\d+)\?key=([A-Za-z0-9]+)/.exec(location.hash || '');
     if (screenMatch) return renderScreen(Number(screenMatch[1]), screenMatch[2]);

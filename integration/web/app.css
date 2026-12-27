@@ -4019,3 +4019,56 @@ body.theme-observatory.theme-observatory-light .dv-range input[type="range"] { a
   .ai-main-top { min-width: 0; }
   .ai-mode-note { min-width: 0; }
 }
+
+/* ==========================================================================
+   v0.12.0 AI 导师 3D 知识星盘
+   ========================================================================== */
+.ai-tutor-3d-badge { font-style: normal; font-family: var(--sans); font-size: 11px; font-weight: 700; letter-spacing: .04em; color: #0b6e5b; background: rgba(17,128,107,.12); border: 1px solid rgba(17,128,107,.2); border-radius: 999px; padding: 2px 7px; margin-left: 6px; vertical-align: 2px; }
+.ai-tutor-graph-stage {
+  position: relative; height: 360px; margin: 6px 0 8px; border-radius: 18px; overflow: hidden;
+  border: 1px solid rgba(87,190,168,.3);
+  background:
+    radial-gradient(ellipse at 50% 42%, rgba(42,120,104,.16) 0%, rgba(10,42,43,.12) 36%, rgba(4,21,24,.58) 80%, rgba(2,14,17,.86) 100%),
+    url('/assets/nebula-bg.webp') center / cover;
+  box-shadow: inset 0 1px 0 rgba(177,244,228,.22), inset 0 0 70px rgba(1,13,15,.62), 0 14px 34px rgba(8,39,36,.24);
+}
+.ai-tutor-graph-stage::after { content: ""; position: absolute; inset: 0; pointer-events: none; border-radius: 17px; box-shadow: inset 0 0 44px rgba(0,10,12,.55); z-index: 2; }
+.tutor-3d-mount { position: absolute; inset: 0; z-index: 1; }
+.tutor-3d-mount:empty::after { content: "正在展开 3D 知识星盘…"; position: absolute; inset: 0; display: grid; place-items: center; font-size: 13.5px; color: #b6eadd; letter-spacing: .02em; }
+.tutor-3d-canvas { display: block; width: 100%; height: 100%; outline: none; touch-action: none; cursor: grab; }
+.tutor-3d-canvas:active { cursor: grabbing; }
+.tutor-3d-label {
+  position: absolute; z-index: 4; transform: translate(-50%, -118%); pointer-events: none; text-align: center;
+  background: rgba(6,27,29,.9); border: 1px solid rgba(255,179,71,.62); border-radius: 12px;
+  padding: 5px 11px 6px; box-shadow: 0 10px 26px rgba(0,8,10,.48), 0 0 0 1px rgba(255,255,255,.05) inset;
+  white-space: nowrap; backdrop-filter: blur(10px);
+}
+.tutor-3d-label b { display: block; font-size: 13.5px; line-height: 1.35; color: #f0fdf8; font-family: var(--sans); font-weight: 700; }
+.tutor-3d-label span { display: block; font-size: 11.5px; line-height: 1.35; color: #ffd28a; margin-top: 1px; }
+.tutor-3d-tip { position: absolute; z-index: 6; pointer-events: none; background: rgba(17,48,41,.93); color: #fffdf8; border-radius: 10px; padding: 6px 9px; box-shadow: 0 8px 20px rgba(10,35,30,.25); max-width: 180px; }
+.tutor-3d-tip b { display: block; font-size: 12.5px; line-height: 1.45; }
+.tutor-3d-tip span { display: block; font-size: 11px; color: rgba(230,249,241,.8); line-height: 1.45; }
+.tutor-3d-hint { position: absolute; left: 11px; bottom: 10px; z-index: 3; font-size: 11.5px; line-height: 1.4; color: rgba(215,248,239,.86); background: rgba(6,27,29,.62); border: 1px solid rgba(124,231,207,.22); padding: 4px 9px; border-radius: 999px; pointer-events: none; backdrop-filter: blur(8px); white-space: nowrap; }
+.tutor-3d-controls { position: absolute; right: 10px; bottom: 10px; z-index: 5; display: flex; gap: 5px; }
+.tutor-3d-controls button { width: 34px; height: 34px; padding: 0; border-radius: 10px; border: 1px solid rgba(124,231,207,.26); background: rgba(6,27,29,.7); color: #d9f8ef; font-size: 16px; line-height: 1; cursor: pointer; backdrop-filter: blur(10px); display: grid; place-items: center; transition: background .15s, border-color .15s, transform .12s; }
+.tutor-3d-controls button:hover { border-color: rgba(124,231,207,.62); background: rgba(14,52,52,.9); transform: translateY(-1px); }
+.tutor-3d-controls button.auto-on { background: linear-gradient(135deg, #12876f, #4bd3b6); color: #04201c; border-color: transparent; box-shadow: 0 5px 16px rgba(33,191,157,.35); }
+.tutor-3d-fallback { display: none; height: 100%; padding: 10px 8px; background: linear-gradient(180deg, #fffdf7, #eef7f3); }
+.tutor-3d-fallback .ai-tutor-graph-scroll { height: 100%; overflow: auto; }
+.tutor-3d-fallback .ai-tutor-graph-svg { min-width: 620px; max-height: none; }
+.ai-tutor-graph-stage.tutor-3d-failed .tutor-3d-mount { display: none; }
+.ai-tutor-graph-stage.tutor-3d-failed .tutor-3d-fallback { display: block; border-radius: 16px; }
+.ai-tutor-graph-stage.tutor-3d-failed { background: linear-gradient(180deg, #fffdf7, #eef7f3); border-color: rgba(22,99,85,.14); box-shadow: inset 0 1px 0 #fff; }
+.ai-tutor-graph-stage.tutor-3d-failed::after { display: none; }
+.ai-tutor-graph-card { padding-bottom: 8px; }
+
+@media (max-width: 640px) {
+  .ai-tutor-graph-stage { height: 322px; border-radius: 15px; }
+  .ai-tutor-graph-card { padding-left: 8px; padding-right: 8px; }
+  .tutor-3d-hint { font-size: 10.5px; left: 8px; bottom: 8px; padding: 3px 8px; }
+  .tutor-3d-controls { right: 8px; bottom: 8px; gap: 4px; }
+  .tutor-3d-controls button { width: 32px; height: 32px; font-size: 15px; border-radius: 9px; }
+  .tutor-3d-label { padding: 4px 9px 5px; }
+  .tutor-3d-label b { font-size: 12.5px; }
+  .tutor-3d-label span { font-size: 11px; }
+}
