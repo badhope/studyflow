@@ -1,16 +1,13 @@
-/* 学习不通 · 内置原创短课（v0.6.0 / v0.7.0 深度学习核心课）
-   全部内容随平台本地打包，不依赖外网；每一课含正文、示例与即时自测。
-   仅用于内置学习线路，与 PlayEdu 视频课程并行。 */
 export const BUILTIN_COURSES = [
   {
     id: 'deep-learning',
     title: '深度学习核心课：从感知机到 Transformer',
-    subtitle: '一条主线学完神经网络、反向传播、CNN、注意力与训练落地',
+    subtitle: '一条主线学完神经网络、反向传播、CNN、注意力与训练落地，再用工具箱补齐环境、调试与部署',
     level: '核心课程',
     tag: '深度学习',
-    minutes: 72,
+    minutes: 107,
     featured: true,
-    summary: '7 节核心课 + 15 个知识节点图谱：从神经元、损失函数与反向传播，到 CNN、LSTM、注意力与 Transformer，再到 PyTorch 训练循环、误差分析与部署。每节含直觉解释、关键公式、代码片段和即时自测。',
+    summary: '7 节核心课 + 15 个知识节点图谱 + 深度学习工具箱：从神经元、损失函数与反向传播，到 CNN、LSTM、注意力与 Transformer，再到 PyTorch 训练循环、误差分析与部署。每节配 3D 剧场、可动手实验、工具实战和即时自测；工具箱含 MLP 训练场、形状与参数量计算器、显存估算器和 10 件常用工具速查。',
     graph: {
       nodes: [
         { id: 'n1', name: '神经元与感知机', desc: '加权求和 + 偏置，最基础的线性分类器。', lesson: 0, row: 0 },
@@ -38,14 +35,46 @@ export const BUILTIN_COURSES = [
     lessons: [
       {
         title: '从感知机到多层感知机',
-        minutes: 10,
-        intro: '深度学习的最小积木是神经元：对输入做加权求和，再经过一个激活函数。把很多神经元叠成一层、再叠很多层，就有了多层感知机（MLP）。',
+        minutes: 14,
+        intro: '深度学习的最小积木是神经元：对输入做加权求和，再经过一个激活函数。把很多神经元叠成一层、再叠很多层，就有了多层感知机（MLP）。这一课先用 NumPy 看清每一步，再用 PyTorch 写出同一个网络。',
+        tools: ['Python 虚拟环境', 'NumPy', 'PyTorch', 'JupyterLab'],
         sections: [
-          { heading: '神经元在算什么', paragraphs: ['一个神经元接收输入向量 x，计算 `z = w·x + b`，再通过激活函数得到输出 `a = f(z)`。其中 w 是权重，b 是偏置，点积表示“每个输入按重要程度加权”。', '单个神经元本质上是一个线性分类器；它能画出一条直线（或超平面）把两类样本分开，但解决不了异或（XOR）这类非线性问题。'] },
-          { heading: '激活函数带来非线性', bullets: ['**Sigmoid**：把输出压到 (0, 1)，适合概率输出，但在两端容易梯度消失。', '**Tanh**：输出 (-1, 1)，均值为 0，比 Sigmoid 更利于优化。', '**ReLU**：`max(0, x)`，计算简单、缓解梯度消失，是隐藏层最常用的默认选择；注意“死亡 ReLU”可用 LeakyReLU 缓解。'], paragraphs: ['如果没有激活函数，多层线性变换叠加仍然是线性变换，堆再多层也没有意义。'] },
-          { heading: '从一层到多层：前向传播', paragraphs: ['一层的输出作为下一层的输入，直到得到最终预测：`h1 = ReLU(W1 x + b1)`，`h2 = ReLU(W2 h1 + b2)`，`y_hat = softmax(W3 h2 + b3)`。输入层维度由特征决定，输出层维度由任务决定：二分类常用 1 个 Sigmoid 输出，多分类用 K 个 Logits + Softmax。'], code: 'import numpy as np\n\ndef relu(z):\n    return np.maximum(0, z)\n\n# 两层 MLP：输入 3 维 → 隐藏层 4 维 → 输出 2 类\nrng = np.random.default_rng(0)\nW1 = rng.normal(0, 0.5, (3, 4)); b1 = np.zeros(4)\nW2 = rng.normal(0, 0.5, (4, 2)); b2 = np.zeros(2)\n\nx = np.array([1.0, -2.0, 0.5])\nh = relu(x @ W1 + b1)\nlogits = h @ W2 + b2\nprobs = np.exp(logits) / np.exp(logits).sum()\nprint(probs)' },
+          { heading: '神经元在算什么', paragraphs: ['一个神经元接收输入向量 x，计算 `z = w·x + b`，再通过激活函数得到输出 `a = f(z)`。其中 w 是权重，b 是偏置；点积表示每个输入按重要程度加权，偏置控制神经元整体有多容易被激活。', '单个神经元本质上是一个线性分类器；它能画出一条直线（或超平面）把两类样本分开，但解决不了异或（XOR）这类非线性问题。'] },
+          { heading: '激活函数带来非线性', bullets: ['**Sigmoid**：把输出压到 (0, 1)，适合概率输出，但在两端容易梯度消失。', '**Tanh**：输出 (-1, 1)，均值为 0，比 Sigmoid 更利于优化。', '**ReLU**：`max(0, x)`，计算简单、缓解梯度消失，是隐藏层最常用的默认选择；注意「死亡 ReLU」可用 LeakyReLU 缓解。'], paragraphs: ['如果没有激活函数，多层线性变换叠加仍然是线性变换，堆再多层也没有意义。'] },
+          { heading: '从一层到多层：前向传播', paragraphs: ['一层的输出作为下一层的输入，直到得到最终预测：`h1 = ReLU(W1 x + b1)`，`h2 = ReLU(W2 h1 + b2)`，`y_hat = softmax(W3 h2 + b3)`。输入层维度由特征决定，输出层维度由任务决定：二分类常用 1 个 Sigmoid 输出，多分类用 K 个 Logits + Softmax。'], code: `import numpy as np
+
+def relu(z):
+    return np.maximum(0, z)
+
+# 两层 MLP：输入 3 维 → 隐藏层 4 维 → 输出 2 类
+rng = np.random.default_rng(0)
+W1 = rng.normal(0, 0.5, (3, 4)); b1 = np.zeros(4)
+W2 = rng.normal(0, 0.5, (4, 2)); b2 = np.zeros(2)
+
+x = np.array([1.0, -2.0, 0.5])
+h = relu(x @ W1 + b1)
+logits = h @ W2 + b2
+probs = np.exp(logits) / np.exp(logits).sum()
+print(probs)`, codeLabel: 'NumPy · 两层 MLP 前向传播' },
+          { heading: '工具起步：Python、NumPy 与 PyTorch', paragraphs: ['后面每一课都会用到同一套工具：Python 写脚本，NumPy 理解张量形状与向量化，PyTorch 负责自动微分、神经网络层与 GPU 加速。第一次学习不需要装 CUDA 版 PyTorch，CPU 版足以跑通前几课的小例子。'], bullets: ['用 `python -m venv .venv` 给每个项目建独立虚拟环境，避免包版本互相污染；Windows 与 macOS / Linux 的激活命令不同。', '`NumPy` 是数组与线性代数基础；`PyTorch` 张量用法与 NumPy 很像，但多了自动微分、GPU 与 `nn` 模块。', '交互式探索用 `JupyterLab`；本地暂时不想装环境，可以用百度 AI Studio 或魔搭社区的在线 Notebook 先跑通。'], code: `# 终端：创建并激活虚拟环境，安装 CPU 版 PyTorch 与常用工具
+python -m venv .venv
+source .venv/bin/activate          # Windows: .venv\\Scripts\\activate
+pip install numpy jupyterlab
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu`, codeLabel: '终端命令 · 一次性准备环境', note: '装好后运行 `python -c "import torch; print(torch.__version__)"` 验证。GPU 版本不要照抄上面的 CPU 命令，按 PyTorch 官网选择器安装与本机显卡驱动匹配的版本。' },
+          { heading: '同一个 MLP 用 PyTorch 写', paragraphs: ['对照上面的 NumPy 版本，PyTorch 把参数和计算都装进张量里；`nn.Sequential` 负责搭网络，`forward` 不再手动写矩阵乘法。注意 PyTorch 线性层的输入形状是最后一维，前面可以带 batch 维。'], code: `import torch
+import torch.nn as nn
+
+model = nn.Sequential(
+    nn.Linear(3, 4),
+    nn.ReLU(),
+    nn.Linear(4, 2),
+)
+x = torch.tensor([[1.0, -2.0, 0.5]])
+logits = model(x)                 # shape: [1, 2]
+probs = torch.softmax(logits, dim=1)
+print(probs)`, codeLabel: 'PyTorch · 同一个 MLP', note: '权重初始化常用 Kaiming 初始化（`nn.init.kaiming_normal_`）配合 ReLU；全零初始化会让同一层神经元学得一模一样，训练很难起步。' },
         ],
-        keyPoints: ['神经元 = 线性加权 + 偏置 + 激活函数。', '激活函数提供非线性，没有它多层网络等价于单层线性模型。', '多分类输出常用 Softmax 转成概率分布；隐藏层默认优先尝试 ReLU。'],
+        keyPoints: ['神经元 = 线性加权 + 偏置 + 激活函数；激活函数提供非线性，多分类输出用 Softmax 转概率分布。', 'NumPy 帮你看清张量形状与矩阵运算，PyTorch 负责自动微分、模型层与设备调度。', '先用虚拟环境装 CPU 版跑通，再按需换 GPU 版本；不要在系统 Python 里直接堆包。'],
         knowledgePoints: ['n1', 'n2'],
         quiz: [
           { q: '为什么深度学习模型需要激活函数？', options: ['为了让参数变多', '为了引入非线性表达能力', '为了加快显存读取'], answer: 1, explain: '没有非线性，层层线性变换叠加仍是线性变换。' },
@@ -54,14 +83,45 @@ export const BUILTIN_COURSES = [
       },
       {
         title: '损失函数与反向传播',
-        minutes: 11,
-        intro: '神经网络怎么知道自己错在哪？先用损失函数量化误差，再用反向传播把误差的“责任”分配给每个参数，得到梯度。',
+        minutes: 15,
+        intro: '神经网络怎么知道自己错在哪？先用损失函数量化误差，再用反向传播把误差的「责任」分配给每个参数，得到梯度。这一课会用 NumPy 手算一次，再用 PyTorch autograd 验算。',
+        tools: ['NumPy', 'PyTorch autograd', '梯度裁剪'],
         sections: [
-          { heading: '任务决定损失函数', bullets: ['回归任务：均方误差 `MSE = mean((y_hat - y)^2)`。', '二分类：二元交叉熵 `BCE`，配合 Sigmoid 输出。', '多分类：交叉熵损失 `CrossEntropy = -log(p_true)`，配合 Softmax 输出。'], paragraphs: ['交叉熵对大错特错更敏感：真实类别的预测概率越接近 0，损失越大。框架里的 `CrossEntropyLoss` 通常已包含 LogSoftmax，不要再手动加一次 Softmax。'] },
+          { heading: '任务决定损失函数', bullets: ['回归任务：均方误差 `MSE = mean((y_hat - y)^2)`。', '二分类：二元交叉熵 `BCE`，配合 Sigmoid 输出。', '多分类：交叉熵损失 `CrossEntropy = -log(p_true)`，配合 Softmax 输出。'], paragraphs: ['交叉熵对大错特错更敏感：真实类别的预测概率越接近 0，损失越大。PyTorch 的 `CrossEntropyLoss` 接收 `[B, C]` 的 logits 和 `[B]` 的类别下标，内部已经包含 LogSoftmax，不要再手动加一次 Softmax。'] },
           { heading: '反向传播就是链式法则', paragraphs: ['假设 `L = f(g(x))`，那么 `dL/dx = (df/dg)·(dg/dx)`。对一整张计算图，从输出往输入逐层应用链式法则，把上游梯度乘上局部导数即可。', '在 MLP 中：`dW2 = h.T @ dlogits`，`dh = dlogits @ W2.T`，`dz1 = dh * (z1 > 0)`，`dW1 = x.T @ dz1`。实际框架用自动微分完成，但理解这条链能帮你排查梯度为 0 或爆炸。'] },
-          { heading: '用 NumPy 看一次梯度', paragraphs: ['把 softmax 交叉熵对 logits 的梯度写成 `probs - one_hot(y)`，再看一层线性层如何更新权重。'], code: 'import numpy as np\n\ndef softmax(z):\n    z = z - z.max(axis=1, keepdims=True)\n    e = np.exp(z)\n    return e / e.sum(axis=1, keepdims=True)\n\nX = np.array([[1.0, 0.0], [0.0, 1.0]])\ny = np.array([0, 1])\nW = np.array([[0.2, -0.1], [0.3, 0.4]])\nP = softmax(X @ W)\nloss = -np.log(P[np.arange(2), y]).mean()\ndlogits = (P - np.eye(2)[y]) / 2\ndW = X.T @ dlogits\nprint("loss", loss, "\\ndW", dW)' },
+          { heading: '用 NumPy 看一次梯度', paragraphs: ['把 softmax 交叉熵对 logits 的梯度写成 `probs - one_hot(y)`，再看一层线性层如何更新权重。'], code: `import numpy as np
+
+def softmax(z):
+    z = z - z.max(axis=1, keepdims=True)
+    e = np.exp(z)
+    return e / e.sum(axis=1, keepdims=True)
+
+X = np.array([[1.0, 0.0], [0.0, 1.0]])
+y = np.array([0, 1])
+W = np.array([[0.2, -0.1], [0.3, 0.4]])
+P = softmax(X @ W)
+loss = -np.log(P[np.arange(2), y]).mean()
+dlogits = (P - np.eye(2)[y]) / 2
+dW = X.T @ dlogits
+print("loss", loss, "\\ndW", dW)`, codeLabel: 'NumPy · softmax 交叉熵梯度' },
+          { heading: '工具实战：让 PyTorch autograd 验算梯度', paragraphs: ['手写反向传播是为了理解链式法则；真正训练时用 PyTorch 的 `autograd`：只要张量 `requires_grad=True`，对损失调用 `.backward()`，梯度就会累积到 `.grad`。可用中心差分手动验算一次，确认自己对梯度的直觉没错。'], code: `import torch
+
+w = torch.tensor([1.5, -0.7], requires_grad=True)
+x = torch.tensor([0.4, 2.0])
+y = torch.tensor(1.0)
+loss = (x @ w - y).pow(2)
+loss.backward()
+print(w.grad)          # 2 * (x·w - y) * x
+
+# 数值梯度检查（中心差分）
+eps = 1e-5
+with torch.no_grad():
+    w1 = w + torch.tensor([eps, 0.0]); w2 = w - torch.tensor([eps, 0.0])
+    num0 = ((x @ w1 - y) ** 2 - (x @ w2 - y) ** 2) / (2 * eps)
+print(num0, w.grad[0])`, codeLabel: 'PyTorch · autograd 与数值梯度', note: '`loss.backward()` 只能在标量损失上调用，否则会报 “grad can be implicitly created only for scalar outputs”；如果模型输出是向量，先 `.sum()` 或 `.mean()`。' },
+          { heading: '常见坑：梯度为 0、爆炸与累积', bullets: ['PyTorch 默认累积梯度，每轮更新前调用 `optimizer.zero_grad()`；用 `set_to_none=True` 更省内存。', '对损失调用 `.backward()` 前不要套 `torch.no_grad()`；同一个计算图第二次 backward 会报错，必要时用 `retain_graph=True`，但更该检查代码结构。', '梯度范数突然变大时，用 `torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)` 裁剪。', '排查 NaN / inf 可临时打开 `torch.autograd.set_detect_anomaly(True)`：它很慢，但能指出具体是哪个算子出错。'], paragraphs: ['显存不足时的常见错误之一是「忘记 `torch.no_grad()` 做评估」；另外，`CrossEntropyLoss` 的标签必须是 `long` 类型类别下标，传 one-hot 或 float 标签往往直接报错。'] },
         ],
-        keyPoints: ['回归用 MSE，二分类用 BCE，多分类用交叉熵。', '反向传播 = 从输出到输入逐层应用链式法则。', 'softmax + 交叉熵的梯度形式简洁：`p - y_onehot`。'],
+        keyPoints: ['回归用 MSE，二分类用 BCE，多分类用交叉熵；PyTorch 的 `CrossEntropyLoss` 接收 logits 与类别下标。', '反向传播 = 沿计算图从输出到输入逐层应用链式法则；softmax + 交叉熵的梯度形式为 `p - y_onehot`。', '用 `requires_grad`、`.backward()` 与 `.grad` 自动求梯度；记得清零梯度、必要时裁剪，并用中心差分验算。'],
         knowledgePoints: ['n3', 'n4'],
         quiz: [
           { q: '多分类任务最常用的损失函数是？', options: ['MSE', '二元交叉熵', '交叉熵', 'Hinge 损失'], answer: 2, explain: '多分类通常使用 Softmax + 交叉熵；PyTorch 的 CrossEntropyLoss 已融合两者。' },
@@ -70,14 +130,30 @@ export const BUILTIN_COURSES = [
       },
       {
         title: '优化器、学习率与正则化',
-        minutes: 10,
-        intro: '有了梯度，下一步是怎么更新参数、走多快、怎么避免把训练集“背下来”。这三件事决定模型能不能真正学出来。',
+        minutes: 14,
+        intro: '有了梯度，下一步是怎么更新参数、走多快、怎么避免把训练集「背下来」。这一课把 SGD、Momentum、AdamW、学习率调度和正则化串起来，并给出 PyTorch 里的标准写法。',
+        tools: ['PyTorch optim', 'CosineAnnealingLR', 'grad clip'],
         sections: [
-          { heading: '梯度下降与学习率', paragraphs: ['最基础的更新是 `w = w - lr * grad`。学习率太大容易震荡甚至发散，太小则收敛很慢。实践先用 `1e-3`（Adam）或 `1e-2`（SGD）试起，配合学习率预热与余弦衰减。', '小批量随机梯度下降（Mini-batch SGD）每次用一小批数据估计梯度，兼顾速度和噪声；batch size 太小时梯度噪声大，太大则显存和泛化可能不同。'] },
-          { heading: '从 SGD 到 Adam', bullets: ['**SGD + Momentum**：累积历史梯度方向，减少震荡、加速穿过平坦区域。', '**RMSProp / Adam**：为每个参数自适应调整学习率；Adam = Momentum + 二阶矩估计，是默认首选。', '**AdamW**：把权重衰减与梯度更新解耦，Transformer 等模型常优先使用。'], paragraphs: ['优化器不是越复杂越好：CV 小任务上 SGD + Momentum 往往泛化好，序列 / Transformer 任务多用 AdamW。'] },
-          { heading: '过拟合：训练很好，验证变差', bullets: ['**L2 权重衰减**：在损失中加 `λ‖w‖²`，限制权重过大。', '**Dropout**：训练时随机丢弃一部分神经元，减少共适应。', '**数据增强**：图像翻转 / 裁剪 / 颜色扰动，文本同义替换或回译。', '**早停**：验证集指标变差时停止训练并保留最佳权重。'], paragraphs: ['把数据分成训练 / 验证 / 测试三份：训练集更新参数，验证集选超参数和早停，测试集只在最后评估一次。'] },
+          { heading: '梯度下降与学习率', paragraphs: ['最基础的更新是 `w = w - lr * grad`。学习率太大容易震荡甚至发散，太小则收敛很慢。实践先用 `1e-3`（AdamW）或 `1e-2`（SGD）试起，配合学习率预热与余弦衰减。', '小批量随机梯度下降（Mini-batch SGD）每次用一小批数据估计梯度，兼顾速度和噪声；batch size 太小时梯度噪声大，太大则显存和泛化可能不同。'] },
+          { heading: '从 SGD 到 Adam', bullets: ['**SGD + Momentum**：累积历史梯度方向，减少震荡、加速穿过平坦区域。', '**RMSProp / Adam**：为每个参数自适应调整学习率；Adam = Momentum + 二阶矩估计，是通用默认首选。', '**AdamW**：把权重衰减与梯度更新解耦，Transformer 等模型常优先使用。'], paragraphs: ['优化器不是越复杂越好：CV 小任务上 SGD + Momentum 往往泛化好，序列 / Transformer 任务多用 AdamW。'] },
+          { heading: '过拟合：训练很好，验证变差', bullets: ['**L2 权重衰减**：在损失中加 `λ‖w‖²`，限制权重过大；AdamW 把衰减从梯度中解耦。', '**Dropout**：训练时随机丢弃一部分神经元，减少共适应；评估前记得 `model.eval()`。', '**数据增强**：图像翻转 / 裁剪 / 颜色扰动，文本同义替换或回译；只加在训练集上。', '**早停**：验证集指标变差时停止训练并保留最佳权重。'], paragraphs: ['把数据分成训练 / 验证 / 测试三份：训练集更新参数，验证集选超参数和早停，测试集只在最后评估一次。'] },
+          { heading: '工具实战：优化器、调度器与梯度裁剪', paragraphs: ['PyTorch 把优化器和学习率调度器拆成两个对象：优化器持有参数与动量状态，调度器只负责调整优化器里的学习率。常见顺序是每个 epoch 更新完参数后调用 `scheduler.step()`；按 batch 更新的调度器用法不同，先看对应文档。'], code: `import torch
+
+optimizer = torch.optim.AdamW(model.parameters(), lr=3e-4, weight_decay=0.01)
+scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=30)
+
+for epoch in range(30):
+    for xb, yb in train_loader:
+        optimizer.zero_grad(set_to_none=True)
+        loss = loss_fn(model(xb), yb)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        optimizer.step()
+    scheduler.step()
+    print(epoch, optimizer.param_groups[0]["lr"])`, codeLabel: 'PyTorch · AdamW + 余弦退火 + 梯度裁剪', note: '`weight_decay=0.01` 在 AdamW 中直接作用于参数更新；旧式 `Adam(weight_decay=...)` 会把衰减混进梯度里，效果不同，新项目优先用 AdamW。' },
+          { heading: '怎么调：一个小而稳的流程', bullets: ['先固定一个小数据集（例如 500 张图）把训练跑通，确认模型能过拟合到 95% 以上，再上全量数据。', '让学习率在 `1e-4`–`3e-3`（AdamW）之间做小范围对比；每次只改一个因素。', '同时看训练损失与验证损失：训练损失不降是欠拟合或学习率太小；验证损失回升是过拟合信号。', '用 `ReduceLROnPlateau(optimizer, mode="min", patience=3, factor=0.5)` 做简单降学习率，比一开始堆复杂调度更稳。'] },
         ],
-        keyPoints: ['学习率是训练最重要的超参数之一，先大后小的调度通常有效。', 'Adam / AdamW 是通用默认优化器，SGD + Momentum 仍常用于 CV 基线。', '正则化与验证集早停用于对抗过拟合，测试集不能用来调参。'],
+        keyPoints: ['学习率是训练最重要的超参数之一，先大后小的调度通常有效；先用小数据集确认模型能过拟合。', 'AdamW 是通用默认优化器，SGD + Momentum 仍是 CV 基线常用选择；权重衰减优先用 AdamW 的解耦实现。', '正则化与验证集早停用于对抗过拟合；调度器与梯度裁剪是稳定训练的两件基础工具。'],
         knowledgePoints: ['n5', 'n6', 'n7'],
         quiz: [
           { q: '训练损失持续下降但验证损失开始上升，最可能发生了什么？', options: ['欠拟合', '过拟合', '梯度消失'], answer: 1, explain: '训练好、验证差是过拟合的典型信号，应加正则化或早停。' },
@@ -86,14 +162,50 @@ export const BUILTIN_COURSES = [
       },
       {
         title: '卷积神经网络 CNN',
-        minutes: 10,
-        intro: '图像有很强的空间结构：相邻像素相关、同一特征出现在不同位置仍是同一特征。卷积神经网络用局部连接与权值共享高效地提取这些特征。',
+        minutes: 15,
+        intro: '图像有很强的空间结构：相邻像素相关、同一特征出现在不同位置仍是同一特征。卷积神经网络用局部连接与权值共享高效地提取这些特征；这一课也会用 torchvision 和 torchinfo 把数据管线与形状核对跑通。',
+        tools: ['PyTorch nn', 'torchvision', 'torchinfo'],
         sections: [
           { heading: '卷积核在做什么', paragraphs: ['一个 `3×3` 卷积核在图像上滑动，每次对窗口内像素加权求和，得到一张特征图。卷积核学到的可能是边缘、角点、纹理等模式。', '关键超参数：`kernel_size`（核大小）、`stride`（步幅）、`padding`（边缘补零）、`groups`（分组卷积）。输出尺寸公式：`H_out = floor((H + 2P - K) / S) + 1`。'] },
           { heading: '池化与层级特征', paragraphs: ['最大池化（MaxPool）在每个窗口取最大值，降低分辨率、扩大后续卷积核的感受野，并带来一定平移不变性。多层堆叠后，浅层看边缘，中层看纹理和部件，深层看语义对象。', '1×1 卷积用于改变通道数、融合跨通道信息，计算量小，常见于 Inception、ResNet 的瓶颈结构。'] },
-          { heading: '一个最小 CNN 定义', paragraphs: ['下面用 PyTorch 定义一个处理 1×28×28 灰度图（如 Fashion-MNIST）的小型 CNN。卷积后接 ReLU 和池化，最后用全连接层输出 10 类 logits。'], code: 'import torch\nimport torch.nn as nn\n\nmodel = nn.Sequential(\n    nn.Conv2d(1, 16, kernel_size=3, padding=1),  # [B,16,28,28]\n    nn.ReLU(),\n    nn.MaxPool2d(2),                              # [B,16,14,14]\n    nn.Conv2d(16, 32, kernel_size=3, padding=1),  # [B,32,14,14]\n    nn.ReLU(),\n    nn.MaxPool2d(2),                              # [B,32,7,7]\n    nn.Flatten(),\n    nn.Linear(32 * 7 * 7, 10),\n)\nprint(model)' },
+          { heading: '一个最小 CNN 定义', paragraphs: ['下面用 PyTorch 定义一个处理 1×28×28 灰度图（如 Fashion-MNIST）的小型 CNN。卷积后接 ReLU 和池化，最后用全连接层输出 10 类 logits。'], code: `import torch
+import torch.nn as nn
+
+model = nn.Sequential(
+    nn.Conv2d(1, 16, kernel_size=3, padding=1),  # [B,16,28,28]
+    nn.ReLU(),
+    nn.MaxPool2d(2),                              # [B,16,14,14]
+    nn.Conv2d(16, 32, kernel_size=3, padding=1),  # [B,32,14,14]
+    nn.ReLU(),
+    nn.MaxPool2d(2),                              # [B,32,7,7]
+    nn.Flatten(),
+    nn.Linear(32 * 7 * 7, 10),
+)
+print(model)`, codeLabel: 'PyTorch · 小型 CNN' },
+          { heading: '工具实战：torchvision 数据管线与形状核对', paragraphs: ['自己写 Dataset 之前，先看 torchvision 是否已有现成数据集与预处理。`ToTensor()` 会把 PIL 图像转成 `[C,H,W]` 的 float32 并缩放到 `[0,1]`；`DataLoader` 再帮我们拼成 `[B,C,H,W]` 的 batch。'], code: `from torchvision import datasets, transforms
+from torch.utils.data import DataLoader
+
+tf = transforms.Compose([
+    transforms.RandomHorizontalFlip(),
+    transforms.ToTensor(),
+    transforms.Normalize((0.2860,), (0.3530,)),   # Fashion-MNIST 的均值 / 标准差
+])
+train_ds = datasets.FashionMNIST("data", train=True, download=True, transform=tf)
+train_loader = DataLoader(train_ds, batch_size=64, shuffle=True, num_workers=2)
+
+xb, yb = next(iter(train_loader))
+print(xb.shape, yb.shape)       # torch.Size([64, 1, 28, 28]) torch.Size([64])`, codeLabel: 'torchvision · 数据集与 DataLoader', note: '`pip install torchvision` 已包含在 PyTorch 安装命令里。下载数据集慢时可换网络或先用小样本跑通；Windows 脚本里 `num_workers` 先用 0，或把入口放进 `if __name__ == "__main__":` 避免多进程报错。' },
+          { heading: '工具实战：用 torchinfo 核对每层形状与参数', paragraphs: ['CNN 最常见的问题是 Flatten 之后的维度算错。用 `torchinfo.summary` 可以把每一层的输出形状与参数量一次打印出来，比在 `forward` 里到处 `print(x.shape)` 更快。'], code: `# 终端：pip install torchinfo
+from torchinfo import summary
+
+summary(
+    model,
+    input_size=(1, 1, 28, 28),
+    col_names=("output_shape", "num_params"),
+)`, codeLabel: 'torchinfo · 网络摘要', note: '`nn.Linear(32 * 7 * 7, 10)` 里的 32 来自上一层的输出通道，7×7 来自两次池化后的空间尺寸；改输入分辨率或池化次数后，这个数字也要跟着改。也可以打开课程工具箱里的「层形状与参数量计算器」先手算一遍。' },
+          { heading: '从 CNN 到 ResNet：迁移学习', bullets: ['VGG 证明「更深的卷积堆叠」有效，ResNet 用残差连接 `y = F(x) + x` 让上百层网络也能稳定训练。', '小数据集任务先用 `torchvision.models` 的预训练权重，只替换最后的全连接层做微调；冻结前面的特征层可以省显存、加快收敛。', '卷积核被共享到整张图，所以参数量与输入分辨率无关；但 BatchNorm / 全局池化后的特征仍会随输入尺寸变化。', '经典架构可以按任务挑：LeNet 适合入门，ResNet 适合通用视觉主干，MobileNet 适合端侧部署。'] },
         ],
-        keyPoints: ['卷积通过局部连接和权值共享减少参数，适合处理图像等网格数据。', '池化降低分辨率并扩大感受野；1×1 卷积用于通道融合和降维。', 'CNN 逐层从低级边缘特征组合成高级语义特征。'],
+        keyPoints: ['卷积通过局部连接和权值共享减少参数，适合处理图像等网格数据。', '输出形状用 `⌊(H + 2P − K) / S⌋ + 1` 核对，池化降低分辨率并扩大感受野；1×1 卷积用于通道融合和降维。', '工具流：torchvision 管数据与预训练模型，torchinfo 核对每层形状，迁移学习让小数据任务也能起步。'],
         knowledgePoints: ['n8', 'n9'],
         quiz: [
           { q: 'CNN 相比全连接 MLP 处理图像的主要优势是？', options: ['参数一定更少且不需要反向传播', '利用局部相关性与权值共享', '可以自动生成训练数据'], answer: 1, explain: '卷积核在空间上共享权重，参数更少、归纳偏置更适合图像。' },
@@ -102,14 +214,38 @@ export const BUILTIN_COURSES = [
       },
       {
         title: '序列建模：RNN、LSTM 与注意力',
-        minutes: 11,
-        intro: '文本、语音、时间序列都有先后顺序。RNN 用隐藏状态记住历史，LSTM 用门控缓解长程遗忘，而注意力机制让模型直接关注最相关的部分。',
+        minutes: 15,
+        intro: '文本、语音、时间序列都有先后顺序。RNN 用隐藏状态记住历史，LSTM 用门控缓解长程遗忘，而注意力机制让模型直接关注最相关的部分。这一课会用 PyTorch 的 Embedding、MultiheadAttention 和预训练 Transformers 把形状与 mask 跑通。',
+        tools: ['PyTorch nn', 'nn.MultiheadAttention', 'Transformers'],
         sections: [
           { heading: 'RNN 与 LSTM', paragraphs: ['RNN 在每个时间步读取 `x_t` 和上一步隐藏状态 `h_{t-1}`，更新 `h_t`。但长序列中梯度连乘容易消失或爆炸。', 'LSTM 引入输入门、遗忘门、输出门与细胞状态 `c_t`，让信息可以更稳定地沿时间传递。GRU 是更轻量的变体。'] },
-          { heading: '注意力机制：按需读取', paragraphs: ['在 Seq2Seq 中，解码每一步对编码器所有位置计算相关性权重：`score = q·k_i`，`α_i = softmax(score)`，`context = Σ α_i v_i`。模型不再把所有历史压进一个固定向量。', '自注意力（Self-Attention）用同一序列生成 Q、K、V，公式为 `Attention(Q,K,V) = softmax(QK^T / √d_k) V`。多头注意力并行学习不同的关系子空间。'] },
-          { heading: 'Transformer 为什么强大', bullets: ['并行计算：序列位置之间可以同时计算注意力。', '长距离依赖：任意两个位置之间只需一层注意力即可交互。', '位置编码：因为自注意力本身不感知顺序，需要注入位置信息。', '堆叠结构：每层 = 多头注意力 + 前馈网络 + 残差连接 + LayerNorm。'], paragraphs: ['实际做文本分类 / 序列标注时，可以从预训练 Transformer（BERT、RoBERTa 等）微调开始，通常比从零训练小模型更省数据。'] },
+          { heading: '注意力机制：按需读取', paragraphs: ['在 Seq2Seq 中，解码每一步对编码器所有位置计算相关性权重：`score = q·k_i`，`α_i = softmax(score)`，`context = Σ α_i v_i`。模型不再把所有历史压进一个固定向量。', '自注意力（Self-Attention）用同一序列生成 Q、K、V：`Attention(Q,K,V) = softmax(QK^T / √d_k) V`。除以 `√d_k` 是为了防止点积随维度变大后 softmax 过分尖锐；多头注意力并行学习不同的关系子空间。'] },
+          { heading: 'Transformer 为什么强大', bullets: ['并行计算：序列位置之间可以同时计算注意力。', '长距离依赖：任意两个位置之间只需一层注意力即可交互。', '位置编码：因为自注意力本身不感知顺序，需要注入位置信息。', '堆叠结构：每层 = 多头注意力 + 前馈网络 + 残差连接 + LayerNorm。', 'Mask：padding mask 屏蔽补齐位置，causal mask 让第 t 个位置只能看到前 t 个 token。'], paragraphs: ['实际做文本分类 / 序列标注时，可以从预训练 Transformer（BERT、RoBERTa 等）微调开始，通常比从零训练小模型更省数据。'] },
+          { heading: '工具实战：Embedding + 多头注意力', paragraphs: ['PyTorch 已内置 `nn.Embedding` 与 `nn.MultiheadAttention`。下面创建一个 `[B, T, D]` 的序列表示并做一次带因果掩码的自注意力；`batch_first=True` 表示第一维是 batch，别和 `[T, B, D]` 搞混。'], code: `import torch
+import torch.nn as nn
+
+B, T, D, H = 2, 6, 64, 4
+embedding = nn.Embedding(num_embeddings=500, embedding_dim=D)
+attn = nn.MultiheadAttention(embed_dim=D, num_heads=H, batch_first=True)
+
+tokens = torch.randint(0, 500, (B, T))       # [2, 6]
+x = embedding(tokens)                        # [2, 6, 64]
+causal = torch.triu(torch.ones(T, T, dtype=torch.bool), diagonal=1)
+out, weights = attn(x, x, x, attn_mask=causal)  # out: [2, 6, 64]
+print(out.shape, weights.shape)              # weights: [2, 6, 6]`, codeLabel: 'PyTorch · Embedding 与自注意力', note: '`nn.TransformerEncoderLayer` 把多头注意力、前馈层、残差连接与 LayerNorm 封装成一层；写自己的 Transformer 前，先用它跑通形状与 mask 逻辑。' },
+          { heading: '工具实战：用预训练 Transformer 做文本分类', paragraphs: ['真实任务很少从随机初始化的 Transformer 开始。`transformers` 库可以用几行代码加载分词器与预训练模型，再把 `input_ids`、`attention_mask` 送进模型。下面的分类头是随机初始化的，需要用你的数据微调。'], code: `# 终端：pip install transformers
+from transformers import AutoTokenizer, AutoModelForSequenceClassification
+
+ckpt = "bert-base-chinese"   # 也可从魔搭社区下载权重后填本地目录
+tok = AutoTokenizer.from_pretrained(ckpt)
+model = AutoModelForSequenceClassification.from_pretrained(ckpt, num_labels=2)
+
+batch = tok(["今晚的课讲得很清楚", "这部分我还是没听懂"],
+            padding=True, truncation=True, return_tensors="pt")
+out = model(**batch)
+print(out.logits.shape)      # [2, 2]`, codeLabel: 'transformers · 预训练模型推理骨架', note: '分词器负责把文本变成 token id 并给出 `attention_mask`；`padding=True` 补到 batch 内最长序列，`truncation=True` 截断超过模型上限的文本。微调时把标签放到 `batch["labels"]` 再传给模型即可计算交叉熵损失。' },
         ],
-        keyPoints: ['RNN 逐步传递隐藏状态，LSTM 用门控保留长期信息。', '注意力通过 Q/K/V 加权聚合信息，自注意力让序列内任意位置直接交互。', 'Transformer 依赖位置编码区分顺序，并用残差与 LayerNorm 稳定深层训练。'],
+        keyPoints: ['RNN 逐步传递隐藏状态，LSTM 用门控和细胞状态保留长期信息，GRU 是更轻量的变体。', '注意力通过 Q/K/V 加权聚合信息，自注意力让序列内任意位置直接交互；mask 决定哪些位置不可见。', 'Transformer 依赖位置编码区分顺序，并用残差与 LayerNorm 稳定深层训练；实战优先从预训练模型微调。'],
         knowledgePoints: ['n10', 'n11'],
         quiz: [
           { q: 'LSTM 相比普通 RNN 最关键的改进是？', options: ['不再需要输入序列', '用门控和细胞状态缓解长程遗忘', '只能用卷积计算'], answer: 1, explain: '遗忘门 / 输入门 / 输出门共同控制信息流，缓解梯度消失。' },
@@ -118,14 +254,77 @@ export const BUILTIN_COURSES = [
       },
       {
         title: 'PyTorch 训练完整流程',
-        minutes: 10,
-        intro: '把前面的零件装成可运行的训练脚本：数据加载、模型、损失、优化器、训练循环、验证与检查点，一套标准流程可以迁移到几乎所有深度学习任务。',
+        minutes: 18,
+        intro: '把前面的零件装成可运行的训练脚本：数据加载、模型、损失、优化器、训练循环、验证与检查点。这一课给出完整的 Fashion-MNIST 训练骨架，并补上 TensorBoard、AMP 与性能剖析这些真正会用到的工具。',
+        tools: ['PyTorch DataLoader', 'TensorBoard', 'AMP', 'torch.profiler'],
         sections: [
-          { heading: '五个标准部件', bullets: ['`Dataset` + `DataLoader`：负责样本读取、打乱、分批与并行加载。', '`nn.Module`：定义网络结构，`forward` 描述前向计算。', '损失函数 `criterion`：如 `nn.CrossEntropyLoss()`。', '优化器 `optimizer`：如 `torch.optim.AdamW(model.parameters(), lr=1e-3)`。', '训练设备 `device`：CPU / CUDA，数据和模型必须在同一设备。'] },
-          { heading: '一个最小训练循环', paragraphs: ['注意训练循环中四步顺序：清零梯度、前向传播、计算损失、反向传播、更新参数。切到评估时用 `model.eval()` 和 `torch.no_grad()`，避免 Dropout / BatchNorm 训练行为与无谓梯度计算。'], code: 'import torch\nimport torch.nn as nn\nfrom torch.utils.data import DataLoader, TensorDataset\n\nX = torch.randn(512, 20)\ny = (X[:, 0] * X[:, 1] > 0).long()\nloader = DataLoader(TensorDataset(X, y), batch_size=32, shuffle=True)\nmodel = nn.Sequential(nn.Linear(20, 64), nn.ReLU(), nn.Linear(64, 2))\nopt = torch.optim.AdamW(model.parameters(), lr=1e-3)\nloss_fn = nn.CrossEntropyLoss()\n\nfor epoch in range(5):\n    model.train()\n    total = 0.0\n    for xb, yb in loader:\n        opt.zero_grad()\n        loss = loss_fn(model(xb), yb)\n        loss.backward()\n        opt.step()\n        total += loss.item() * len(xb)\n    print(epoch, total / len(loader.dataset))' },
-          { heading: '评估指标与检查点', paragraphs: ['分类任务至少同时看准确率与每类召回率；类别不平衡时用 F1 / AUC。训练时每个 epoch 在验证集评估，保存验证指标最好的权重，而不是最后一个 epoch。'] },
+          { heading: '五个标准部件', bullets: ['`Dataset` + `DataLoader`：负责样本读取、打乱、分批与并行加载。', '`nn.Module`：定义网络结构，`forward` 描述前向计算。', '损失函数 `criterion`：如 `nn.CrossEntropyLoss()`。', '优化器 `optimizer`：如 `torch.optim.AdamW(model.parameters(), lr=1e-3)`。', '训练设备 `device`：CPU / CUDA / MPS，数据和模型必须在同一设备。'] },
+          { heading: '一个最小但完整的训练脚本', paragraphs: ['下面这段代码可以直接保存为 `train_fashion.py` 运行。它包含随机种子、训练 / 验证 DataLoader、一个小 CNN、AdamW、每轮验证，并按验证准确率保存最佳权重。第一次建议把 `num_workers` 设为 0 先跑通；Windows 上请把训练主体放进 `if __name__ == "__main__":`。'], code: `import random
+import torch
+import torch.nn as nn
+from torch.utils.data import DataLoader
+from torchvision import datasets, transforms
+
+def set_seed(seed=42):
+    random.seed(seed); torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+
+set_seed()
+device = "cuda" if torch.cuda.is_available() else "cpu"
+tf = transforms.Compose([transforms.ToTensor(), transforms.Normalize((0.2860,), (0.3530,))])
+train_ds = datasets.FashionMNIST("data", train=True, download=True, transform=tf)
+val_ds = datasets.FashionMNIST("data", train=False, download=True, transform=tf)
+train_loader = DataLoader(train_ds, batch_size=128, shuffle=True, num_workers=2, pin_memory=True)
+val_loader = DataLoader(val_ds, batch_size=256, num_workers=2)
+
+model = nn.Sequential(
+    nn.Conv2d(1, 32, 3, padding=1), nn.ReLU(), nn.MaxPool2d(2),
+    nn.Conv2d(32, 64, 3, padding=1), nn.ReLU(), nn.MaxPool2d(2),
+    nn.Flatten(), nn.Linear(64 * 7 * 7, 128), nn.ReLU(),
+    nn.Dropout(0.2), nn.Linear(128, 10),
+).to(device)
+loss_fn = nn.CrossEntropyLoss()
+opt = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-2)
+
+def evaluate():
+    model.eval(); correct = total = 0
+    with torch.no_grad():
+        for xb, yb in val_loader:
+            xb, yb = xb.to(device), yb.to(device)
+            pred = model(xb).argmax(dim=1)
+            correct += (pred == yb).sum().item(); total += len(yb)
+    return correct / total
+
+best = 0.0
+for epoch in range(5):
+    model.train(); running = 0.0
+    for xb, yb in train_loader:
+        xb, yb = xb.to(device), yb.to(device)
+        opt.zero_grad(set_to_none=True)
+        loss = loss_fn(model(xb), yb)
+        loss.backward(); opt.step()
+        running += loss.item() * len(xb)
+    val_acc = evaluate()
+    print(f"epoch {epoch+1}: train_loss={running/len(train_ds):.4f} val_acc={val_acc:.4f}")
+    if val_acc > best:
+        best = val_acc
+        torch.save({"model": model.state_dict(), "val_acc": val_acc}, "best.pt")
+print("best val_acc:", best)`, codeLabel: '完整训练骨架 · Fashion-MNIST + 验证 + 最佳检查点', note: '训练循环的四步顺序：zero_grad → forward → loss → backward → step。评估时用 `model.eval()` 加 `torch.no_grad()`，避免 Dropout / BatchNorm 的训练行为与不必要的计算图。' },
+          { heading: '评估阶段别写错：model.eval() + no_grad', bullets: ['`model.train()` 与 `model.eval()` 会切换 Dropout、BatchNorm 等层的行为；每轮验证前切 eval，回到训练前切回 train。', '`torch.no_grad()` 关闭计算图，推理和验证时省显存；不要在这里调用 `loss.backward()`。', '按验证集指标保存最佳检查点，而不是最后一个 epoch；测试集只在最终报告时用一次。', '分类任务结合实际需求看每类召回率 / F1；类别不平衡时不要只盯准确率。'] },
+          { heading: '工具实战：TensorBoard 看曲线与样本', paragraphs: ['训练循环里打印数字只适合临时调试。TensorBoard 把损失、准确率、样本图像写到 `runs/` 目录，在浏览器里查看，比较不同实验只需切换目录。'], code: `# 终端：pip install tensorboard
+from torch.utils.tensorboard import SummaryWriter
+
+writer = SummaryWriter("runs/fashion_cnn")
+for epoch in range(epochs):
+    # ...训练与验证...
+    writer.add_scalar("loss/train", train_loss, epoch)
+    writer.add_scalar("acc/val", val_acc, epoch)
+    writer.flush()
+writer.close()
+# 终端启动：tensorboard --logdir runs`, codeLabel: 'TensorBoard · 标量记录', note: '除了标量，还能用 `writer.add_image` 看增强后的样本、`writer.add_histogram` 看权重分布。注释定期 `flush()`，否则进程异常退出时最后一段曲线可能写不出来。' },
+          { heading: '提速与调试：AMP、profile、seed', bullets: ['**混合精度 AMP**：GPU 上用 `torch.autocast` 搭配 `GradScaler` 减少显存与带宽压力；CPU 训练不需要 AMP。先把 FP32 跑通再开 AMP。', '**随机种子**：同时固定 Python `random`、NumPy 与 PyTorch；DataLoader 的多进程和 GPU 算子可能带来细微差异，目标是可对比而不是逐位一致。', '**性能剖析**：用 `torch.profiler.profile` 找最慢算子，也先排查数据加载与 `.item()` 等同步点，再决定是否换模型。', '**检查点**：推理只需保存 `model.state_dict()` 与类别映射；断点续训还要保存 `optimizer.state_dict()` 与 epoch。'] },
         ],
-        keyPoints: ['训练循环标准顺序：zero_grad → forward → loss → backward → step。', '评估阶段要 `model.eval()` 加 `torch.no_grad()`，防止 Dropout 干扰与显存浪费。', '按验证集指标保存最佳检查点，并关注准确率之外的召回率 / F1。'],
+        keyPoints: ['训练循环标准顺序：zero_grad → forward → loss → backward → step；评估时切 `eval()` 并用 `no_grad()`。', '完整脚本要包含种子、训练 / 验证划分、每轮验证与最佳检查点；先在小样本上确认能跑通再上全量。', '训练期工具：TensorBoard 看曲线，AMP 省显存提速，profiler 找瓶颈，检查点同时记录权重与类别映射。'],
         knowledgePoints: ['n12', 'n13'],
         quiz: [
           { q: 'PyTorch 训练循环中 `opt.zero_grad()` 的作用是？', options: ['清空输入数据', '清零上一步累积的参数梯度', '把模型切到评估模式'], answer: 1, explain: 'PyTorch 梯度默认累加，每轮更新前要清零，避免混入旧梯度。' },
@@ -134,14 +333,44 @@ export const BUILTIN_COURSES = [
       },
       {
         title: '综合实战：图像分类项目落地',
-        minutes: 10,
-        intro: '最后一课把课程串起来：从数据和基线出发，训练、评估、看坏例、调参，最后把模型导出成可部署的格式。这是把“会写模型”变成“能交付项目”的关键一步。',
+        minutes: 16,
+        intro: '最后一课把课程串起来：从数据和基线出发，训练、评估、看坏例、调参，最后把模型导出成可部署的格式，并用 Gradio 做一个可交互演示。这是把「会写模型」变成「能交付项目」的关键一步。',
+        tools: ['scikit-learn', 'ONNX Runtime', 'Gradio', 'TorchScript'],
         sections: [
           { heading: '项目从基线和数据开始', paragraphs: ['先固定一份可复现的数据划分（train / val / test），写一个简单基线（例如逻辑回归或 2 层 CNN），记录准确率、F1 和训练时间。之后每次改动只改一个因素，才能判断收益来自哪里。', '检查数据泄漏：同一张图片的不同版本不要同时出现在训练和测试集；类别分布、图片尺寸和异常样本都要先统计。'] },
           { heading: '误差分析比盲目调参更有效', bullets: ['画混淆矩阵，看哪两类最容易混淆。', '把验证集预测错的样本挑出来看：是标注错误、图像模糊，还是模型没学到关键特征？', '按错误类型补数据或做增强，再决定是加容量、换模型，还是改后处理。', '记录实验：数据版本、超参数、随机种子、指标与模型路径。'] },
-          { heading: '导出与上线检查', paragraphs: ['训练完成后导出 `state_dict` 或 TorchScript / ONNX，固定输入预处理与类别映射，写一份推理函数并做端到端冒烟测试。上线后持续记录输入分布、延迟与预测结果，数据漂移时先回滚再排查。'], code: '# 保存与加载检查点（示例）\n# torch.save({"model": model.state_dict(), "classes": classes}, "ckpt.pt")\n# ckpt = torch.load("ckpt.pt", map_location="cpu")\n# model.load_state_dict(ckpt["model"]); model.eval()\n#\n# 导出 ONNX（示例）\n# dummy = torch.randn(1, 1, 28, 28)\n# torch.onnx.export(model, dummy, "model.onnx", opset_version=17)' },
+          { heading: '工具实战：混淆矩阵与坏例检查', paragraphs: ['准确率只有一个数字，看不出错在哪里。用 scikit-learn 的混淆矩阵和分类报告按类别拆开看，再把错例导出成图片网格，错误类型一目了然。'], code: `# 终端：pip install scikit-learn
+from sklearn.metrics import classification_report, confusion_matrix
+
+model.eval(); y_true, y_pred = [], []
+with torch.no_grad():
+    for xb, yb in val_loader:
+        pred = model(xb.to(device)).argmax(dim=1).cpu()
+        y_true.extend(yb.tolist()); y_pred.extend(pred.tolist())
+
+print(confusion_matrix(y_true, y_pred))
+print(classification_report(y_true, y_pred, digits=3))`, codeLabel: 'scikit-learn · 混淆矩阵与分类报告', note: '不想引入额外依赖时，PyTorch 也能用 `torch.bincount` 手工统计混淆矩阵；重点不是画图，而是找出哪几类最常被混淆、错例有什么共同点。' },
+          { heading: '工具实战：检查点、ONNX 与 Gradio 演示', paragraphs: ['保存权重时把类别顺序一起存下来，避免线上把第 3 类当成第 8 类。ONNX 是跨框架的推理格式，导出后可以用 ONNX Runtime 在 CPU 或不同硬件上运行；Gradio 适合课程展示和收集反馈。'], code: `import torch, json
+
+classes = [str(i) for i in range(10)]   # 换成真实类别名
+torch.save({"model": model.state_dict(), "classes": classes}, "ckpt.pt")
+
+model.eval()
+dummy = torch.randn(1, 1, 28, 28)
+torch.onnx.export(model, dummy, "fashion_cnn.onnx", opset_version=17)`, codeLabel: 'PyTorch · 检查点与 ONNX 导出', note: '导出 ONNX 时 `model.eval()` 一定要先调用，否则 BatchNorm / Dropout 的行为可能与推理不一致。可以用 Netron 打开 `fashion_cnn.onnx` 检查输入输出节点和算子。' },
+          { heading: '把模型做成能点的演示', paragraphs: ['训练脚本和演示脚本要共用同一份预处理。验证用的 `tf` 里若有随机翻转，演示时不能直接拿来用；单独写一个不含随机增强的 `eval_tf`，并在 `predict` 里补上 batch 维。'], code: `# 终端：pip install gradio
+import gradio as gr
+
+def predict(img):
+    x = eval_tf(img.convert("L")).unsqueeze(0)   # eval_tf 与验证集预处理一致
+    with torch.no_grad():
+        probs = torch.softmax(model(x), dim=1)[0]
+    return {str(i): float(probs[i]) for i in range(10)}
+
+gr.Interface(fn=predict, inputs=gr.Image(type="pil"), outputs=gr.Label(num_top_classes=3), title="Fashion-MNIST 分类器").launch()`, codeLabel: 'Gradio · 图像分类演示', note: '上线前至少做一次端到端冒烟测试：同一张图分别走 PyTorch 与 ONNX Runtime，确认输出形状与 top-1 类别一致；输入归一化、通道顺序和 resize 必须完全一致。' },
+          { heading: '上线检查与实验记录', bullets: ['记录数据版本、随机种子、超参数、最佳验证指标与模型路径；小项目用一份 `config.json` + 文件夹命名即可，不必一开始就上重型 MLOps 平台。', '监控延迟 P50 / P95、各类别召回率、输入分布漂移与拒识率；上线先小流量或影子流量，再逐步放量。', '保留上一版权重与预处理配置，发现异常能够一键切回；回滚前不要覆盖最佳检查点。', '需要更多实验管理再看 MLflow 等方案；需要 Python API 服务再看 FastAPI，先把 TensorBoard、检查点和 ONNX 这条主线跑通。'] },
         ],
-        keyPoints: ['先建立可复现基线，再单变量迭代；验证集选模型、测试集做最终报告。', '用混淆矩阵与错例分析指导下一步，而不是盲调超参数。', '导出模型时固定预处理和类别映射，并做上线前冒烟测试与监控。'],
+        keyPoints: ['先建立可复现基线，再单变量迭代；验证集选模型、测试集做最终报告，混淆矩阵和错例指导下一步。', '上线前固定预处理与类别映射，保存检查点并对比 PyTorch / ONNX Runtime 的端到端输出。', 'Gradio 适合演示和收集反馈；真正对外服务前，补上监控、小流量发布与可回滚的版本管理。'],
         knowledgePoints: ['n14', 'n15'],
         quiz: [
           { q: '验证集准确率不高时，最推荐的第一步是？', options: ['立刻换最大的模型', '看混淆矩阵和错例，定位错误类型', '把测试集拿来训练'], answer: 1, explain: '误差分析能告诉你数据、模型还是指标定义的问题，避免盲目堆算力。' },

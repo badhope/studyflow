@@ -4,6 +4,7 @@ import { BUILTIN_COURSES } from './builtin-courses.js';
 import { mountHeroOrb, disposeStarMaps } from './star-map.js';
 import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
 import { DL_SCENES, mountDeepLearningScene, disposeDeepScenes } from './dl-scenes.js';
+import { mountDeepLearningToolbox, disposeDeepToolbox } from './dl-toolbox.js';
 import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
 (() => {
   'use strict';
@@ -1104,7 +1105,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
     };
   }
   function learnInline(text) {
-    return esc(text).replace(/`([^`]+)`/g, '<code>$1</code>');
+    return esc(text).replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>').replace(/`([^`]+)`/g, '<code>$1</code>');
   }
   // ------------------------------------------------------------------ v0.8.0 真实 3D 知识星图辅助
   const STAR_STATUS_LABEL = { mastered: '已掌握', learning: '学习中', todo: '未开始' };
@@ -1218,6 +1219,14 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       }).join('')}
     </div>`;
   }
+  function renderLearnToolChips(course, lesson) {
+    const tools = Array.isArray(lesson.tools) ? lesson.tools : [];
+    if (!tools.length) return '';
+    return `<div class="learn-tool-chips" aria-label="本课工具">
+      <span>本课工具</span>${tools.map((t) => `<span class="learn-tool-chip">${esc(t)}</span>`).join('')}
+      ${course.id === 'deep-learning' ? `<a class="learn-tool-chip is-link" href="#/learn/${course.id}/toolbox">工具箱全部工具 →</a>` : ''}
+    </div>`;
+  }
   function learnPublicHeader() {
     return `<header class="topbar">
       <div class="topbar-inner">
@@ -1249,6 +1258,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
   function renderLearnHome() {
     disposeStarMaps();
     disposeTutor3d();
+    disposeDeepToolbox();
     setObsTheme(true);
     const totalLessons = BUILTIN_COURSES.reduce((n, c) => n + c.lessons.length, 0);
     const doneTotal = BUILTIN_COURSES.reduce((n, c) => n + courseDoneIndexes(c).length, 0);
@@ -1262,8 +1272,8 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
           <div class="obs-hero-copy">
             <div class="obs-eyebrow">学习不通 · 知识星图课程中心</div>
             <h1>深度学习核心课<br><span>从感知机到 Transformer</span></h1>
-            <p class="obs-sub">在 3D 知识星图中探索 7 节核心课与 15 个知识点：从感知机、反向传播到 CNN、Transformer 与 PyTorch 实战。每节配代码、要点、交互可视化实验与即时自测，学完点亮你的星图。</p>
-            <div class="obs-hero-meta"><span>7 节核心课</span><b>·</b><span>15 个知识点</span><b>·</b><span>7 个交互可视化</span><b>·</b><span>18 条知识连线</span></div>
+            <p class="obs-sub">在 3D 知识星图中探索 7 节核心课与 15 个知识点：从感知机、反向传播到 CNN、Transformer 与 PyTorch 实战。每节配 3D 剧场、交互实验、工具实战与即时自测，另有深度学习工具箱补齐环境、调试与部署工具，学完点亮你的星图。</p>
+            <div class="obs-hero-meta"><span>7 节核心课</span><b>·</b><span>15 个知识点</span><b>·</b><span>7 个交互可视化</span><b>·</b><span>4 个工具箱工具</span></div>
             <div class="obs-hero-actions">
               <a class="obs-btn primary lg" href="#/learn/${deep.id}">进入知识星图 →</a>
               <a class="obs-btn ghost lg" href="#/learn/${deep.id}/0">开始第 1 课 →</a>
@@ -1342,6 +1352,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
   function renderLearnCourse(course) {
     disposeStarMaps();
     disposeTutor3d();
+    disposeDeepToolbox();
     setObsTheme(true);
     const done = courseDoneIndexes(course);
     const doneSet = new Set(done);
@@ -1362,10 +1373,11 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
             <div class="obs-eyebrow">${esc(course.tag)} · ${esc(course.level)} · 约 ${course.minutes} 分钟</div>
             <h1>${esc(course.title)}</h1>
             <p class="obs-sub">${esc(course.subtitle)}</p>
-            ${course.id === 'deep-learning' ? `<div class="obs-hero-meta obs-course-meta"><span>7 节核心课</span><b>·</b><span>15 个知识点</span><b>·</b><span>7 个交互可视化</span><b>·</b><span>18 条知识连线</span></div>` : ''}
+            ${course.id === 'deep-learning' ? `<div class="obs-hero-meta obs-course-meta"><span>7 节核心课</span><b>·</b><span>15 个知识点</span><b>·</b><span>7 个交互可视化</span><b>·</b><span>4 个工具箱工具</span></div>` : ''}
           </div>
           <div class="obs-course-actions">
             <a class="obs-btn primary" id="learn-continue-btn" href="#/learn/${course.id}/${startIdx}">${done.length ? '继续学习 →' : '从第一课开始 →'}</a>
+            ${course.id === 'deep-learning' ? `<a class="obs-btn ghost" id="learn-toolbox-jump" href="#/learn/${course.id}/toolbox">深度学习工具箱 →</a>` : ''}
             ${state.me ? `<a class="obs-btn ghost" href="#/analysis">${state.me.role === 'teacher' ? '班级学习分析' : '我的学习分析'} →</a>` : ''}
           </div>
         </header>
@@ -1408,6 +1420,15 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
               <em>去实验室 →</em>
             </a>`).join('')}
           </div>
+        </section>
+        <section class="obs-toolbox-card obs-glass" id="learn-toolbox-card" aria-label="深度学习工具箱">
+          <div class="obs-toolbox-copy">
+            <div class="obs-eyebrow">课程配套工具箱</div>
+            <h2>把环境、调试和部署工具一次补齐</h2>
+            <p>4 个站内工具直接动手：MLP 训练场、层形状与参数量、训练显存估算、10 件常用工具速查。全部在浏览器本地运行，不上传数据。</p>
+            <div class="obs-toolbox-pills"><span>MLP 二分类训练场</span><span>层形状 / 参数量</span><span>显存估算</span><span>10 件工具速查</span></div>
+          </div>
+          <a class="obs-btn primary" href="#/learn/${course.id}/toolbox">打开深度学习工具箱 →</a>
         </section>` : ''}
         <section class="obs-lesson-section">
           <div class="obs-section-head">
@@ -1481,6 +1502,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
     disposeStarMaps();
     disposeDeepViz();
     disposeDeepScenes();
+    disposeDeepToolbox();
     setObsTheme(true);
     markLessonVisited(course.id, idx);
     const done = courseDoneIndexes(course);
@@ -1499,6 +1521,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
           <h1>${esc(lesson.title)}</h1>
           <p class="sub">${esc(lesson.intro)}</p>
           ${renderLearnNodeChips(course, lesson, idx)}
+          ${renderLearnToolChips(course, lesson)}
         </header>
         ${course.id === 'deep-learning' && DL_LABS[idx] ? `<section class="obs-glass dl-viz-section" id="lesson-viz" aria-label="章节动态实验室">
           <div class="dl-viz-head">
@@ -1517,7 +1540,8 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
             <h2>${esc(sec.heading)}</h2>
             ${(sec.paragraphs || []).map((p) => `<p>${learnInline(p)}</p>`).join('')}
             ${sec.bullets && sec.bullets.length ? `<ul>${sec.bullets.map((b) => `<li>${learnInline(b)}</li>`).join('')}</ul>` : ''}
-            ${sec.code ? `<div class="learn-code"><div class="learn-code-head"><span>示例代码</span><button type="button" data-learn-copy="${esc(sec.code)}">复制代码</button></div><pre><code>${esc(sec.code)}</code></pre></div>` : ''}
+            ${sec.code ? `<div class="learn-code"><div class="learn-code-head"><span>${esc(sec.codeLabel || '示例代码')}</span><button type="button" data-learn-copy="${esc(sec.code)}">复制代码</button></div><pre><code>${esc(sec.code)}</code></pre></div>` : ''}
+            ${sec.note ? `<div class="learn-note">${learnInline(sec.note)}</div>` : ''}
           </section>`).join('')}
         </article>
         <section class="card learn-keypoints obs-glass">
@@ -1603,6 +1627,29 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       else renderLearnPage(course.id, idx, true);
     });
   }
+  function renderLearnToolbox(course) {
+    disposeStarMaps();
+    disposeDeepViz();
+    disposeDeepScenes();
+    disposeTutor3d();
+    disposeDeepToolbox();
+    setObsTheme(true);
+    window.scrollTo(0, 0);
+    appEl.innerHTML = `
+      ${learnHeader()}
+      <main class="page learn-page obs-page obs-toolbox-page">
+        <div class="learn-crumb"><a class="obs-back" href="#/learn/${course.id}">← 课程知识星图 · ${esc(course.title)}</a><span>课程配套工具箱</span></div>
+        <header class="obs-toolbox-head">
+          <div class="obs-eyebrow">深度学习工具箱 · 4 个站内工具 + 10 件常用工具</div>
+          <h1>把工具用起来，才算真的学会</h1>
+          <p class="obs-sub">不用先装一堆软件：先在训练场和计算器里把形状、显存、优化过程摸清，再从速查表复制命令去真实环境里跑。</p>
+        </header>
+        <div id="dl-toolbox-mount"></div>
+      </main>`;
+    bindLearnHeader();
+    const mount = $('#dl-toolbox-mount', appEl);
+    if (mount) state.deepToolbox = mountDeepLearningToolbox(mount);
+  }
   async function renderLearnPage(courseId = '', lessonIdx = '') {
     clearTimer();
     setObsTheme(true);
@@ -1616,11 +1663,16 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
     disposeStarMaps();
     disposeDeepViz();
     disposeDeepScenes();
+    disposeDeepToolbox();
     if (!courseId) { renderLearnHome(); return; }
     const course = BUILTIN_COURSES.find((c) => c.id === courseId);
     if (!course) {
       appEl.innerHTML = `${learnHeader()}<main class="page obs-page obs-learn-page"><a class="obs-back" href="#/learn">← 返回课程中心</a><div class="obs-glass obs-empty"><div class="empty"><div class="big">◌</div>没有找到这门内置课程</div></div></main>`;
       bindLearnHeader(); return;
+    }
+    if (lessonIdx === 'toolbox') {
+      if (course.id === 'deep-learning') { renderLearnToolbox(course); return; }
+      renderLearnCourse(course); return;
     }
     if (lessonIdx === '' || lessonIdx == null) { renderLearnCourse(course); return; }
     const idx = Number(lessonIdx);
@@ -8211,6 +8263,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
     disposeStarMaps();
     disposeDeepViz();
     disposeDeepScenes();
+    disposeDeepToolbox();
     disposeTutor3d();
     setObsTheme(false);
     const screenMatch = /^#\/screen\/(\d+)\?key=([A-Za-z0-9]+)/.exec(location.hash || '');
@@ -8220,7 +8273,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
     const liveMatch = /^#\/live\/(\d+)$/.exec(hash);
     if (liveMatch) return renderLivePage(Number(liveMatch[1]));
     if (hash === '#/resources') return renderResourcesPage();
-    const learnMatch = /^#\/learn(?:\/([a-z0-9-]+)(?:\/(\d+))?)?$/.exec(hash);
+    const learnMatch = /^#\/learn(?:\/([a-z0-9-]+)(?:\/(\d+|toolbox))?)?$/.exec(hash);
     if (learnMatch) return renderLearnPage(learnMatch[1] || '', learnMatch[2] == null ? '' : learnMatch[2]);
     if (!state.me) { renderLogin(); return; }
     if (hash === '#/analysis') return state.me.role === 'teacher' ? renderTeacherAnalysis() : renderStudentAnalysis();
@@ -8264,7 +8317,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       route();
     } catch {
       const bootHash = location.hash || '';
-      const bootLearn = /^#\/learn(?:\/([a-z0-9-]+)(?:\/(\d+))?)?$/.exec(bootHash);
+      const bootLearn = /^#\/learn(?:\/([a-z0-9-]+)(?:\/(\d+|toolbox))?)?$/.exec(bootHash);
       if (bootLearn) renderLearnPage(bootLearn[1] || '', bootLearn[2] == null ? '' : bootLearn[2]);
       else if (bootHash === '#/resources') renderResourcesPage();
       else renderLogin();
