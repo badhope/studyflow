@@ -4153,3 +4153,20 @@ body.theme-observatory.theme-observatory-light .dv-range input[type="range"] { a
   .dl-viz-subhead { flex-direction: column; align-items: flex-start; gap: 6px; }
   .dl-viz-subhead h3 { font-size: 19px; }
 }
+
+/* ==================== v0.14.0 统一 3D 知识星盘（课程页 / 学习分析 / 教师分析） ==================== */
+.star-map-stage .star-3d-mount { position: absolute; inset: 0; z-index: 2; }
+.star-map-stage .star-3d-mount .tutor-3d-canvas { opacity: 0; transition: opacity .35s ease; }
+.star-map-stage.star-ready .star-3d-mount .tutor-3d-canvas { opacity: 1; }
+.theme-observatory .star-map-stage.star-3d-stage,
+.theme-observatory.theme-observatory-light .star-map-stage.star-3d-stage {
+  background:
+    radial-gradient(ellipse at 50% 42%, rgba(42,120,104,.16) 0%, rgba(10,42,43,.12) 36%, rgba(4,21,24,.58) 80%, rgba(2,14,17,.86) 100%),
+    url('/assets/nebula-bg.webp') center / cover;
+  border-color: rgba(87,190,168,.3);
+  box-shadow: inset 0 1px 0 rgba(177,244,228,.22), inset 0 0 70px rgba(1,13,15,.62), 0 14px 34px rgba(8,39,36,.18);
+}
+.theme-observatory .star-map-stage.star-3d-stage::after,
+.theme-observatory.theme-observatory-light .star-map-stage.star-3d-stage::after {
+  background: radial-gradient(ellipse at 50% 42%, transparent 40%, rgba(1,12,14,.42) 100%);
+}

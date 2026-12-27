@@ -1,6 +1,6 @@
-/* 学习不通 StudyFlow · PWA Service Worker（v0.13.0）
+/* 学习不通 StudyFlow · PWA Service Worker（v0.14.0）
    仅缓存同源静态资源；/api/ 一律直连网络，不缓存登录态与学情数据。 */
-const CACHE = 'studyflow-v0.13.0-1';
+const CACHE = 'studyflow-v0.14.0-1';
 const PRECACHE = [
   '/index.html', '/app.css', '/app.js', '/builtin-courses.js', '/star-map.js', '/dl-viz.js',
   '/tutor-3d.js', '/tutor-3d-models.js', '/dl-scenes.js', '/manifest.webmanifest',

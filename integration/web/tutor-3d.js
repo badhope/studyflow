@@ -125,7 +125,9 @@ export async function mountTutorConstellation(container, opts = {}) {
     <button type="button" data-t3d-act="zoom-out" aria-label="缩小星盘">－</button>
     <button type="button" data-t3d-act="reset" aria-label="重置视角">↺</button>
     <button type="button" data-t3d-act="auto" class="auto-on" aria-label="暂停或继续自动旋转" title="自动旋转">⟳</button>`;
-  container.append(canvas, label, tip, hint, controls);
+  const showChrome = opts.showChrome !== false;
+  if (showChrome) container.append(canvas, label, tip, hint, controls);
+  else container.append(canvas, label, tip);
 
   let renderer, scene, camera, root, raycaster, envMap, pmrem, envTex;
   try {
@@ -156,6 +158,8 @@ export async function mountTutorConstellation(container, opts = {}) {
   const reducedMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   let disposed = false;
   let rafId = 0;
+  let onScreen = true;
+  let screenObserver = null;
   let width = 0, height = 0;
   let baseDistance = 10.4;
   let targetYaw = -0.34, targetPitch = -0.05;
@@ -332,6 +336,7 @@ export async function mountTutorConstellation(container, opts = {}) {
   selectionRing.visible = false;
   scene.add(selectionRing);
 
+  let labelHtmlCache = '';
   function updateLabel() {
     if (!selectedId || !nodeMap.has(selectedId)) { label.hidden = true; return; }
     const vis = nodeMap.get(selectedId);
@@ -342,7 +347,8 @@ export async function mountTutorConstellation(container, opts = {}) {
     const y = (-tmpVec.y * 0.5 + 0.5) * height;
     if (tmpVec.z > 1 || x < -40 || x > width + 40 || y < -40 || y > height + 40) { label.hidden = true; return; }
     label.hidden = false;
-    label.innerHTML = `<b>${escapeHtml(n.name)}</b><span>第 ${Number(n.lesson) + 1} 课 · ${statusLabel(n.state)} · ${escapeHtml(vis.shapeLabel || '知识点')}</span>`;
+    const html = `<b>${escapeHtml(n.name)}</b><span>第 ${Number(n.lesson) + 1} 课 · ${statusLabel(n.state)} · ${escapeHtml(vis.shapeLabel || '知识点')}</span>`;
+    if (html !== labelHtmlCache) { label.innerHTML = html; labelHtmlCache = html; }
     const side = Math.min(width < 420 ? 112 : 100, width * 0.38);
     label.style.left = `${clamp(x, side, Math.max(side, width - side))}px`;
     label.style.top = `${clamp(y - 16, 68, height - 8)}px`;
@@ -405,6 +411,14 @@ export async function mountTutorConstellation(container, opts = {}) {
   }
   const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
   if (ro) ro.observe(container);
+  if (typeof IntersectionObserver !== 'undefined') {
+    screenObserver = new IntersectionObserver((entries) => {
+      const was = onScreen;
+      onScreen = entries.some((e) => e.isIntersecting);
+      if (onScreen && !was) lastTime = performance.now();
+    }, { threshold: 0.01 });
+    screenObserver.observe(container);
+  }
   window.addEventListener('resize', resize);
   resize();
 
@@ -503,7 +517,7 @@ export async function mountTutorConstellation(container, opts = {}) {
   function animate(now) {
     if (disposed) return;
     rafId = requestAnimationFrame(animate);
-    if (document.hidden) return;
+    if (document.hidden || !onScreen) { lastTime = now; return; }
     const dt = Math.min(0.05, (now - lastTime) / 1000 || 0.016);
     lastTime = now;
     const t = now / 1000;
@@ -548,6 +562,8 @@ export async function mountTutorConstellation(container, opts = {}) {
   const inst = {
     ok: true,
     select,
+    selectSilent: select,
+    getAutoRotate: () => autoRotate,
     getSelected: () => selectedId,
     getViewState: () => ({ yaw: root.rotation.y, pitch: root.rotation.x, zoom: currentZoom, autoRotate }),
     getNodeScreenPos: (id) => {
@@ -564,6 +580,7 @@ export async function mountTutorConstellation(container, opts = {}) {
       cancelAnimationFrame(rafId);
       activeInstances.delete(inst);
       try { ro?.disconnect(); } catch { /* ignore */ }
+      try { screenObserver?.disconnect(); } catch { /* ignore */ }
       window.removeEventListener('resize', resize);
       canvas.removeEventListener('pointerdown', onPointerDown);
       canvas.removeEventListener('pointermove', onPointerMove);

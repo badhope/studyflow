@@ -190,6 +190,8 @@ export async function mountDeepLearningScene(container, idx = 0) {
   // ---------- 通用构造工具 ----------
   let disposed = false;
   let raf = 0;
+  let onScreen = true;
+  let screenObserver = null;
   let width = 1, height = 1, baseDistance = 7.8;
   let lastTime = performance.now();
   let elapsed = 0;
@@ -803,6 +805,14 @@ export async function mountDeepLearningScene(container, idx = 0) {
   resize();
   const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
   if (ro) ro.observe(container);
+  if (typeof IntersectionObserver !== 'undefined') {
+    screenObserver = new IntersectionObserver((entries) => {
+      const was = onScreen;
+      onScreen = entries.some((e) => e.isIntersecting);
+      if (onScreen && !was) lastTime = performance.now();
+    }, { threshold: 0.01 });
+    screenObserver.observe(container);
+  }
   window.addEventListener('resize', resize);
 
   function onPointerDown(ev) {
@@ -848,9 +858,10 @@ export async function mountDeepLearningScene(container, idx = 0) {
   function animate(now) {
     if (disposed) return;
     raf = requestAnimationFrame(animate);
+    if (document.hidden || !onScreen) { lastTime = now; return; }
     const dt = Math.min(0.05, (now - lastTime) / 1000 || 0.016);
     lastTime = now;
-    if (playing && !document.hidden) elapsed += dt;
+    if (playing) elapsed += dt;
     if (playing && !dragging) targetYaw += dt * (meta.spin || 0.03);
     root.rotation.y += (targetYaw - root.rotation.y) * Math.min(1, dt * 4.2);
     root.rotation.x += (targetPitch - root.rotation.x) * Math.min(1, dt * 4.2);
@@ -878,6 +889,7 @@ export async function mountDeepLearningScene(container, idx = 0) {
       cancelAnimationFrame(raf);
       activeInstances.delete(inst);
       try { ro?.disconnect(); } catch { /* ignore */ }
+      try { screenObserver?.disconnect(); } catch { /* ignore */ }
       window.removeEventListener('resize', resize);
       canvas.removeEventListener('pointerdown', onPointerDown);
       canvas.removeEventListener('pointermove', onPointerMove);

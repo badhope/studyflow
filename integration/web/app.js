@@ -1,7 +1,7 @@
 /* 学习不通 · AI 学习工作台 前端（无构建，原生 ES Module + 本地 vendor 库） */
 import { createParser as createSseParser } from './vendor/eventsource-parser/index.js';
 import { BUILTIN_COURSES } from './builtin-courses.js';
-import { mountKnowledgeStarMap, mountHeroOrb, disposeStarMaps } from './star-map.js';
+import { mountHeroOrb, disposeStarMaps } from './star-map.js';
 import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
 import { DL_SCENES, mountDeepLearningScene, disposeDeepScenes } from './dl-scenes.js';
 import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
@@ -1137,6 +1137,28 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       }).join('')}
     </div>`;
   }
+  function mountUnifiedStarMap(stageEl, { nodes, edges, statusOf, initialSelectedId, ariaLabel, onSelect }) {
+    const mappedNodes = (nodes || []).map((n) => ({ ...n, state: statusOf ? statusOf(n) : (n.state || 'todo') }));
+    const mappedEdges = (edges || []).map((e) => (Array.isArray(e) ? [e[0], e[1]] : [e.a ?? e.source, e.b ?? e.target]))
+      .filter(([a, b]) => a && b);
+    let mountEl = stageEl.querySelector(':scope > .star-3d-mount');
+    if (!mountEl) { mountEl = document.createElement('div'); mountEl.className = 'star-3d-mount'; stageEl.prepend(mountEl); }
+    return mountTutorConstellation(mountEl, {
+      nodes: mappedNodes, edges: mappedEdges, selectedId: initialSelectedId,
+      ariaLabel, showChrome: false,
+      onSelect: (id) => {
+        const node = (nodes || []).find((n) => n.id === id);
+        if (node && typeof onSelect === 'function') onSelect(node, statusOf ? statusOf(node) : node.state);
+      },
+    }).then((ctrl) => {
+      if (ctrl.ok) stageEl.classList.add('star-ready', 'star-3d-stage');
+      else {
+        try { mountEl.remove(); } catch { /* ignore */ }
+        stageEl.classList.remove('star-ready', 'star-3d-stage');
+      }
+      return ctrl;
+    });
+  }
   function bindStarControls(controlsEl, mapCtrl) {
     if (!controlsEl) return;
     const autoBtn = $('[data-star-action="autorotate"]', controlsEl);
@@ -1226,6 +1248,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
   }
   function renderLearnHome() {
     disposeStarMaps();
+    disposeTutor3d();
     setObsTheme(true);
     const totalLessons = BUILTIN_COURSES.reduce((n, c) => n + c.lessons.length, 0);
     const doneTotal = BUILTIN_COURSES.reduce((n, c) => n + courseDoneIndexes(c).length, 0);
@@ -1318,6 +1341,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
   }
   function renderLearnCourse(course) {
     disposeStarMaps();
+    disposeTutor3d();
     setObsTheme(true);
     const done = courseDoneIndexes(course);
     const doneSet = new Set(done);
@@ -1425,7 +1449,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
         const b = ev.target.closest('[data-fallback-node]');
         if (b) selectById(b.dataset.fallbackNode);
       });
-      mountKnowledgeStarMap(stageEl, {
+      mountUnifiedStarMap(stageEl, {
         nodes: graph.nodes, edges: graph.edges, statusOf, initialSelectedId: startNode.id,
         ariaLabel: `${course.title} 三维知识星图，可拖动旋转、缩放、点击知识点`,
         onSelect: (node) => updateDetail(node),
@@ -1619,6 +1643,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
   async function renderStudentAnalysis() {
     clearTimer();
     disposeStarMaps();
+    disposeTutor3d();
     setObsTheme(true);
     window.scrollTo(0, 0);
     appEl.innerHTML = `${topbar()}<main class="page obs-page obs-analysis-page"><div class="obs-glass obs-empty"><div class="empty">正在连接你的知识星图…</div></div></main>`;
@@ -1724,7 +1749,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       const b = ev.target.closest('[data-fallback-node]');
       if (b) selectById(b.dataset.fallbackNode);
     });
-    mountKnowledgeStarMap(stageEl, {
+    mountUnifiedStarMap(stageEl, {
       nodes: graph.nodes, edges: graph.edges, statusOf,
       initialSelectedId: initialNode.id,
       ariaLabel: `${deep.title} 个人三维知识星图`,
@@ -1752,6 +1777,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
   async function renderTeacherAnalysis() {
     clearTimer();
     disposeStarMaps();
+    disposeTutor3d();
     setObsTheme(true);
     window.scrollTo(0, 0);
     appEl.innerHTML = `${topbar()}<main class="page obs-page obs-analysis-page"><div class="obs-glass obs-empty"><div class="empty">正在汇总班级学习数据…</div></div></main>`;
@@ -1899,7 +1925,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       const b = ev.target.closest('[data-fallback-node]');
       if (b) selectById(b.dataset.fallbackNode);
     });
-    mountKnowledgeStarMap(stageEl, {
+    mountUnifiedStarMap(stageEl, {
       nodes: graph.nodes, edges: graph.edges, statusOf: classStatus,
       initialSelectedId: initialNode.id,
       ariaLabel: `${deep.title} 班级三维知识星图`,
@@ -1915,7 +1941,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       bindStarControls(controlsEl, ctrl);
     });
     const sel = $('#analysis-class-select');
-    if (sel) sel.addEventListener('change', () => { disposeStarMaps(); state.analysisClassId = Number(sel.value); renderTeacherAnalysis(); });
+    if (sel) sel.addEventListener('change', () => { disposeStarMaps(); disposeTutor3d(); state.analysisClassId = Number(sel.value); renderTeacherAnalysis(); });
     const aiBtn = $('#teacher-ana-ai');
     if (aiBtn) aiBtn.addEventListener('click', () => {
       const weak = weakNodes.slice(0, 4).map((n) => `${n.name}（${n.count}/${learners.length} 人掌握）`).join('、');
