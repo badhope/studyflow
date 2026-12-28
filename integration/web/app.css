@@ -229,9 +229,9 @@ p { margin: 0; }
 .course-card { border: 1px solid var(--line); border-radius: 14px; overflow: hidden; background: var(--surface); }
 .course-card + .course-card { margin-top: 14px; }
 .course-cover { height: 112px; background: linear-gradient(135deg, #0a4f44, #16897a); position: relative; display: flex; align-items: flex-end; padding: 14px 18px; color: #fff; overflow: hidden; }
-.course-cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: .9; }
+.course-cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center 40%; opacity: .9; }
 .course-cover::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0,0,0,0) 30%, rgba(10,25,24,.72)); }
-.course-cover .t { position: relative; z-index: 1; font-family: var(--serif); font-size: 20px; font-weight: 700; text-shadow: 0 2px 6px rgba(0,0,0,.35); }
+.course-cover .t { position: relative; z-index: 1; font-family: var(--serif); font-size: 20px; font-weight: 700; line-height: 1.35; max-width: calc(100% - 72px); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; text-shadow: 0 2px 6px rgba(0,0,0,.35); }
 .course-cover .tag { position: absolute; top: 12px; right: 12px; z-index: 2; font-size: 11px; padding: 2px 8px; border-radius: 999px; background: rgba(255,255,255,.92); color: var(--primary-strong); font-weight: 600; }
 .course-body { padding: 16px 18px; }
 .course-body .desc { color: var(--ink-2); font-size: 13px; margin-bottom: 12px; }
@@ -4333,4 +4333,185 @@ body.theme-observatory.theme-observatory-light .dv-range input[type="range"] { a
   .theme-observatory .obs-toolbox-head h1 { font-size: 34px; }
   .theme-observatory .obs-toolbox-head .obs-sub { font-size: 16px; }
   .theme-observatory .obs-toolbox-card { padding: 20px 18px; }
+}
+
+/* ==================== v0.16.0 细节打磨：登录首屏、封面、空态、可读性与触控 ==================== */
+
+/* 1. 课程封面：宽幅裁切时保留封面标题与副标题 */
+.course-cover img { object-position: center 40%; }
+.course-cover .t { line-height: 1.35; }
+
+/* 2. 空态统一图标：替代易被误认为加载中的虚线圆 */
+.empty .big.empty-mark {
+  display: block; width: 48px; height: 48px; margin: 0 auto 12px; padding: 0;
+  border-radius: 16px; background: rgba(14, 128, 105, .08); color: #0e806b;
+  position: relative; font-size: 0; line-height: 0; opacity: 1;
+}
+.empty .big.empty-mark::before {
+  content: ""; position: absolute; left: 14px; right: 14px; top: 17px; height: 2px;
+  border-radius: 2px; background: currentColor; opacity: .5; box-shadow: 0 7px 0 currentColor;
+}
+.empty .big.empty-mark::after {
+  content: ""; position: absolute; left: 14px; top: 31px; width: 11px; height: 2px;
+  border-radius: 2px; background: currentColor; opacity: .5;
+}
+.theme-observatory .empty .big.empty-mark,
+.theme-observatory .obs-empty .big.empty-mark {
+  background: rgba(79, 227, 176, .1); color: #79ecd3; opacity: 1;
+}
+.theme-observatory.theme-observatory-light .empty .big.empty-mark,
+.theme-observatory.theme-observatory-light .obs-empty .big.empty-mark {
+  background: rgba(14, 128, 105, .08); color: #0e806b;
+}
+
+/* 3. 手机登录首屏：压缩宣传区，先让登录表单进入视野 */
+@media (max-width: 720px) {
+  .login-wrap { padding: 14px 12px 28px; place-items: start center; }
+  .login-card { border-radius: 22px; }
+  .login-hero { padding: 20px 22px 18px; }
+  .login-hero::after { font-size: 96px; right: -8px; bottom: -28px; }
+  .login-brand { margin-bottom: 12px; }
+  .login-brand .brand-mark { width: 34px; height: 34px; font-size: 18px; }
+  .login-brand .brand-name { font-size: 17px !important; }
+  .login-hero h1 { font-size: 23px; line-height: 1.32; margin-bottom: 0; }
+  .login-hero p.lead, .login-points { display: none; }
+  .login-form { padding: 20px 22px 24px; }
+  .login-form h2 { font-size: 23px; }
+  .login-form .sub { font-size: 14px; line-height: 1.65; margin-bottom: 16px; }
+  .login-form .field { margin-bottom: 13px; }
+  .login-form .input { min-height: 48px; font-size: 16px; }
+  .login-form .login-error { font-size: 13.5px; min-height: 18px; }
+  .login-download { margin-top: 12px; font-size: 13.5px; }
+  .login-learn-link { margin-top: 12px; font-size: 14.5px; }
+  .login-learn-link span { font-size: 13px; line-height: 1.6; }
+}
+
+/* 4. 仪表盘元信息手机换行：去掉行尾孤立的分隔点 */
+@media (max-width: 640px) {
+  .theme-observatory .obs-hero-meta { gap: 6px 12px; }
+  .theme-observatory .obs-hero-meta b { display: none; }
+}
+
+/* 5. 课程资料上传：与作业附件一致的中文文件选择器 */
+.resource-file-pick { flex: 0 0 auto; align-self: center; min-height: 44px; padding: 0 16px; font-size: 14px; white-space: nowrap; }
+.res-file-name { flex: 1 1 180px; min-width: 0; color: var(--muted); font-size: 13.5px; line-height: 1.6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 640px) {
+  .v4-upload-form .resource-file-pick { flex: 1 1 100%; width: 100%; }
+  .v4-upload-form .res-file-name { flex: 1 1 100%; }
+}
+
+/* 6. 工具箱内联 code 样式与提示 */
+.dl-tb-wrap code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .9em; padding: 1px 5px; border-radius: 6px; background: rgba(15, 128, 106, .08); }
+.dl-tb-wrap .dl-formula { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; padding: 12px 14px; background: var(--tb-code); }
+.dl-tb-wrap .dl-ref-body pre code { background: transparent; padding: 0; border-radius: 0; }
+
+/* 7. 标签、状态与触控目标：面向人类可读、好点，不做细碎小字 */
+.learn-code-head button { min-height: 36px; padding: 6px 13px; font-size: 12.5px; }
+.learn-node-chip { min-height: 36px; padding: 7px 12px; font-size: 13.5px; }
+.learn-node-chip em { font-size: 12px; }
+.theme-observatory .star-rel-chip { min-height: 36px; padding: 7px 12px; font-size: 13px; }
+.theme-observatory .star-rel-chip em { font-size: 11.5px; }
+.theme-observatory .obs-lab-tag { font-size: 11.5px; padding: 3px 8px; }
+.ai-tutor-3d-badge { font-size: 12px; padding: 3px 9px; }
+.tutor-3d-label b { font-size: 14px; }
+.tutor-3d-label span { font-size: 12.5px; }
+.tutor-3d-controls button { width: 38px; height: 38px; font-size: 17px; border-radius: 11px; }
+.dl-3d-controls button { height: 38px; min-width: 38px; padding: 0 12px; font-size: 12.5px; border-radius: 10px; }
+.dl3d-anchor { font-size: 12px; }
+.dl3d-anchor.dl3d-layer-tag, .dl3d-anchor.dl3d-stage-tag, .dl3d-anchor.dl3d-soft-tag { font-size: 11.5px; }
+.dl3d-anchor.dl3d-matrix-tag { font-size: 11.5px; }
+.dl-3d-caption { font-size: 12px; }
+.dl-3d-legend span { font-size: 11.5px; }
+.dl-3d-pill { font-size: 11.5px; }
+.file-ic { font-size: 11px; }
+
+/* 8. 教师端侧栏 / 手机头部与快捷按钮可读性 */
+.th-side-brand small { font-size: 11px; letter-spacing: .1em; }
+.th-side-user div span { font-size: 11.5px; }
+.th-side-label { font-size: 11px; }
+.th-side-bottom { font-size: 11px; }
+.th-ai-chips button { font-size: 12.5px; min-height: 34px; padding: 6px 11px; }
+@media (max-width: 760px) {
+  .th-mh-brand small { font-size: 10.5px; letter-spacing: .06em; margin-top: 3px; }
+  .th-mh-icon, .th-mh-avatar { width: 40px; height: 40px; }
+  .th-copy-btn { width: 40px; height: 40px; }
+  .th-cover-tag { font-size: 11.5px; }
+  .th-cover-sub { font-size: 12.5px; }
+  .th-cover-stamp { font-size: 12px; }
+  .th-term-chip { font-size: 12px; }
+  .th-ai-chips button { font-size: 13px; min-height: 38px; padding: 0 12px; }
+  .th-ask-btn { min-height: 40px; padding: 0 13px; }
+}
+
+/* 9. 手机端可点击元素与 3D 标签尺寸 */
+@media (max-width: 640px) {
+  .topbar .obs-theme-toggle,
+  .theme-observatory .topbar .obs-theme-toggle,
+  .theme-observatory.theme-observatory-light .topbar .obs-theme-toggle {
+    min-height: 40px; height: 40px; padding: 0 12px; font-size: 13px;
+  }
+  .learn-code-head button { min-height: 40px; padding: 0 14px; font-size: 13px; }
+  .learn-node-chip { min-height: 40px; padding: 0 13px; }
+  .learn-node-chip em { font-size: 12px; }
+  .theme-observatory .star-rel-chip { min-height: 40px; padding: 0 13px; font-size: 13.5px; }
+  .theme-observatory .star-rel-chip em { font-size: 12px; }
+  .learn-tool-chip { min-height: 36px; padding: 0 13px; font-size: 13px; }
+  .tutor-3d-label b { font-size: 14px; }
+  .tutor-3d-label span { font-size: 12.5px; }
+  .tutor-3d-controls { right: 8px; bottom: 8px; gap: 4px; }
+  .tutor-3d-controls button { width: 38px; height: 38px; font-size: 17px; }
+  .tutor-3d-hint { font-size: 11.5px; }
+  .dl-3d-caption { font-size: 11.5px; max-width: 63%; padding: 4px 8px; }
+  .dl-3d-pill { font-size: 11px; padding: 4px 8px; }
+  .dl-3d-legend { bottom: 56px; }
+  .dl-3d-legend span { font-size: 11px; padding: 3px 7px; }
+  .dl-3d-controls { right: 8px; bottom: 10px; }
+  .dl-3d-controls button { height: 38px; min-width: 38px; padding: 0 11px; font-size: 12px; }
+  .dl3d-anchor { font-size: 11.5px; padding: 3px 7px; }
+  .dl3d-anchor.dl3d-token-tag { font-size: 12.5px; padding: 4px 9px; }
+  .dl3d-anchor.dl3d-layer-tag, .dl3d-anchor.dl3d-stage-tag, .dl3d-anchor.dl3d-soft-tag { font-size: 11px; }
+  .dl3d-anchor.dl3d-matrix-tag { font-size: 11px; padding: 2px 6px; }
+  .file-ic { font-size: 11px; }
+}
+@media (max-width: 370px) {
+  .tutor-3d-hint { display: none; }
+}
+
+/* v0.16.0 细节补丁：补齐残余微小文字与偏小按钮 */
+.v4-ic { font-size: 12px; }
+.th-ai-badge { font-size: 11.5px; padding: 4px 9px; }
+.theme-observatory .obs-course-main > b em { font-size: 12px; }
+.dl-3d-hint { font-size: 11.5px; }
+.theme-observatory .dv-metrics span { font-size: 11.5px; }
+.theme-observatory .dv-conf-cell span { font-size: 11.5px; }
+.theme-observatory .dv-cell.dv-out-cell { font-size: 11.5px; }
+[data-action="remove-member"] { display: inline-flex; align-items: center; justify-content: center; min-width: 48px; min-height: 36px; padding: 6px 10px; }
+@media (max-width: 760px) {
+  .th-mh-brand small { font-size: 11px; }
+  [data-action="remove-member"] { min-height: 40px; }
+}
+@media (max-width: 640px) {
+  .dl-copy-btn { min-height: 40px; padding: 0 15px; }
+  .theme-observatory .dv-cell.dv-out-cell { font-size: 11px; }
+  .theme-observatory .obs-course-main > b em { font-size: 12px; }
+}
+
+/* v0.16.0 细节补丁：资料元信息换行不再留下悬空分隔点 */
+.res-meta { display: flex; flex-wrap: wrap; gap: 2px 10px; }
+@media (max-width: 640px) {
+  .v4-actions .link-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; padding: 0 8px; }
+}
+
+/* v0.16.0 细节补丁：教师班级学员表的专属小按钮 */
+.table-members td:last-child .link-btn[data-action="remove-member"] { min-height: 36px; min-width: 48px; padding: 6px 10px; }
+@media (max-width: 760px) {
+  .table-members td:last-child .link-btn[data-action="remove-member"] { min-height: 40px; }
+}
+
+/* v0.16.0 细节补丁：剩余静态极小字号兜底 */
+.res-meta span { min-width: 0; overflow-wrap: anywhere; }
+.signin-live .signin-qr span { font-size: 11.5px; }
+.theme-observatory .star-map-label span { font-size: 11.5px; }
+@media (max-width: 640px) {
+  .theme-observatory .dv-cnn-title span { font-size: 11.5px; }
 }

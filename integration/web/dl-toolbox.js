@@ -397,7 +397,15 @@ function initMlpTool(root, on) {
   on(resetBtn, 'click', reset);
   Object.values(config).forEach((el) => on(el, 'change', reset));
   reset();
-  return () => { running = false; if (raf) { cancelAnimationFrame(raf); raf = 0; } };
+  return {
+    cleanup: () => { running = false; if (raf) { cancelAnimationFrame(raf); raf = 0; } },
+    getState: () => ({
+      step,
+      loss: step ? lastLoss.toFixed(3) : '—',
+      acc: step ? `${Math.round(lastAcc * 100)}%` : '—',
+      running,
+    }),
+  };
 }
 
 /* ---------------- 工具 02：层形状与参数量计算器 ---------------- */
@@ -536,7 +544,7 @@ function initVramTool(root, on) {
     rows.push(['激活值与临时缓存（手填）', actBytes]);
     rows.push([`显存余量 ${reserve}%`, reserveBytes]);
     if (outRows) outRows.innerHTML = rows.map(([k, v]) => `<div><span>${escHtml(k)}</span><b>${fmtGB(v)}</b></div>`).join('');
-    if (outFormula) outFormula.textContent = `参数状态约 ${fmtGB(stateBytes)}（${fmtGB(stateBytes) === '—' ? '' : ((stateBytes / P).toFixed(0))} 字节 / 参数）+ 激活 ${actGB.toFixed(1)} GB，再乘 ${(1 + reserve / 100).toFixed(2)} 的余量系数。`;
+    if (outFormula) outFormula.textContent = `参数状态约 ${fmtGB(stateBytes)}（${(stateBytes / P).toFixed(0)} 字节 / 参数）+ 激活 ${actGB.toFixed(1)} GB，再乘 ${(1 + reserve / 100).toFixed(2)} 的余量系数。`;
   };
   [paramsEl, actEl, optEl, precEl, resEl].forEach((el) => { on(el, 'input', compute); on(el, 'change', compute); });
   compute();
@@ -768,9 +776,11 @@ export function mountDeepLearningToolbox(root) {
     </div>`;
 
   const cleanups = [];
-  cleanups.push(initMlpTool(root, (el, ev, fn) => { if (el) { el.addEventListener(ev, fn); cleanups.push(() => el.removeEventListener(ev, fn)); } }));
-  cleanups.push(initShapeTool(root, (el, ev, fn) => { if (el) { el.addEventListener(ev, fn); cleanups.push(() => el.removeEventListener(ev, fn)); } }));
-  cleanups.push(initVramTool(root, (el, ev, fn) => { if (el) { el.addEventListener(ev, fn); cleanups.push(() => el.removeEventListener(ev, fn)); } }));
+  const on = (el, ev, fn) => { if (el) { el.addEventListener(ev, fn); cleanups.push(() => el.removeEventListener(ev, fn)); } };
+  const mlpCtl = initMlpTool(root, on);
+  cleanups.push(mlpCtl.cleanup);
+  initShapeTool(root, on);
+  initVramTool(root, on);
   $$('[data-copy-ref]', root).forEach((btn) => {
     const fn = async () => {
       const item = TOOL_REFS.find((t) => t.id === btn.dataset.copyRef);
@@ -796,14 +806,7 @@ export function mountDeepLearningToolbox(root) {
   const api = {
     getMlpState: () => {
       const sc = $('.dl-tool-card[data-tool="mlp"]', root);
-      const txt = (sel) => { const el = sc && $(sel, sc); return el ? el.textContent : ''; };
-      return {
-        step: Number(txt('[data-mlp-out="epoch"]')) || 0,
-        loss: txt('[data-mlp-out="loss"]'),
-        acc: txt('[data-mlp-out="acc"]'),
-        running: txt('[data-mlp-action="start"]') === '暂停训练',
-        canvas: !!(sc && $('[data-mlp-canvas="boundary"]', sc)),
-      };
+      return { ...mlpCtl.getState(), canvas: !!(sc && $('[data-mlp-canvas="boundary"]', sc)) };
     },
     cleanup: () => { cleanups.splice(0).forEach((fn) => { try { fn(); } catch { /* ignore */ } }); },
   };

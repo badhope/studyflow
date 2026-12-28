@@ -47,8 +47,18 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
     document.body.classList.toggle('theme-observatory-dark', !!(on && dark));
   };
   const toggleObsTheme = () => {
+    const y = window.scrollY;
     try { localStorage.setItem(OBS_THEME_KEY, getObsThemePref() === 'dark' ? 'light' : 'dark'); } catch { /* ignore */ }
     route();
+    if (y > 40) {
+      const start = performance.now();
+      const tick = () => {
+        if (window.scrollY > 1) return;
+        if (document.documentElement.scrollHeight >= y + window.innerHeight || performance.now() - start > 1800) { window.scrollTo(0, y); return; }
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    }
   };
   // 数据库时间统一按北京时间（+08:00）解析与展示，交给 dayjs；兼容带时区字符串与 Date 兜底
   const parseDate = (s) => {
@@ -591,7 +601,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
   }
 
   function discussionListHtml(list, emptyText = '还没有主题讨论', role = 'student') {
-    if (!list || !list.length) return `<div class="empty"><div class="big">◌</div>${esc(emptyText)}</div>`;
+    if (!list || !list.length) return `<div class="empty"><div class="big empty-mark" aria-hidden="true"></div>${esc(emptyText)}</div>`;
     return `<div class="disc-list">${list.map((x) => `
       <div class="disc-row" data-disc-id="${x.id}" role="button" tabindex="0">
         <div class="disc-ic ${x.authorRole === 'teacher' ? 'teacher' : ''}">${x.authorRole === 'teacher' ? '师' : '生'}</div>
@@ -650,7 +660,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
 
   function resourceItemsHtml(resources, { teacher = false } = {}) {
     const list = resources || [];
-    if (!list.length) return `<div class="empty" style="padding:22px 10px"><div class="big">◌</div>${teacher ? '还没有课程资料，上传 PDF / Office / 文本或图片试试' : '老师还没有上传课程资料'}</div>`;
+    if (!list.length) return `<div class="empty" style="padding:22px 10px"><div class="big empty-mark" aria-hidden="true"></div>${teacher ? '还没有课程资料，上传 PDF / Office / 文本或图片试试' : '老师还没有上传课程资料'}</div>`;
     const ext = (name) => {
       const m = /\.([a-zA-Z0-9]+)$/.exec(String(name || ''));
       return (m ? m[1] : '文件').slice(0, 5).toUpperCase();
@@ -660,7 +670,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
         <span class="v4-ic">${esc(ext(r.name))}</span>
         <div class="grow">
           <b>${esc(r.title || r.name)}</b>
-          <div class="small muted">${esc(r.name)} · ${esc(fmtBytes(r.size))} · ${fmtDateTime(r.createdAt)}</div>
+          <div class="small muted res-meta"><span>${esc(r.name)}</span><span>${esc(fmtBytes(r.size))}</span><span>${fmtDateTime(r.createdAt)}</span></div>
         </div>
         <div class="v4-actions">
           ${r.previewUrl ? `<a class="btn small primary" href="${esc(r.previewUrl)}" target="_blank" rel="noopener">在线预览 ↗</a>` : ''}
@@ -672,7 +682,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
 
   function announcementItemsHtml(announcements, { teacher = false } = {}) {
     const list = announcements || [];
-    if (!list.length) return `<div class="empty" style="padding:20px 10px"><div class="big">◌</div>${teacher ? '还没有课程通知，发布第一条让学员知道' : '老师还没有发布课程通知'}</div>`;
+    if (!list.length) return `<div class="empty" style="padding:20px 10px"><div class="big empty-mark" aria-hidden="true"></div>${teacher ? '还没有课程通知，发布第一条让学员知道' : '老师还没有发布课程通知'}</div>`;
     return `<div class="v4-ann-list">${list.map((a) => `
       <article class="v4-ann ${a.pinned ? 'pinned' : ''}${a.read ? ' is-read' : ''}" data-ann-id="${a.id}">
         <div class="v4-ann-head">
@@ -921,7 +931,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
             </div>
           </section>`).join('')}
         </div>
-        <div class="card res-note hidden" id="res-empty"><div class="empty" style="padding:18px 10px"><div class="big">◌</div>没有找到匹配的资源，换个关键词或分类试试</div></div>
+        <div class="card res-note hidden" id="res-empty"><div class="empty" style="padding:18px 10px"><div class="big empty-mark" aria-hidden="true"></div>没有找到匹配的资源，换个关键词或分类试试</div></div>
         <div class="card res-note"><b>关于班级资料</b><p class="small muted" style="margin-top:6px">课程资料由任课教师在班级页「课堂工具 → 课程资料」上传（PDF / Word / Excel / PPT / 文本 / 图片，单文件 ≤ 10MB）；上传后可生成在线预览与下载入口，学员在班级页直接查看。本站不收录盗版电子书或未授权期刊全文。</p></div>
       </main>`;
     if (state.me) bindTopbar();
@@ -1667,7 +1677,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
     if (!courseId) { renderLearnHome(); return; }
     const course = BUILTIN_COURSES.find((c) => c.id === courseId);
     if (!course) {
-      appEl.innerHTML = `${learnHeader()}<main class="page obs-page obs-learn-page"><a class="obs-back" href="#/learn">← 返回课程中心</a><div class="obs-glass obs-empty"><div class="empty"><div class="big">◌</div>没有找到这门内置课程</div></div></main>`;
+      appEl.innerHTML = `${learnHeader()}<main class="page obs-page obs-learn-page"><a class="obs-back" href="#/learn">← 返回课程中心</a><div class="obs-glass obs-empty"><div class="empty"><div class="big empty-mark" aria-hidden="true"></div>没有找到这门内置课程</div></div></main>`;
       bindLearnHeader(); return;
     }
     if (lessonIdx === 'toolbox') {
@@ -1841,7 +1851,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       bindTopbar(); return;
     }
     if (!classes.length) {
-      appEl.innerHTML = `${topbar()}<main class="page obs-page obs-analysis-page"><a class="obs-back" href="#/teacher">← 回到教学首页</a><div class="obs-glass obs-empty"><div class="empty"><div class="big">◌</div>还没有班级，先建一间班级再来看学习分析。<div style="margin-top:14px"><a class="obs-btn primary" href="#/teacher">去教学首页 →</a></div></div></div></main>`;
+      appEl.innerHTML = `${topbar()}<main class="page obs-page obs-analysis-page"><a class="obs-back" href="#/teacher">← 回到教学首页</a><div class="obs-glass obs-empty"><div class="empty"><div class="big empty-mark" aria-hidden="true"></div>还没有班级，先建一间班级再来看学习分析。<div style="margin-top:14px"><a class="obs-btn primary" href="#/teacher">去教学首页 →</a></div></div></div></main>`;
       bindTopbar(); return;
     }
     const classId = state.analysisClassId && classes.some((c) => Number(c.id) === Number(state.analysisClassId)) ? Number(state.analysisClassId) : Number(classes[0].id);
@@ -2011,7 +2021,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
     try {
       data = await api(`/api/public/live/${id}`);
     } catch (e) {
-      appEl.innerHTML = `<div class="live-public-wrap"><div class="live-public-card"><div class="live-public-brand"><span class="brand-mark">学</span><b>学习不通 · 直播课堂</b></div><div class="empty"><div class="big">◌</div>${esc(e.message || '直播已结束或不存在')}<div style="margin-top:14px"><a class="btn primary" href="/">回到学习不通 →</a></div></div></div></div>`;
+      appEl.innerHTML = `<div class="live-public-wrap"><div class="live-public-card"><div class="live-public-brand"><span class="brand-mark">学</span><b>学习不通 · 直播课堂</b></div><div class="empty"><div class="big empty-mark" aria-hidden="true"></div>${esc(e.message || '直播已结束或不存在')}<div style="margin-top:14px"><a class="btn primary" href="/">回到学习不通 →</a></div></div></div></div>`;
       return;
     }
     const live = data.live;
@@ -2026,6 +2036,14 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
   }
 
   // ------------------------------------------------------------------ 登录页
+  function loginTargetFor(role) {
+    const h = location.hash || '';
+    const base = h.split('?')[0];
+    const common = base === '#/analysis' || base === '#/assistant' || base === '#/resources' || base.startsWith('#/learn');
+    const own = role === 'teacher' ? (base === '#/teacher' || base.startsWith('#/teacher/')) : (base === '#/student' || base.startsWith('#/student/'));
+    if (common || own) return h;
+    return role === 'teacher' ? '#/teacher' : '#/student';
+  }
   function renderLogin() {
     setObsTheme(false);
     disposeStarMaps();
@@ -2058,15 +2076,15 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
         </section>
         <section class="login-form">
           <h2>登录学习不通</h2>
-          <p class="sub">使用平台账号登录，教师与学员自动进入对应工作台</p>
-          <form id="login-form" autocomplete="off">
-            <div class="field"><label for="login-email">邮箱</label><input class="input" id="login-email" type="email" placeholder="name@example.com" required /></div>
-            <div class="field"><label for="login-password">密码</label><input class="input" id="login-password" type="password" placeholder="请输入密码" required /></div>
-            <div class="login-error" id="login-error"></div>
+          <p class="sub">使用平台账号登录，自动进入你的工作台</p>
+          <form id="login-form" autocomplete="on">
+            <div class="field"><label for="login-email">邮箱</label><input class="input" id="login-email" type="email" autocomplete="username" placeholder="name@example.com" required /></div>
+            <div class="field"><label for="login-password">密码</label><input class="input" id="login-password" type="password" autocomplete="current-password" placeholder="请输入密码" required /></div>
+            <div class="login-error" id="login-error" role="alert" aria-live="polite"></div>
             <button class="btn primary" type="submit" style="width:100%;padding:15px 22px;font-size:16px;min-height:52px">进入工作台 →</button>
           </form>
           <div class="login-download"><a href="/download/studyflow-android.apk" download>下载安卓客户端 APK ↓</a><span>Android 手机也可直接用浏览器访问 H5</span></div>
-          <div class="login-learn-link"><a href="#/learn">不登录先逛逛内置课程 →</a><span>4 门原创课程 · 17 节内容 · 深度学习核心课 + 知识图谱</span></div>
+          <div class="login-learn-link"><a href="#/learn">不登录先逛逛内置课程 →</a><span>4 门原创课程 · 17 节内容 · 深度学习核心课</span></div>
         </section>
       </div>
     </div>`;
@@ -2075,16 +2093,19 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       const errEl = $('#login-error');
       errEl.textContent = '';
       const btn = ev.target.querySelector('button[type=submit]');
+      const btnLabel = btn.textContent;
       btn.disabled = true;
+      btn.textContent = '正在登录…';
       try {
         const d = await api('/api/auth/login', { method: 'POST', body: { email: $('#login-email').value.trim(), password: $('#login-password').value } });
         state.me = d.user;
         state.links = d.links;
-        const target = d.user.role === 'teacher' ? '#/teacher' : '#/student';
+        const target = loginTargetFor(d.user.role);
         if (location.hash === target) route(); else location.hash = target;
       } catch (e) {
         errEl.textContent = e.message || '登录失败';
         btn.disabled = false;
+        btn.textContent = btnLabel;
       }
     });
   }
@@ -2246,7 +2267,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
                 <div class="bar-row"><div class="bar"><i style="width:${pct}%"></i></div><span class="pct">${pct}%</span></div>
                 <div class="foot"><span class="muted small">点击进入班级查看课程</span><button class="btn small primary" data-class-id="${c.id}">进入班级 →</button></div>
               </div>`;
-            }).join('')}</div>` : `<div class="card"><div class="empty"><div class="big">◌</div>还没有加入班级<br/><span class="small">请联系任课教师将你加入教学班</span></div></div>`}
+            }).join('')}</div>` : `<div class="card"><div class="empty"><div class="big empty-mark" aria-hidden="true"></div>还没有加入班级<br/><span class="small">请联系任课教师将你加入教学班</span></div></div>`}
           </section>
           <aside class="stack">
             <div class="card ai-entry-card">
@@ -2346,7 +2367,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
             </div>
             ${activeRush.myRank ? '' : `<button class="btn warm" data-rush-id="${activeRush.id}" style="width:100%">抢答！手快有奖</button>`}
             ${activeRush.responses.length ? `<ol class="rush-board">${rushBoardHtml(activeRush.responses.slice(0, 3))}</ol>` : ''}
-          </div>` : `<div class="empty"><div class="big">◌</div>暂无进行中的抢答</div>`}
+          </div>` : `<div class="empty"><div class="big empty-mark" aria-hidden="true"></div>暂无进行中的抢答</div>`}
         ${pastRushes.length ? `<div class="rush-past">${pastRushes.map((r) => `
           <div class="rush-past-row"><span class="grow">${esc(r.question)}</span>${r.myRank ? `<span class="tag teal">第 ${r.myRank} 名</span>` : '<span class="tag grey">未参与</span>'}<span class="small muted">${r.respondedCount} 人</span></div>`).join('')}</div>` : ''}`;
       const liveBanner = d.live ? `<div class="v4-live-banner"><span class="pulse"></span><div class="txt"><b>直播课堂进行中 · ${esc(d.live.title)}</b><span>老师正在直播，向下找到「直播课堂」即可观看</span></div><a class="btn warm" href="#student-live-card">查看直播 →</a></div>` : '';
@@ -2415,7 +2436,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
 
             <div class="student-block" data-panel-card="study" data-panel-order="0.5" id="student-live-card">
               <div class="section-title">直播课堂 ${d.live ? '<span class="tag amber">直播中</span>' : ''}</div>
-              <div class="card v4-live-card">${d.live ? `<div class="card-head" style="margin-bottom:10px"><h2>${esc(d.live.title)}</h2><span class="hint">${fmtDateTime(d.live.createdAt)} 开播</span></div>${liveVideoHtml(d.live)}` : `<div class="empty" style="padding:20px 10px"><div class="big">◌</div>当前没有直播，老师开播后这里会出现观看入口</div>`}</div>
+              <div class="card v4-live-card">${d.live ? `<div class="card-head" style="margin-bottom:10px"><h2>${esc(d.live.title)}</h2><span class="hint">${fmtDateTime(d.live.createdAt)} 开播</span></div>${liveVideoHtml(d.live)}` : `<div class="empty" style="padding:20px 10px"><div class="big empty-mark" aria-hidden="true"></div>当前没有直播，老师开播后这里会出现观看入口</div>`}</div>
             </div>
 
             <div class="student-block" data-panel-card="study" data-panel-order="1">
@@ -2444,7 +2465,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
                     <button class="btn primary" data-open-course="${c.id}" data-href="${esc(c.href)}">去学习 →</button>
                   </div>
                 </div>
-              </article>`).join('') : `<div class="card"><div class="empty"><div class="big">◌</div>老师还没有为班级添加课程</div></div>`}
+              </article>`).join('') : `<div class="card"><div class="empty"><div class="big empty-mark" aria-hidden="true"></div>老师还没有为班级添加课程</div></div>`}
             </div>
 
             <div class="student-block" data-panel-card="interact" data-panel-order="1">
@@ -2468,7 +2489,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
                 </div>
                 ${my.submitted && z.status === 'open' && my.canRetake ? `<button class="btn small primary" data-quiz-id="${z.id}">再答一次（第 ${my.attemptsUsed + 1} 次）</button>` : my.submitted ? `<button class="btn small" data-quiz-id="${z.id}">查看答卷</button>` : z.status === 'open' ? `<button class="btn small primary" data-quiz-id="${z.id}">开始作答 →</button>` : '<span class="small muted">未参加</span>'}
               </div>`;
-            }).join('')}</div>` : `<div class="card"><div class="empty"><div class="big">◌</div>老师还没有发布随堂测验</div></div>`}
+            }).join('')}</div>` : `<div class="card"><div class="empty"><div class="big empty-mark" aria-hidden="true"></div>老师还没有发布随堂测验</div></div>`}
             </div>
 
             <div class="student-block" data-panel-card="study" data-panel-order="3">
@@ -2490,7 +2511,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
                 </div>
                 ${my.submitted ? `<button class="btn small${canRetake ? ' primary' : ''}" data-exam-id="${e.id}">${canRetake ? '查看成绩 / 再考 →' : (myPending ? '查看进度' : '查看成绩')}</button>` : open ? `<button class="btn small primary" data-exam-id="${e.id}">进入考试 →</button>` : e.state === 'not_started' ? '<span class="small muted">未到开考时间</span>' : `<button class="btn small" data-exam-id="${e.id}">查看</button>`}
               </div>`;
-            }).join('')}</div>` : `<div class="card"><div class="empty"><div class="big">◌</div>老师还没有发布正式考试</div></div>`}
+            }).join('')}</div>` : `<div class="card"><div class="empty"><div class="big empty-mark" aria-hidden="true"></div>老师还没有发布正式考试</div></div>`}
             </div>
 
             <div class="student-block" data-panel-card="study" data-panel-order="4">
@@ -2508,7 +2529,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
                 </div>
                 <button class="btn small ${!my.submitted && !closed ? 'primary' : ''}" data-hw-id="${z.id}">${my.submitted ? (my.graded ? '查看作业' : '查看 / 修改') : closed ? '查看' : '去做作业 →'}</button>
               </div>`;
-            }).join('')}</div>` : `<div class="card"><div class="empty"><div class="big">◌</div>老师还没有发布作业</div></div>`}
+            }).join('')}</div>` : `<div class="card"><div class="empty"><div class="big empty-mark" aria-hidden="true"></div>老师还没有发布作业</div></div>`}
             </div>
 
             <div class="student-block" data-panel-card="study" data-panel-order="5" id="student-resources">
@@ -2544,7 +2565,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
                         ${p.anonymous ? '<div class="small muted">匿名投票：投完才能看到票数，不展示谁投了什么</div>' : ''}
                         <button class="btn small primary" type="submit">投一票</button>
                       </form>`}
-                </div>`).join('') : `<div class="empty"><div class="big">◌</div>老师还没有发起投票</div>`}
+                </div>`).join('') : `<div class="empty"><div class="big empty-mark" aria-hidden="true"></div>老师还没有发起投票</div>`}
             </div>
             <div class="card" data-panel-card="interact" data-panel-order="3">
               <div class="card-head"><h2>我的分组</h2><span class="hint">${groups ? `${esc(groups.title)} · ${fmtDateTime(groups.createdAt)}` : '随机分组'}</span></div>
@@ -2555,7 +2576,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
                     <div class="group-title"><span>${esc(g.name)}</span><span class="small muted">${(g.members || []).length} 人</span></div>
                     <div class="group-members">${(g.members || []).map((m) => `<span class="group-chip ${Number(m.id) === Number(state.me.id) ? 'me' : ''}">${esc(m.name)}</span>`).join('')}</div>
                   </div>`).join('')}</div>`
-                : `<div class="empty" style="padding:18px 10px"><div class="big">◌</div>老师还没有分组</div>`}
+                : `<div class="empty" style="padding:18px 10px"><div class="big empty-mark" aria-hidden="true"></div>老师还没有分组</div>`}
             </div>
             <div class="card" data-panel-card="checkin" data-panel-order="1">
               <div class="card-head"><h2>签到记录</h2><span class="hint">最近 10 次</span></div>
@@ -2566,7 +2587,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
                   <td class="muted">${fmtDateTime(s.created_at)}</td>
                   <td>${s.signed ? '<span class="tag green">已签到</span>' : s.active ? '<span class="tag amber">进行中</span>' : '<span class="tag grey">未签到</span>'}</td>
                 </tr>`).join('')}</tbody>
-              </table>` : `<div class="empty"><div class="big">◌</div>暂无签到记录</div>`}
+              </table>` : `<div class="empty"><div class="big empty-mark" aria-hidden="true"></div>暂无签到记录</div>`}
             </div>
             <div class="card" data-panel-card="checkin" data-panel-order="2">
               <div class="card-head"><h2>学习提示</h2></div>
@@ -2844,7 +2865,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       let listHtml = '';
       if (visible.length) listHtml = `<div class="wrong-list">${cards}</div>`;
       else if (items.length) {
-        listHtml = `<div class="card"><div class="empty"><div class="big">◌</div>当前筛选下没有错题<br/><span class="small">换个学习状态或知识点看看，也可以清除筛选</span><div style="margin-top:14px"><button class="btn small" type="button" id="wb-clear-filter">清除筛选</button></div></div></div>`;
+        listHtml = `<div class="card"><div class="empty"><div class="big empty-mark" aria-hidden="true"></div>当前筛选下没有错题<br/><span class="small">换个学习状态或知识点看看，也可以清除筛选</span><div style="margin-top:14px"><button class="btn small" type="button" id="wb-clear-filter">清除筛选</button></div></div></div>`;
       } else if (!lockedQuizzes.length) {
         listHtml = `<div class="card"><div class="empty"><div class="big">✓</div>暂时没有错题<br/><span class="small">完成随堂测验或正式考试后，做错的客观题会自动收进这里</span></div></div>`;
       }
@@ -3450,7 +3471,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
           </div>
         </form>
       ` : `
-        <div class="card"><div class="empty"><div class="big">◌</div>${quiz.status === 'open' ? '你没有可用的作答机会' : '测验已结束，你未参加本次测验'}<br/><span class="small">如需补做，请联系任课教师重新开放</span></div></div>
+        <div class="card"><div class="empty"><div class="big empty-mark" aria-hidden="true"></div>${quiz.status === 'open' ? '你没有可用的作答机会' : '测验已结束，你未参加本次测验'}<br/><span class="small">如需补做，请联系任课教师重新开放</span></div></div>
       `}
     </main>`;
 
@@ -3678,7 +3699,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       <main class="page quiz-page exam-page">
         <button class="back-link" id="back-class">← 返回班级空间</button>
         ${heroHead('正式考试')}
-        <div class="card"><div class="empty"><div class="big">◌</div>${esc(msg)}<br/><span class="small">${reason === 'not_started' ? '请到开考时间后再进入考场' : '如需额外作答机会，请联系任课教师重置'}</span></div></div>
+        <div class="card"><div class="empty"><div class="big empty-mark" aria-hidden="true"></div>${esc(msg)}<br/><span class="small">${reason === 'not_started' ? '请到开考时间后再进入考场' : '如需额外作答机会，请联系任课教师重置'}</span></div></div>
         <div class="flex justify-end mt16"><button class="btn primary" id="back-class-2">返回班级空间 →</button></div>
       </main>`;
       bindTopbar();
@@ -5458,7 +5479,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
               </div>
               <div class="exam-attempt-list">${list.map(renderAttempt).join('')}</div>
             </div>`;
-          }).join('')}</div>` : `<div class="empty" style="padding:16px 0"><div class="big">◌</div>还没有学员交卷${exam.status === 'draft' ? '（考试尚未发布）' : ''}</div>`;
+          }).join('')}</div>` : `<div class="empty" style="padding:16px 0"><div class="big empty-mark" aria-hidden="true"></div>还没有学员交卷${exam.status === 'draft' ? '（考试尚未发布）' : ''}</div>`;
         const paperHtml = `
           <div class="section-title" style="margin:16px 0 8px;font-size:15px">试卷与标准答案 <span class="count">${questions.length}</span></div>
           <div class="q-list exam-paper">${questions.map((qq, i) => `
@@ -5657,7 +5678,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
             </div>
             <div class="small muted" style="margin-top:12px;line-height:1.75">按每位学员的最高分答卷统计；选择题展示选项占比（选择该项的学员数 / 已交卷学员数，多选题分别计入各选项），填空 / 计算题展示正确答案与答错名单。</div>
           </div>
-          ${empty ? '<div class="card" style="margin-top:14px"><div class="empty"><div class="big">◌</div>还没有学员提交，先等大家作答后再看逐题分析</div></div>' : ''}
+          ${empty ? '<div class="card" style="margin-top:14px"><div class="empty"><div class="big empty-mark" aria-hidden="true"></div>还没有学员提交，先等大家作答后再看逐题分析</div></div>' : ''}
           <div class="quiz-analysis-list">${qHtml}</div>`;
       } catch (e) {
         mask.querySelector('.modal-body').innerHTML = `<div class="empty">${esc(e.message || '加载失败')}</div>`;
@@ -5734,7 +5755,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
                 <input class="input small" data-grade-comment placeholder="评语（选填）" value="${esc(s.comment || '')}" maxlength="500" style="flex:1;min-width:180px" />
                 <button class="btn small primary" data-grade-save>${s.graded ? '更新批改' : '保存批改'}</button>
               </div>
-            </div>`).join('') : `<div class="empty"><div class="big">◌</div>还没有学员提交本次作业</div>`}
+            </div>`).join('') : `<div class="empty"><div class="big empty-mark" aria-hidden="true"></div>还没有学员提交本次作业</div>`}
         </div>
         <div class="modal-foot"><button class="btn" data-close>关闭</button></div>
       </div>`;
@@ -6117,7 +6138,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
         </div>
         ${weakKps.length ? `<div class="weak-kp-list">${weakKps.slice(0, 4).map(weakKpItem).join('')}</div>
           ${weakKps.length > 4 ? `<details class="weak-kp-more"><summary>查看另外 ${weakKps.length - 4} 个知识点</summary><div class="weak-kp-list">${weakKps.slice(4).map(weakKpItem).join('')}</div></details>` : ''}`
-          : '<div class="empty weak-kp-empty"><div class="big">◌</div>完成随堂测验或正式考试后，这里会按知识点显示班级的薄弱项与走势</div>'}
+          : '<div class="empty weak-kp-empty"><div class="big empty-mark" aria-hidden="true"></div>完成随堂测验或正式考试后，这里会按知识点显示班级的薄弱项与走势</div>'}
       </div>`;
 
     appEl.innerHTML = `
@@ -6252,7 +6273,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
                   <td><button class="link-btn small" data-action="remove-member" data-uid="${m.id}" data-name="${esc(m.name)}" style="color:var(--red);white-space:nowrap">移除</button></td>
                 </tr>`;
               }).join('')}</tbody>
-            </table></div>` : `<div class="empty"><div class="big">◌</div>还没有学员，点击右上角「添加学员」</div>`}
+            </table></div>` : `<div class="empty"><div class="big empty-mark" aria-hidden="true"></div>还没有学员，点击右上角「添加学员」</div>`}
           </div>
 
           <div class="card" id="course-bind-card" data-panel-card="teach" data-panel-order="1">
@@ -6262,7 +6283,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
             </div>
             ${d.courses.length ? d.courses.map((c) => `
               <div class="course-card" style="margin-bottom:14px">
-                <div class="course-cover" style="height:96px">
+                <div class="course-cover" style="height:124px">
                   ${c.coverUrl ? `<img src="${esc(c.coverUrl)}" alt="" class="course-cover-img" />` : ''}
                   <span class="t ${c.coverUrl ? 'as-fallback' : ''}">${esc(c.title)}</span>
                 </div>
@@ -6284,7 +6305,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
                     </li>`).join('')}
                   </ul>
                 </div>
-              </div>`).join('') : `<div class="empty"><div class="big">◌</div>还没有绑定课程</div>`}
+              </div>`).join('') : `<div class="empty"><div class="big empty-mark" aria-hidden="true"></div>还没有绑定课程</div>`}
             ${available.length ? `<div class="inline-form mt16" style="padding-top:16px;border-top:1px dashed var(--line)">
               <select class="input small" id="course-select" style="flex:1;min-width:200px" aria-label="选择要加入班级的课程">
                 ${available.map((c) => `<option value="${c.id}">${esc(c.title)}（${c.hours.length} 课时）</option>`).join('')}
@@ -6297,7 +6318,8 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
             <div class="card-head"><h2>课程资料 <span class="muted small" style="font-family:var(--sans)">${(d.resources || []).length}</span></h2><span class="hint">PDF / Office / 文本 / 图片 · 在线预览</span></div>
             <form id="resource-form" class="inline-form v4-upload-form">
               <input class="input small" id="resource-title" maxlength="120" placeholder="资料标题（选填，默认用文件名）" style="flex:1;min-width:180px" />
-              <input class="input small" id="resource-file" type="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.md,.csv,.png,.jpg,.jpeg,.webp,.gif" required style="flex:1;min-width:200px" aria-label="选择课程资料文件" />
+              <label class="file-pick-btn resource-file-pick"><span>＋ 选择资料文件</span><input class="hw-file-native" id="resource-file" type="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.md,.csv,.png,.jpg,.jpeg,.webp,.gif" aria-label="选择课程资料文件" /></label>
+              <span class="res-file-name" id="resource-file-name">未选择文件</span>
               <button class="btn primary small" type="submit">上传资料</button>
             </form>
             <div class="small muted" style="margin:8px 0 12px">单文件 ≤ 10MB；上传后学员可在班级页在线预览或下载。</div>
@@ -6355,7 +6377,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
                   <button class="btn small" data-action="toggle-quiz" data-id="${z.id}" data-status="${z.status === 'open' ? 'closed' : 'open'}">${z.status === 'open' ? '结束测验' : '重新开放'}</button>
                   ${z.submittedCount === 0 ? `<button class="link-btn small" data-action="delete-quiz" data-id="${z.id}" data-title="${esc(z.title)}" style="color:var(--red)">删除</button>` : ''}
                 </div>
-              </div>`).join('')}</div>` : `<div class="empty"><div class="big">◌</div>还没有随堂测验${d.courses.length ? '：点右上角「新建随堂测验」，支持单选 / 多选 / 判断 / 填空 / 计算与题库随机抽题' : '，请先为班级绑定课程'}</div>`}
+              </div>`).join('')}</div>` : `<div class="empty"><div class="big empty-mark" aria-hidden="true"></div>还没有随堂测验${d.courses.length ? '：点右上角「新建随堂测验」，支持单选 / 多选 / 判断 / 填空 / 计算与题库随机抽题' : '，请先为班级绑定课程'}</div>`}
           </div>
 
           <div class="card" id="question-bank-card" data-panel-card="teach" data-panel-order="4">
@@ -6374,7 +6396,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
                   <button class="btn small" data-action="edit-question" data-id="${qq.id}">编辑</button>
                   <button class="link-btn small" data-action="delete-question" data-id="${qq.id}" style="color:var(--red)">删除</button>
                 </div>
-              </div>`).join('')}</div>` : `<div class="empty"><div class="big">◌</div>题库还是空的：可添加单选 / 多选 / 判断 / 填空 / 计算 / 编程题，正式考试可直接选题；单选、多选、判断、填空、计算题可被随堂测验随机抽题（编程题只用于正式考试）</div>`}
+              </div>`).join('')}</div>` : `<div class="empty"><div class="big empty-mark" aria-hidden="true"></div>题库还是空的：可添加单选 / 多选 / 判断 / 填空 / 计算 / 编程题，正式考试可直接选题；单选、多选、判断、填空、计算题可被随堂测验随机抽题（编程题只用于正式考试）</div>`}
           </div>
 
           <div class="card" data-panel-card="teach" data-panel-order="5">
@@ -6407,7 +6429,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
                   ${z.submittedCount === 0 ? `<button class="link-btn small" data-action="delete-exam" data-id="${z.id}" data-title="${esc(z.title)}" style="color:var(--red)">删除</button>` : ''}
                 </div>
               </div>`;
-            }).join('')}</div>` : `<div class="empty"><div class="big">◌</div>还没有正式考试${d.courses.length ? '：点右上角「新建考试」，试卷直接由 SurveyKing 引擎托管并自动判分' : '，请先为班级绑定课程'}</div>`}
+            }).join('')}</div>` : `<div class="empty"><div class="big empty-mark" aria-hidden="true"></div>还没有正式考试${d.courses.length ? '：点右上角「新建考试」，试卷直接由 SurveyKing 引擎托管并自动判分' : '，请先为班级绑定课程'}</div>`}
           </div>
 
           <div class="card" id="homework-card" data-panel-card="teach" data-panel-order="2">
@@ -6430,7 +6452,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
                   <button class="btn small" data-action="toggle-hw" data-id="${z.id}" data-status="${z.status === 'open' ? 'closed' : 'open'}">${z.status === 'open' ? '结束作业' : '重新开放'}</button>
                   ${z.submittedCount === 0 ? `<button class="link-btn small" data-action="delete-hw" data-id="${z.id}" data-title="${esc(z.title)}" style="color:var(--red)">删除</button>` : ''}
                 </div>
-              </div>`).join('')}</div>` : `<div class="empty"><div class="big">◌</div>还没有发布作业${d.courses.length ? '：点右上角「发布作业」，学员提交后在线批改并计入任务点' : '，请先为班级绑定课程'}</div>`}
+              </div>`).join('')}</div>` : `<div class="empty"><div class="big empty-mark" aria-hidden="true"></div>还没有发布作业${d.courses.length ? '：点右上角「发布作业」，学员提交后在线批改并计入任务点' : '，请先为班级绑定课程'}</div>`}
           </div>
 
           <div class="card" id="discussion-card" data-panel-card="interact" data-panel-order="5">
@@ -6459,7 +6481,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
                     ${p.totalVotes === 0 ? `<button class="link-btn small" data-action="delete-poll" data-id="${p.id}" data-question="${esc(p.question)}" style="color:var(--red)">删除</button>` : ''}
                   </div>
                 </div>
-              </div>`).join('') : `<div class="empty"><div class="big">◌</div>还没有投票：点右上角「发起投票」，学员端实时投票并展示结果</div>`}
+              </div>`).join('') : `<div class="empty"><div class="big empty-mark" aria-hidden="true"></div>还没有投票：点右上角「发起投票」，学员端实时投票并展示结果</div>`}
           </div>
 
           <div class="card rush-card" id="teacher-rush-card" data-panel-card="interact" data-panel-order="3">
@@ -6581,7 +6603,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
                     <div class="group-title"><span>${esc(g.name)}</span><span class="small muted">${(g.members || []).length} 人</span></div>
                     <div class="group-members">${(g.members || []).map((m) => `<span class="group-chip">${esc(m.name)}</span>`).join('')}</div>
                   </div>`).join('')}</div>
-              </div>` : `<div class="empty" style="padding:18px 10px"><div class="big">◌</div>还没有分组，设置组数后点「随机分组」</div>`}
+              </div>` : `<div class="empty" style="padding:18px 10px"><div class="big empty-mark" aria-hidden="true"></div>还没有分组，设置组数后点「随机分组」</div>`}
             ${groupSets.length > 1 ? `<div class="group-history">
               <div class="small muted mb8">分组记录（最近 ${groupSets.length} 次）</div>
               ${groupSets.map((gs) => `<div class="rush-past-row"><span class="grow">${esc(gs.title)}</span><span class="small muted">${fmtDateTime(gs.createdAt)} · ${gs.memberCount} 人</span><button class="link-btn small" data-action="delete-group" data-id="${gs.id}" style="color:var(--red)">删除</button></div>`).join('')}
@@ -6650,13 +6672,20 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
 
     // v0.4.0 课程资料上传 / 删除
     const resourceForm = $('#resource-form');
+    const resFileInput = $('#resource-file');
+    if (resFileInput) resFileInput.addEventListener('change', () => {
+      const f = resFileInput.files && resFileInput.files[0];
+      const nameEl = $('#resource-file-name');
+      if (nameEl) nameEl.textContent = f ? `${f.name} · ${(f.size / 1024 / 1024).toFixed(2)} MB` : '未选择文件';
+    });
     if (resourceForm) resourceForm.addEventListener('submit', async (ev) => {
       ev.preventDefault();
       const fileInput = $('#resource-file');
       const file = fileInput && fileInput.files && fileInput.files[0];
       if (!file) { toast('请选择要上传的资料文件', 'error'); return; }
+      if (file.size > 10 * 1024 * 1024) { toast('单个资料不能超过 10MB，请压缩后再上传', 'error'); return; }
       const btn = resourceForm.querySelector('button[type=submit]');
-      if (btn) btn.disabled = true;
+      if (btn) { btn.disabled = true; btn.textContent = '上传中…'; }
       try {
         const fd = new FormData();
         fd.append('file', file);
@@ -6665,7 +6694,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
         await api(`/api/teacher/classes/${id}/resources`, { method: 'POST', body: fd });
         toast('课程资料已上传', 'ok');
         renderTeacherClass(id);
-      } catch (e) { toast(e.message, 'error'); if (btn) btn.disabled = false; }
+      } catch (e) { toast(e.message, 'error'); if (btn) { btn.disabled = false; btn.textContent = '上传资料'; } }
     });
     $$('[data-del-resource]').forEach((b) => b.addEventListener('click', async () => {
       if (!confirm(`确定删除资料「${b.dataset.name}」吗？`)) return;
