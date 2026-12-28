@@ -131,16 +131,102 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
     if (source) source.remove();
   }
 
-  function setupWorkspaceTabs(storageKey, defaultTab) {
+  // v0.17.0 二级分区导航：班级页的每个一级分栏再拆成可深链的小分区，只展示当前分区。
+  function mountPanelSections(defs) {
+    Object.entries(defs || {}).forEach(([panelName, def]) => {
+      const panel = $(`.class-panel[data-panel="${panelName}"], .student-panel[data-panel="${panelName}"]`);
+      if (!panel) return;
+      const nav = document.createElement('div');
+      nav.className = 'workspace-subnav';
+      nav.setAttribute('role', 'tablist');
+      nav.setAttribute('aria-label', def.ariaLabel || '分区导航');
+      nav.innerHTML = (def.sections || []).map((s) => `<button type="button" class="sub-tab" role="tab" data-sub-tab="${esc(s.key)}" aria-selected="false">
+        <span>${esc(s.label)}</span>${s.count != null ? `<em>${esc(String(s.count))}</em>` : ''}${s.dot ? '<i class="sub-dot" aria-hidden="true"></i>' : ''}
+      </button>`).join('');
+      panel.prepend(nav);
+    });
+  }
+
+  function stripHashParam(name) {
+    try {
+      const raw = location.hash.replace(/^#/, '');
+      const [path, query = ''] = raw.split('?');
+      const q = new URLSearchParams(query);
+      if (!q.has(name)) return;
+      q.delete(name);
+      const qs = q.toString();
+      history.replaceState(null, '', `${location.pathname}${location.search}#${path}${qs ? `?${qs}` : ''}`);
+    } catch { /* ignore */ }
+  }
+
+  function setupWorkspaceTabs(storageKey, defaultTab, options = {}) {
     const tabs = $$('.workspace-tab');
     const panels = $$('.class-panel, .student-panel');
-    if (!tabs.length || !panels.length) return;
+    if (!tabs.length || !panels.length) return null;
     const valid = new Set(panels.map((el) => el.dataset.panel));
+    const sectionDefs = options.sections || {};
+    const secStoreKey = `${storageKey}-sections`;
+    let savedSections = {};
+    try { savedSections = JSON.parse(sessionStorage.getItem(secStoreKey) || '{}') || {}; } catch { savedSections = {}; }
     let saved = defaultTab;
     try { saved = sessionStorage.getItem(storageKey) || defaultTab; } catch { /* ignore */ }
+    if (options.requestedTab && valid.has(options.requestedTab)) saved = options.requestedTab;
     if (!valid.has(saved)) saved = defaultTab;
-    const activate = (name, scroll) => {
+    let activeTab = saved;
+    const activeSec = {};
+    const normalizeSection = (tab, preferred) => {
+      const def = sectionDefs[tab];
+      if (!def || !def.sections || !def.sections.length) return '';
+      const keys = new Set(def.sections.map((s) => s.key));
+      const candidates = [preferred, activeSec[tab], savedSections[tab], def.default];
+      for (const c of candidates) if (c && keys.has(c)) return c;
+      return def.sections[0].key;
+    };
+    const syncHash = () => {
+      if (!options.syncHash || !options.baseHash) return;
+      try {
+        const sec = sectionDefs[activeTab] ? activeSec[activeTab] : '';
+        const base = String(options.baseHash || '').replace(/^#/, '');
+        let next = `${base}?tab=${encodeURIComponent(activeTab)}`;
+        if (sec) next += `&sec=${encodeURIComponent(sec)}`;
+        if (location.hash !== `#${next}`) history.replaceState(null, '', `${location.pathname}${location.search}#${next}`);
+      } catch { /* ignore */ }
+    };
+    const activateSection = (tab, sec, opts = {}) => {
+      const def = sectionDefs[tab];
+      if (!def || !valid.has(tab)) return;
+      const panel = panels.find((p) => p.dataset.panel === tab);
+      if (!panel) return;
+      const nextSec = normalizeSection(tab, sec);
+      if (!nextSec) return;
+      activeSec[tab] = nextSec;
+      savedSections[tab] = nextSec;
+      try { sessionStorage.setItem(secStoreKey, JSON.stringify(savedSections)); } catch { /* ignore */ }
+      const subnav = $('.workspace-subnav', panel);
+      if (subnav) {
+        const activeBtn = $(`.sub-tab[data-sub-tab="${nextSec}"]`, subnav);
+        $$('.sub-tab', subnav).forEach((b) => {
+          const on = b.dataset.subTab === nextSec;
+          b.classList.toggle('active', on);
+          b.setAttribute('aria-selected', on ? 'true' : 'false');
+          b.tabIndex = on ? 0 : -1;
+        });
+        if (activeBtn && opts.scrollSection) {
+          const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+          window.scrollTo({ top: Math.max(0, subnav.getBoundingClientRect().top + window.scrollY - 84), behavior: reduce ? 'auto' : 'smooth' });
+          subnav.scrollTo({ left: Math.max(0, activeBtn.offsetLeft - subnav.clientWidth / 2 + activeBtn.offsetWidth / 2), behavior: reduce ? 'auto' : 'smooth' });
+        }
+      }
+      $$('[data-panel-section]', panel).forEach((card) => {
+        const on = card.dataset.panelSection === nextSec;
+        card.classList.toggle('sub-hidden', !on);
+        card.setAttribute('aria-hidden', on ? 'false' : 'true');
+      });
+      if (activeTab === tab) syncHash();
+    };
+    const activate = (name, scroll, opts = {}) => {
       if (!valid.has(name)) name = defaultTab;
+      activeTab = name;
       tabs.forEach((tab) => {
         const on = tab.dataset.workspaceTab === name;
         tab.classList.toggle('active', on);
@@ -149,7 +235,9 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       });
       panels.forEach((panel) => panel.classList.toggle('hidden', panel.dataset.panel !== name));
       try { sessionStorage.setItem(storageKey, name); } catch { /* ignore */ }
-      if (scroll) {
+      if (sectionDefs[name]) activateSection(name, opts.section, { scrollSection: scroll });
+      syncHash();
+      if (scroll && !sectionDefs[name]) {
         const bar = $('.workspace-tabs');
         if (bar) {
           const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -168,7 +256,30 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
         activate(next.dataset.workspaceTab, false);
       });
     });
-    activate(saved, false);
+    Object.keys(sectionDefs).forEach((panelName) => {
+      const panel = panels.find((p) => p.dataset.panel === panelName);
+      if (!panel) return;
+      const subnav = $('.workspace-subnav', panel);
+      if (!subnav) return;
+      const subTabs = $$('.sub-tab', subnav);
+      subTabs.forEach((b) => {
+        b.addEventListener('click', () => activateSection(panelName, b.dataset.subTab, { scrollSection: true }));
+        b.addEventListener('keydown', (ev) => {
+          if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
+          ev.preventDefault();
+          const i = subTabs.indexOf(b);
+          const next = subTabs[(i + (ev.key === 'ArrowRight' ? 1 : subTabs.length - 1)) % subTabs.length];
+          next.focus();
+          activateSection(panelName, next.dataset.subTab, { scrollSection: false });
+        });
+      });
+    });
+    activate(saved, false, { section: options.requestedTab === saved ? options.requestedSection : '' });
+    return {
+      activate,
+      activateSection,
+      getState: () => ({ activeTab, activeSec: { ...activeSec } }),
+    };
   }
 
   // ------------------------------------------------------------------ v0.0.11 作业附件工具
@@ -376,7 +487,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
         </div>
         <div class="topbar-spacer"></div>
         <a class="link-btn" href="#/learn"${location.hash.startsWith('#/learn') ? ' aria-current="page"' : ''}>课程中心</a>
-        <a class="link-btn analysis-top-link" href="#/analysis"${location.hash === '#/analysis' ? ' aria-current="page"' : ''}>学习分析</a>
+        <a class="link-btn analysis-top-link" href="#/analysis"${location.hash.startsWith('#/analysis') ? ' aria-current="page"' : ''}>学习分析</a>
         <a class="link-btn" href="#/resources"${location.hash === '#/resources' ? ' aria-current="page"' : ''}>资源中心</a>
         <button type="button" class="link-btn obs-theme-toggle" id="obs-theme-toggle" aria-label="切换日间 / 夜间主题">${obsThemeToggleLabel()}</button>
         <a class="link-btn assistant-link" href="#/assistant"${location.hash.startsWith('#/assistant') ? ' aria-current="page"' : ''}><span class="assistant-full">AI 助手</span><span class="assistant-short">AI</span></a>
@@ -391,7 +502,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
     </header>
     <nav class="obs-mobile-nav obs-mobile-nav-auth" aria-label="移动端快捷导航">
       <a href="#/learn"${location.hash.startsWith('#/learn') ? ' class="active"' : ''}>课程</a>
-      <a href="#/analysis"${location.hash === '#/analysis' ? ' class="active"' : ''}>分析</a>
+      <a href="#/analysis"${location.hash.startsWith('#/analysis') ? ' class="active"' : ''}>分析</a>
       <a href="#/assistant"${location.hash.startsWith('#/assistant') ? ' class="active"' : ''}>AI 助手</a>
       <a href="#/resources"${location.hash === '#/resources' ? ' class="active"' : ''}>资源</a>
     </nav>`;
@@ -1692,7 +1803,23 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
 
   // ------------------------------------------------------------------ v0.7.0 用户分析 / 学情画像
   function obsStatCardsHtml(cards) {
-    return `<div class="obs-stats">${cards.map((c) => `<div class="obs-glass obs-stat"><span>${esc(c.label)}</span><b>${c.value}</b><small>${esc(c.sub || '')}</small></div>`).join('')}</div>`;
+    const body = (c) => `<span>${esc(c.label)}</span><b>${c.value}</b><small>${esc(c.sub || '')}</small>`;
+    return `<div class="obs-stats">${cards.map((c) => {
+      if (c.href) return `<a class="obs-glass obs-stat obs-stat-link" href="${esc(c.href)}">${body(c)}</a>`;
+      if (c.jump) return `<button type="button" class="obs-glass obs-stat obs-stat-link" data-scroll-target="${esc(c.jump)}">${body(c)}</button>`;
+      return `<div class="obs-glass obs-stat">${body(c)}</div>`;
+    }).join('')}</div>`;
+  }
+  function obsJumpNavHtml(items) {
+    return `<nav class="obs-jump-nav" aria-label="本页分区快捷跳转">${items.map((it) => `<button type="button" class="obs-jump-btn" data-scroll-target="${esc(it.target)}">${esc(it.label)}</button>`).join('')}</nav>`;
+  }
+  function bindObsJumpNav() {
+    $$('[data-scroll-target]').forEach((b) => b.addEventListener('click', () => {
+      const target = document.getElementById(b.dataset.scrollTarget);
+      if (!target) return;
+      const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      target.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
+    }));
   }
   function starControlsHtml(id) {
     return `<div class="star-controls" id="${id}">
@@ -1756,11 +1883,16 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
             <a class="obs-btn ghost" href="#/learn/${deep.id}">查看课程与知识星图 →</a>
           </div>
         </header>
+        ${obsJumpNavHtml([
+          { label: '知识星图', target: 'profile-graph' },
+          { label: '下一步怎么学', target: 'ana-next' },
+          { label: '课程进度', target: 'ana-courses' },
+        ])}
         ${obsStatCardsHtml([
-          { label: '深度学习课时', value: `${stats.doneCount}<small> / ${stats.totalLessons} 节</small>`, sub: stats.started ? '按「学完这一节」统计' : '还没开始，先学第一课' },
-          { label: '自测正确率', value: stats.quizCorrect > 0 ? `${stats.accuracy}<small>%</small>` : '—', sub: `已答对 ${stats.quizCorrect} / ${stats.quizTotal} 题` },
-          { label: '知识点掌握', value: `${stats.masteredNodes}<small> / ${stats.totalNodes}</small>`, sub: `${stats.learningNodes} 个正在学习` },
-          { label: '云端同步', value: '已开启', sub: '教师端班级分析可见你的进度' },
+          { label: '深度学习课时', value: `${stats.doneCount}<small> / ${stats.totalLessons} 节</small>`, sub: stats.started ? '按「学完这一节」统计 · 去课程' : '还没开始，先学第一课', href: `#/learn/${deep.id}` },
+          { label: '自测正确率', value: stats.quizCorrect > 0 ? `${stats.accuracy}<small>%</small>` : '—', sub: `已答对 ${stats.quizCorrect} / ${stats.quizTotal} 题 · 看补弱点`, jump: 'ana-next' },
+          { label: '知识点掌握', value: `${stats.masteredNodes}<small> / ${stats.totalNodes}</small>`, sub: `${stats.learningNodes} 个正在学习 · 看星图`, jump: 'profile-graph' },
+          { label: '云端同步', value: '已开启', sub: '教师端班级分析可见你的进度', href: '#/student?focus=classes' },
         ])}
         <section class="star-universe two-col" id="profile-graph" aria-label="我的知识星图">
           <div class="star-map-stage" id="profile-star-map">
@@ -1773,7 +1905,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
         ${starControlsHtml('profile-star-controls')}
         <p class="star-hint">我的知识星图 · ${esc(deep.title)} · 拖动旋转 / 滚轮缩放 / 点击节点查看知识点</p>
         <div class="obs-analysis-two-col">
-          <section class="obs-glass obs-next-card">
+          <section class="obs-glass obs-next-card" id="ana-next">
             <div class="obs-eyebrow">下一步怎么学</div>
             <h2>${nextLesson >= 0 ? `第 ${nextLesson + 1} 课 · ${esc(deep.lessons[nextLesson].title)}` : '课时已全部学完'}</h2>
             <p class="obs-sub-small">${nextLesson >= 0 ? '先读完这一节，再完成下面的即时自测；学完并答对自测，知识点会在星图上变成“已掌握”。' : '现在可以回头重做自测，把还没掌握的知识点补齐。'}</p>
@@ -1784,13 +1916,14 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
             </div>
             <button type="button" class="obs-btn ghost" id="ana-ai-btn" style="width:100%;justify-content:center">让 AI 帮我制定补弱计划 →</button>
           </section>
-          <section class="obs-glass obs-other-courses">
+          <section class="obs-glass obs-other-courses" id="ana-courses">
             <div class="obs-section-head"><div><div class="obs-eyebrow">课程进度</div><h2>我的其他课程</h2></div><span class="obs-count">${BUILTIN_COURSES.length} 门</span></div>
             <div class="obs-mini-course-list">${courseRows}</div>
           </section>
         </div>
       </main>`;
     bindTopbar();
+    bindObsJumpNav();
     const stageEl = $('#profile-star-map');
     const detailEl = $('#student-node-detail');
     const controlsEl = $('#profile-star-controls');
@@ -1836,7 +1969,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
     });
   }
 
-  async function renderTeacherAnalysis() {
+  async function renderTeacherAnalysis(params = new URLSearchParams()) {
     clearTimer();
     disposeStarMaps();
     disposeTutor3d();
@@ -1854,7 +1987,9 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       appEl.innerHTML = `${topbar()}<main class="page obs-page obs-analysis-page"><a class="obs-back" href="#/teacher">← 回到教学首页</a><div class="obs-glass obs-empty"><div class="empty"><div class="big empty-mark" aria-hidden="true"></div>还没有班级，先建一间班级再来看学习分析。<div style="margin-top:14px"><a class="obs-btn primary" href="#/teacher">去教学首页 →</a></div></div></div></main>`;
       bindTopbar(); return;
     }
-    const classId = state.analysisClassId && classes.some((c) => Number(c.id) === Number(state.analysisClassId)) ? Number(state.analysisClassId) : Number(classes[0].id);
+    const qClass = Number(params.get('class') || 0) || 0;
+    const preferredClassId = qClass || state.analysisClassId;
+    const classId = preferredClassId && classes.some((c) => Number(c.id) === Number(preferredClassId)) ? Number(preferredClassId) : Number(classes[0].id);
     state.analysisClassId = classId;
     let data;
     try { data = await api(`/api/teacher/classes/${classId}/learning-analysis?courseId=deep-learning`); }
@@ -1929,11 +2064,16 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
             <a class="obs-btn ghost" href="#/learn/${deep.id}">查看课程与星图 →</a>
           </div>
         </header>
+        ${obsJumpNavHtml([
+          { label: '班级知识星图', target: 'teacher-graph' },
+          { label: '班级薄弱点', target: 'teacher-weak' },
+          { label: '学员画像', target: 'teacher-users' },
+        ])}
         ${obsStatCardsHtml([
-          { label: '参与深度学习', value: `${learners.length}<small> / ${rows.length} 人</small>`, sub: learners.length ? `有 ${rows.length - learners.length} 人尚未开始` : '还没有学员开始学习' },
-          { label: '平均完成课时', value: `${avgDone}<small> / ${deep.lessons.length} 节</small>`, sub: '按参与学习的学员统计' },
-          { label: '自测正确率', value: learners.length ? `${avgAccuracy}<small>%</small>` : '—', sub: `共答对 ${totalCorrect} / ${totalQuiz} 题` },
-          { label: '知识点平均掌握', value: `${avgMastered}<small> / ${graph.nodes.length}</small>`, sub: '学完课时并答对自测记为掌握' },
+          { label: '参与深度学习', value: `${learners.length}<small> / ${rows.length} 人</small>`, sub: learners.length ? `有 ${rows.length - learners.length} 人尚未开始 · 看学员画像` : '还没有学员开始学习', jump: 'teacher-users' },
+          { label: '平均完成课时', value: `${avgDone}<small> / ${deep.lessons.length} 节</small>`, sub: '按参与学习的学员统计 · 打开课程', href: `#/learn/${deep.id}` },
+          { label: '自测正确率', value: learners.length ? `${avgAccuracy}<small>%</small>` : '—', sub: `共答对 ${totalCorrect} / ${totalQuiz} 题 · 看薄弱点`, jump: 'teacher-weak' },
+          { label: '知识点平均掌握', value: `${avgMastered}<small> / ${graph.nodes.length}</small>`, sub: '学完课时并答对自测记为掌握 · 看星图', jump: 'teacher-graph' },
         ])}
         <section class="star-universe two-col teacher-universe" id="teacher-graph" aria-label="班级知识星图">
           <div class="star-map-stage" id="teacher-star-map">
@@ -1943,7 +2083,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
             <aside class="obs-glass star-detail-card" id="teacher-node-detail">
               ${starNodeDetailHtml(deep, initialNode, classStatus(initialNode), { mode: 'teacher', classMastery: classMastery[initialNode.id] || 0, learnerCount: learners.length })}
             </aside>
-            <section class="obs-glass obs-weak-card">
+            <section class="obs-glass obs-weak-card" id="teacher-weak">
               <div class="obs-eyebrow">班级薄弱点</div>
               <h2>先补这几个知识点</h2>
               <p class="obs-sub-small">按全班已掌握人数从少到多排序，点进去可以查看对应课时。</p>
@@ -1956,7 +2096,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
         </section>
         ${starControlsHtml('teacher-star-controls')}
         <p class="star-hint">班级知识星图 · ${esc(deep.title)} · 节点颜色按班级掌握情况着色（至少 60% 参与学员掌握记为已掌握）</p>
-        <section class="obs-users-section">
+        <section class="obs-users-section" id="teacher-users">
           <div class="obs-section-head">
             <div><div class="obs-eyebrow">用户分析</div><h2>每位学员的下一步</h2></div>
             <span class="obs-count">共 ${rows.length} 名学员 · 点“查看课程”可预览学员看到的课时</span>
@@ -1965,6 +2105,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
         </section>
       </main>`;
     bindTopbar();
+    bindObsJumpNav();
     const stageEl = $('#teacher-star-map');
     const detailEl = $('#teacher-node-detail');
     const controlsEl = $('#teacher-star-controls');
@@ -2003,7 +2144,12 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       bindStarControls(controlsEl, ctrl);
     });
     const sel = $('#analysis-class-select');
-    if (sel) sel.addEventListener('change', () => { disposeStarMaps(); disposeTutor3d(); state.analysisClassId = Number(sel.value); renderTeacherAnalysis(); });
+    if (sel) sel.addEventListener('change', () => {
+      disposeStarMaps(); disposeTutor3d();
+      state.analysisClassId = Number(sel.value);
+      try { history.replaceState(null, '', `#/analysis?class=${encodeURIComponent(sel.value)}`); } catch { /* ignore */ }
+      renderTeacherAnalysis(new URLSearchParams({ class: sel.value }));
+    });
     const aiBtn = $('#teacher-ana-ai');
     if (aiBtn) aiBtn.addEventListener('click', () => {
       const weak = weakNodes.slice(0, 4).map((n) => `${n.name}（${n.count}/${learners.length} 人掌握）`).join('、');
@@ -2111,7 +2257,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
   }
 
   // ------------------------------------------------------------------ 学员端
-  async function renderStudentHome() {
+  async function renderStudentHome(params = new URLSearchParams()) {
     clearTimer();
     if (state.pendingSignin) {
       const code = state.pendingSignin;
@@ -2134,42 +2280,54 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
           : mode === 'location' ? ` · 需在「${esc(a.placeName || '课堂地点')}」${a.radiusM || 100} 米内完成定位签到`
           : ' · 输入老师投屏的签到码，或直接扫二维码';
         const action = a.signed ? '<span class="tag green">已签到</span>'
-          : mode === 'gesture' ? `<a class="btn warm" href="#/student/class/${a.classId}">去手势签到 →</a>`
+          : mode === 'gesture' ? `<a class="btn warm" href="#/student/class/${a.classId}?tab=checkin&sec=records">去手势签到 →</a>`
           : mode === 'location' ? `<button class="btn warm" data-location-signin="${a.id}">定位签到</button>`
           : `<input class="input code-input" maxlength="6" placeholder="签到码" aria-label="签到码" />
           <button class="btn warm" data-action="student-signin">立即签到</button>`;
         return `
         <div class="signin-banner" data-signin-banner="${a.id}">
           <span class="pulse"></span>
-          <div class="txt"><b>课堂签到进行中 · ${esc(a.className)} <span class="tag ${mode === 'code' ? 'grey' : 'teal'}">${signinModeText(mode)}</span></b><span>${esc(a.title)} · 截止 ${fmtClock(a.expiresAt)}${hint}</span></div>
+          <div class="txt"><b>课堂签到进行中 · <a class="banner-entity-link" href="#/student/class/${a.classId}?tab=checkin&sec=records">${esc(a.className)}</a> <span class="tag ${mode === 'code' ? 'grey' : 'teal'}">${signinModeText(mode)}</span></b><span>${esc(a.title)} · 截止 ${fmtClock(a.expiresAt)}${hint}</span></div>
           ${action}
         </div>`;
       }).join('');
       const rushBanner = (ov.activeRushes || []).map((r) => `
         <div class="quiz-banner rush">
           <span class="qmark">抢</span>
-          <div class="txt"><b>课堂抢答进行中 · ${esc(r.className)}</b><span>${esc(r.question)} · 已抢答 ${r.respondedCount} 人${r.myRank ? ` · 你已获得第 ${r.myRank} 名` : ' · 手快有奖，立即作答'}</span></div>
+          <div class="txt"><b>课堂抢答进行中 · <a class="banner-entity-link" href="#/student/class/${r.classId}?tab=interact&sec=rush">${esc(r.className)}</a></b><span>${esc(r.question)} · 已抢答 ${r.respondedCount} 人${r.myRank ? ` · 你已获得第 ${r.myRank} 名` : ' · 手快有奖，立即作答'}</span></div>
           ${r.myRank ? `<span class="tag green">已抢答 · 第 ${r.myRank} 名</span>` : `<button class="btn warm" data-rush-id="${r.id}">立即抢答</button>`}
         </div>`).join('');
       const pendingQuizzes = ov.pendingQuizzes || [];
       const quizBanner = pendingQuizzes.length ? `
         <div class="quiz-banner">
           <span class="qmark">测</span>
-          <div class="txt"><b>随堂测验待完成 · ${pendingQuizzes.length} 个</b><span>${pendingQuizzes.map((z) => `${esc(z.className)}「${esc(z.title)}」`).join(' · ')} · 及格线以试卷为准，答完自动判分</span></div>
+          <div class="txt">
+            <b>随堂测验待完成 · ${pendingQuizzes.length} 个</b>
+            <span>点任意一项直接进入作答，答完自动判分</span>
+            <div class="banner-item-links">${pendingQuizzes.map((z) => `<a class="banner-item-link" href="#/student/quiz/${z.id}"><span>${esc(z.className)} · ${esc(z.title)}</span><em>去作答 →</em></a>`).join('')}</div>
+          </div>
           <a class="btn warm" href="#/student/quiz/${pendingQuizzes[0].id}">去作答 →</a>
         </div>` : '';
       const pendingHomeworks = ov.pendingHomeworks || [];
       const hwBanner = pendingHomeworks.length ? `
         <div class="quiz-banner hw">
           <span class="qmark">作</span>
-          <div class="txt"><b>作业待完成 · ${pendingHomeworks.length} 个</b><span>${pendingHomeworks.map((h) => `${esc(h.className)}「${esc(h.title)}」${h.deadline ? ` 截止 ${fmtDateTime(h.deadline)}` : ''}`).join(' · ')}</span></div>
+          <div class="txt">
+            <b>作业待完成 · ${pendingHomeworks.length} 个</b>
+            <span>点任意一项直达作业详情</span>
+            <div class="banner-item-links">${pendingHomeworks.map((h) => `<a class="banner-item-link" href="#/student/homework/${h.id}"><span>${esc(h.className)} · ${esc(h.title)}${h.deadline ? ` · 截止 ${fmtDateTime(h.deadline)}` : ''}</span><em>去做作业 →</em></a>`).join('')}</div>
+          </div>
           <a class="btn warm" href="#/student/homework/${pendingHomeworks[0].id}">去做作业 →</a>
         </div>` : '';
       const pendingExams = ov.pendingExams || [];
       const examBanner = pendingExams.length ? `
         <div class="quiz-banner exam">
           <span class="qmark">考</span>
-          <div class="txt"><b>正式考试待完成 · ${pendingExams.length} 场</b><span>${pendingExams.map((x) => `${esc(x.className)}「${esc(x.title)}」${x.endAt ? ` 截止 ${fmtDateTime(x.endAt)}` : ''}`).join(' · ')} · 由 SurveyKing 考试引擎计时判分</span></div>
+          <div class="txt">
+            <b>正式考试待完成 · ${pendingExams.length} 场</b>
+            <span>点任意一场直达考试页 · SurveyKing 引擎计时判分</span>
+            <div class="banner-item-links">${pendingExams.map((x) => `<a class="banner-item-link" href="#/student/exam/${x.id}"><span>${esc(x.className)} · ${esc(x.title)}${x.endAt ? ` · 截止 ${fmtDateTime(x.endAt)}` : ''}</span><em>去考试 →</em></a>`).join('')}</div>
+          </div>
           <a class="btn warm" href="#/student/exam/${pendingExams[0].id}">去考试 →</a>
         </div>` : '';
 
@@ -2192,7 +2350,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
             ${reminderList.slice(0, 5).map((r) => `
               <div class="reminder-item ${r.readAt ? 'is-read' : ''}">
                 <div class="reminder-main">
-                  <div class="reminder-meta"><b>${esc(r.className || '课程提醒')}</b><span>${esc(r.teacherName || '任课教师')} · ${fmtDateTime(r.createdAt)}</span>${r.readAt ? '<span class="tag grey">已读</span>' : '<span class="tag amber">未读</span>'}</div>
+                  <div class="reminder-meta"><b>${r.classId ? `<a class="reminder-entity-link" href="#/student/class/${r.classId}?tab=study&sec=notices">${esc(r.className || '课程提醒')}</a>` : esc(r.className || '课程提醒')}</b><span>${esc(r.teacherName || '任课教师')} · ${fmtDateTime(r.createdAt)}</span>${r.readAt ? '<span class="tag grey">已读</span>' : '<span class="tag amber">未读</span>'}</div>
                   <div class="reminder-msg">${esc(r.message)}</div>
                 </div>
                 ${r.readAt ? '' : `<button class="btn small primary" data-reminder-read="${r.id}">知道了</button>`}
@@ -2205,8 +2363,8 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
           <div class="reminder-head"><div><span class="reminder-badge">班级群聊</span><b>${chatUnread.total} 条新消息</b></div></div>
           <div class="reminder-list">
             ${chatUnread.items.map((c) => `<div class="reminder-item">
-              <div class="reminder-main"><div class="reminder-meta"><b>${esc(c.className)}</b><span>${c.count} 条未读</span></div></div>
-              <a class="btn small primary" href="#/student/class/${c.classId}?tab=interact&focus=chat">进入群聊 →</a>
+              <div class="reminder-main"><div class="reminder-meta"><b><a class="reminder-entity-link" href="#/student/class/${c.classId}?tab=interact&sec=chat">${esc(c.className)}</a></b><span>${c.count} 条未读</span></div></div>
+              <a class="btn small primary" href="#/student/class/${c.classId}?tab=interact&sec=chat">进入群聊 →</a>
             </div>`).join('')}
           </div>
         </div>` : '';
@@ -2217,10 +2375,10 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
           <div class="reminder-list">
             ${annList.slice(0, 4).map((a) => `<div class="reminder-item">
               <div class="reminder-main">
-                <div class="reminder-meta"><b>${esc(a.className || '课程通知')}</b><span>${fmtDateTime(a.createdAt)}</span>${a.pinned ? '<span class="tag amber">置顶</span>' : '<span class="tag amber">未读</span>'}</div>
+                <div class="reminder-meta"><b><a class="reminder-entity-link" href="#/student/class/${a.classId}?tab=study&sec=notices">${esc(a.className || '课程通知')}</a></b><span>${fmtDateTime(a.createdAt)}</span>${a.pinned ? '<span class="tag amber">置顶</span>' : '<span class="tag amber">未读</span>'}</div>
                 <div class="reminder-msg"><b>${esc(a.title)}</b>：${esc(String(a.content || '').slice(0, 140))}${String(a.content || '').length > 140 ? '…' : ''}</div>
               </div>
-              <div class="v4-actions"><a class="btn small" href="#/student/class/${a.classId}">进入班级</a><button type="button" class="btn small primary" data-home-ann-read="${a.id}">知道了</button></div>
+              <div class="v4-actions"><a class="btn small" href="#/student/class/${a.classId}?tab=study&sec=notices">进入班级</a><button type="button" class="btn small primary" data-home-ann-read="${a.id}">知道了</button></div>
             </div>`).join('')}
           </div>
         </div>` : '';
@@ -2249,24 +2407,24 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
         ${chatBanner}
         ${reminderCard}
         <div class="stat-grid">
-          <div class="stat"><div class="k">在学班级</div><div class="v">${s.classCount}</div><div class="note">已加入的教学班</div></div>
-          <div class="stat"><div class="k">在学课程</div><div class="v">${s.courseCount}</div><div class="note">平均进度 ${s.avgProgress}%</div></div>
-          <div class="stat"><div class="k">任务点完成</div><div class="v">${s.taskDone}<small>/ ${s.taskTotal}</small></div><div class="note">${s.taskTotal ? Math.round((s.taskDone / s.taskTotal) * 100) : 0}% 已完成</div></div>
-          <div class="stat accent"><div class="k">累计学习时长</div><div class="v">${durationVal}<small>${durationUnit}</small></div><div class="note">课堂签到 ${s.signinCount} 次</div></div>
+          <a class="stat stat-link" href="#/student?focus=classes"><div class="k">在学班级</div><div class="v">${s.classCount}</div><div class="note">已加入的教学班</div></a>
+          <a class="stat stat-link" href="#/learn"><div class="k">在学课程</div><div class="v">${s.courseCount}</div><div class="note">平均进度 ${s.avgProgress}%</div></a>
+          <a class="stat stat-link" href="${classes[0] ? `#/student/class/${classes[0].id}?tab=study&sec=courses` : '#/student?focus=classes'}"><div class="k">任务点完成</div><div class="v">${s.taskDone}<small>/ ${s.taskTotal}</small></div><div class="note">${s.taskTotal ? Math.round((s.taskDone / s.taskTotal) * 100) : 0}% 已完成</div></a>
+          <a class="stat accent stat-link" href="#/analysis"><div class="k">累计学习时长</div><div class="v">${durationVal}<small>${durationUnit}</small></div><div class="note">课堂签到 ${s.signinCount} 次</div></a>
         </div>
         <div class="grid-2">
-          <section>
+          <section id="student-classes">
             <div class="section-title">我的班级 <span class="count">${classes.length}</span></div>
             ${classes.length ? `<div class="class-grid">${classes.map((c) => {
               const pct = c.taskTotal ? Math.round((c.taskDone / c.taskTotal) * 100) : 0;
-              return `<div class="class-card">
+              return `<article class="class-card class-card-link" data-class-href="#/student/class/${c.id}" role="link" tabindex="0" aria-label="进入班级：${esc(c.name)}">
                 <div class="flex items-center justify-between"><h3>${esc(c.name)}</h3><span class="tag teal">${esc(c.term || '本学期')}</span></div>
                 <div class="meta"><span>任课教师：${esc(c.teacher_name || '—')}</span><span>·</span><span>${c.member_count} 名学员</span></div>
                 <div class="nums"><span><b>${c.course_count}</b>门课程</span><span><b>${c.taskDone}</b>/ ${c.taskTotal} 个任务点</span></div>
                 ${Number(c.unreadChat) > 0 ? `<div class="small" style="margin-top:6px;color:var(--amber);font-weight:600">班级群聊有 ${Number(c.unreadChat)} 条新消息 →</div>` : ''}
                 <div class="bar-row"><div class="bar"><i style="width:${pct}%"></i></div><span class="pct">${pct}%</span></div>
-                <div class="foot"><span class="muted small">点击进入班级查看课程</span><button class="btn small primary" data-class-id="${c.id}">进入班级 →</button></div>
-              </div>`;
+                <div class="foot"><span class="muted small">点击卡片进入班级查看课程</span><button class="btn small primary" data-class-id="${c.id}">进入班级 →</button></div>
+              </article>`;
             }).join('')}</div>` : `<div class="card"><div class="empty"><div class="big empty-mark" aria-hidden="true"></div>还没有加入班级<br/><span class="small">请联系任课教师将你加入教学班</span></div></div>`}
           </section>
           <aside class="stack">
@@ -2277,7 +2435,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
             </div>
             ${wrongEntryCard}
             <div class="card">
-              <div class="card-head"><h2>快捷入口</h2><span class="hint">新窗口打开</span></div>
+              <div class="card-head"><h2>快捷入口</h2><span class="hint">常用入口</span></div>
               <div class="stack">
                 <a class="btn" style="width:100%;justify-content:space-between" href="${esc(state.links.pc)}" target="_blank" rel="noopener"><span>PC 学习端 · 看课 / 看视频</span><span>↗</span></a>
                 <a class="btn" style="width:100%;justify-content:space-between" href="${esc(state.links.h5)}" target="_blank" rel="noopener"><span>手机 H5 · 随身学习</span><span>↗</span></a>
@@ -2296,6 +2454,24 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       </main>`;
       bindTopbar();
       $$('[data-class-id]').forEach((b) => b.addEventListener('click', () => { location.hash = `#/student/class/${b.dataset.classId}`; }));
+      $$('[data-class-href]').forEach((card) => {
+        card.addEventListener('click', (ev) => {
+          if (ev.target.closest('button, a')) return;
+          location.hash = card.dataset.classHref;
+        });
+        card.addEventListener('keydown', (ev) => {
+          if ((ev.key === 'Enter' || ev.key === ' ') && ev.target === card) {
+            ev.preventDefault();
+            location.hash = card.dataset.classHref;
+          }
+        });
+      });
+      if (params.get('focus') === 'classes') {
+        setTimeout(() => {
+          const el = $('#student-classes');
+          if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 80);
+      }
       $$('[data-action="student-signin"]').forEach((b) => b.addEventListener('click', async () => {
         const input = b.parentElement.querySelector('input');
         const code = (input.value || '').trim();
@@ -2370,7 +2546,11 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
           </div>` : `<div class="empty"><div class="big empty-mark" aria-hidden="true"></div>暂无进行中的抢答</div>`}
         ${pastRushes.length ? `<div class="rush-past">${pastRushes.map((r) => `
           <div class="rush-past-row"><span class="grow">${esc(r.question)}</span>${r.myRank ? `<span class="tag teal">第 ${r.myRank} 名</span>` : '<span class="tag grey">未参与</span>'}<span class="small muted">${r.respondedCount} 人</span></div>`).join('')}</div>` : ''}`;
-      const liveBanner = d.live ? `<div class="v4-live-banner"><span class="pulse"></span><div class="txt"><b>直播课堂进行中 · ${esc(d.live.title)}</b><span>老师正在直播，向下找到「直播课堂」即可观看</span></div><a class="btn warm" href="#student-live-card">查看直播 →</a></div>` : '';
+      const liveBanner = d.live ? `<div class="v4-live-banner"><span class="pulse"></span><div class="txt"><b>直播课堂进行中 · ${esc(d.live.title)}</b><span>老师正在直播，点右侧直达直播课堂</span></div><a class="btn warm" href="#/student/class/${id}?tab=study&sec=live">查看直播 →</a></div>` : '';
+      const stQuizzes = d.quizzes || [];
+      const stHomeworks = d.homeworks || [];
+      const pendingQuizCount = stQuizzes.filter((z) => z.status === 'open' && !(z.my && z.my.submitted)).length;
+      const pendingHomeworkCount = stHomeworks.filter((z) => z.status === 'open' && !z.overdue && !(z.my && z.my.submitted)).length;
       const banners = liveBanner + activeSignins.map((s) => {
         const mode = s.mode || 'code';
         let action = '';
@@ -2390,7 +2570,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
         return `
         <div class="signin-banner ${mode !== 'code' ? 'signin-banner-ext' : ''}">
           <span class="pulse"></span>
-          <div class="txt"><b>课堂签到进行中 · ${esc(s.title)} <span class="tag ${mode === 'code' ? 'grey' : 'teal'}">${signinModeText(mode)}</span></b><span>${sub}</span></div>
+          <div class="txt"><b>课堂签到进行中 · <a class="banner-entity-link" href="#/student/class/${id}?tab=checkin&sec=records">${esc(s.title)}</a> <span class="tag ${mode === 'code' ? 'grey' : 'teal'}">${signinModeText(mode)}</span></b><span>${sub}</span></div>
           ${action}
           ${mode === 'gesture' && !s.signed ? `
           <div class="gesture-signin-box">
@@ -2409,16 +2589,27 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       appEl.innerHTML = `
       ${topbar()}
       <main class="page">
-        <button class="back-link" id="back-home">← 返回工作台</button>
+        <nav class="page-crumbs" aria-label="面包屑">
+          <button type="button" class="crumb-link" id="back-home">学习工作台</button>
+          <span class="crumb-sep">/</span>
+          <span>班级空间</span>
+          <span class="crumb-sep">/</span>
+          <b>${esc(cls.name)}</b>
+        </nav>
         <div class="hero">
           <div>
-            <div class="eyebrow">班级空间</div>
             <h1>${esc(cls.name)}</h1>
             <p class="sub">${esc(cls.term || '本学期')} · 任课教师 ${esc(cls.teacher_name || '—')}<span class="nowrap"> · ${cls.member_count} 名学员</span></p>
           </div>
           <div class="hero-actions"><a class="btn primary" href="${esc(state.links.pc)}" target="_blank" rel="noopener">进入学习端 ↗</a></div>
         </div>
         ${banners}
+        <div class="class-overview student-overview" aria-label="班级快捷入口">
+          <a class="ov ov-link" href="#/student/class/${id}?tab=study&sec=courses"><span>班级课程</span><b>${d.courses.length}<small>门</small></b><em>查看课时与任务点</em></a>
+          <a class="ov ov-link" href="#/student/class/${id}?tab=study&sec=quiz"><span>随堂测验</span><b>${pendingQuizCount}<small>待完成</small></b><em>共 ${stQuizzes.length} 个测验</em></a>
+          <a class="ov ov-link" href="#/student/class/${id}?tab=study&sec=homework"><span>作业</span><b>${pendingHomeworkCount}<small>待完成</small></b><em>共 ${stHomeworks.length} 份作业</em></a>
+          <a class="ov ov-link" href="#/student/class/${id}?tab=study&sec=resources"><span>课程资料</span><b>${(d.resources || []).length}<small>份</small></b><em>在线预览与下载</em></a>
+        </div>
         <div class="workspace-tabs" role="tablist" aria-label="班级空间">
           <button class="workspace-tab" data-workspace-tab="study" role="tab" aria-selected="true"><b><span class="tab-no">1</span>学习与作业</b><span>课程、测验、考试与作业</span></button>
           <button class="workspace-tab" data-workspace-tab="interact" role="tab" aria-selected="false"><b><span class="tab-no">2</span>课堂互动</b><span>抢答、投票、分组与讨论</span></button>
@@ -2429,25 +2620,25 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
         <div class="student-panel hidden" data-panel="checkin" role="tabpanel"></div>
         <div class="grid-2" id="workspace-source">
           <section>
-            <div class="student-block" data-panel-card="study" data-panel-order="0">
+            <div class="student-block" data-panel-card="study" data-panel-order="0" data-panel-section="notices">
               <div class="section-title">课程通知 <span class="count">${(d.announcements || []).length}</span></div>
               <div class="card" id="student-notices">${announcementItemsHtml(d.announcements || [], { teacher: false })}</div>
             </div>
 
-            <div class="student-block" data-panel-card="study" data-panel-order="0.5" id="student-live-card">
+            <div class="student-block" data-panel-card="study" data-panel-order="0.5" data-panel-section="live" id="student-live-card">
               <div class="section-title">直播课堂 ${d.live ? '<span class="tag amber">直播中</span>' : ''}</div>
               <div class="card v4-live-card">${d.live ? `<div class="card-head" style="margin-bottom:10px"><h2>${esc(d.live.title)}</h2><span class="hint">${fmtDateTime(d.live.createdAt)} 开播</span></div>${liveVideoHtml(d.live)}` : `<div class="empty" style="padding:20px 10px"><div class="big empty-mark" aria-hidden="true"></div>当前没有直播，老师开播后这里会出现观看入口</div>`}</div>
             </div>
 
-            <div class="student-block" data-panel-card="study" data-panel-order="1">
+            <div class="student-block" data-panel-card="study" data-panel-order="1" data-panel-section="courses" id="student-courses">
             <div class="section-title">班级课程 <span class="count">${d.courses.length}</span></div>
             ${d.courses.length ? d.courses.map((c) => `
               <article class="course-card">
-                <div class="course-cover">
+                <button type="button" class="course-cover course-cover-btn" data-open-course="${c.id}" data-href="${esc(c.href)}" aria-label="打开课程：${esc(c.title)}">
                   ${c.coverUrl ? `<img src="${esc(c.coverUrl)}" alt="" class="course-cover-img" />` : ''}
                   <span class="tag">${c.is_required ? '必修' : '选修'}</span>
                   <span class="t ${c.coverUrl ? 'as-fallback' : ''}">${esc(c.title)}</span>
-                </div>
+                </button>
                 <div class="course-body">
                   <p class="desc">${esc(c.short_desc || '')}</p>
                   <div class="bar-row"><div class="bar"><i style="width:${c.progress.percent}%"></i></div><span class="pct">${c.progress.percent}%</span></div>
@@ -2468,19 +2659,19 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
               </article>`).join('') : `<div class="card"><div class="empty"><div class="big empty-mark" aria-hidden="true"></div>老师还没有为班级添加课程</div></div>`}
             </div>
 
-            <div class="student-block" data-panel-card="interact" data-panel-order="1">
+            <div class="student-block" data-panel-card="interact" data-panel-order="1" data-panel-section="rush">
               <div class="section-title">课堂抢答 <span class="count">${rushes.length}</span></div>
               <div class="card rush-card">${rushHtml}</div>
             </div>
 
-            <div class="student-block" data-panel-card="study" data-panel-order="2">
+            <div class="student-block" data-panel-card="study" data-panel-order="2" data-panel-section="quiz" id="student-quiz-block">
             <div class="section-title">随堂测验 <span class="count">${(d.quizzes || []).length}</span></div>
             ${(d.quizzes || []).length ? `<div class="card quiz-list">${d.quizzes.map((z) => {
               const my = z.my || {};
               return `<div class="quiz-row">
                 <div class="quiz-ic">测</div>
                 <div class="grow">
-                  <div class="flex items-center gap8 wrap"><b>${esc(z.title)}</b>
+                  <div class="flex items-center gap8 wrap"><button type="button" class="row-title-link" data-quiz-id="${z.id}">${esc(z.title)}</button>
                     ${z.status === 'open' ? '<span class="tag amber">进行中</span>' : '<span class="tag grey">已结束</span>'}
                     ${my.submitted ? (my.passed ? '<span class="tag green">已及格</span>' : '<span class="tag red">未及格</span>') : ''}
                     ${my.canRetake ? '<span class="tag teal">可重答</span>' : ''}
@@ -2492,7 +2683,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
             }).join('')}</div>` : `<div class="card"><div class="empty"><div class="big empty-mark" aria-hidden="true"></div>老师还没有发布随堂测验</div></div>`}
             </div>
 
-            <div class="student-block" data-panel-card="study" data-panel-order="3">
+            <div class="student-block" data-panel-card="study" data-panel-order="3" data-panel-section="exam" id="student-exam-block">
             <div class="section-title">正式考试 <span class="count">${exams.length}</span><span class="muted small" style="font-family:var(--sans);font-weight:400;margin-left:6px">SurveyKing 引擎 · 自动判分</span></div>
             ${exams.length ? `<div class="card exam-list">${exams.map((e) => {
               const my = e.my || {};
@@ -2503,7 +2694,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
               return `<div class="exam-row">
                 <div class="exam-ic">考</div>
                 <div class="grow">
-                  <div class="flex items-center gap8 wrap"><b>${esc(e.title)}</b>
+                  <div class="flex items-center gap8 wrap"><button type="button" class="row-title-link" data-exam-id="${e.id}">${esc(e.title)}</button>
                     ${my.submitted ? (myPending ? `<span class="tag amber">待批改 · 自动判分 ${my.objectiveScore} 分</span>` : (my.passed ? `<span class="tag green">已及格 · 最高 ${my.score} 分</span>` : `<span class="tag red">未及格 · 最高 ${my.score} 分</span>`)) : open ? '<span class="tag amber">待完成</span>' : e.state === 'not_started' ? '<span class="tag grey">未开考</span>' : e.state === 'closed' ? '<span class="tag grey">已结束</span>' : '<span class="tag grey">已截止</span>'}
                     ${canRetake ? `<span class="tag teal">可再考${my.attemptsLeft == null ? ' · 不限次' : ` · 还剩 ${my.attemptsLeft} 次`}</span>` : ''}
                   </div>
@@ -2514,7 +2705,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
             }).join('')}</div>` : `<div class="card"><div class="empty"><div class="big empty-mark" aria-hidden="true"></div>老师还没有发布正式考试</div></div>`}
             </div>
 
-            <div class="student-block" data-panel-card="study" data-panel-order="4">
+            <div class="student-block" data-panel-card="study" data-panel-order="4" data-panel-section="homework" id="student-homework-block">
             <div class="section-title">作业 <span class="count">${(d.homeworks || []).length}</span></div>
             ${(d.homeworks || []).length ? `<div class="card hw-list">${d.homeworks.map((z) => {
               const my = z.my || {};
@@ -2522,7 +2713,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
               return `<div class="hw-row">
                 <div class="hw-ic">作</div>
                 <div class="grow">
-                  <div class="flex items-center gap8 wrap"><b>${esc(z.title)}</b>
+                  <div class="flex items-center gap8 wrap"><button type="button" class="row-title-link" data-hw-id="${z.id}">${esc(z.title)}</button>
                     ${my.graded ? (my.passed ? '<span class="tag green">已及格</span>' : '<span class="tag red">未及格</span>') : my.submitted ? '<span class="tag teal">已交 · 待批改</span>' : closed ? '<span class="tag grey">已结束</span>' : '<span class="tag amber">待完成</span>'}
                   </div>
                   <div class="small muted">${esc(z.courseTitle || '未关联课程')} · ${z.deadline ? `截止 ${fmtDateTime(z.deadline)}` : '不限截止时间'} · 及格线 ${z.passScore} 分${(z.attachments && z.attachments.length) ? ` · 作业附件 ${z.attachments.length}` : ''}${(my.attachments && my.attachments.length) ? ` · 我的附件 ${my.attachments.length}` : ''}${my.graded ? ` · 我的成绩 <b>${my.score}</b> 分` : ''}</div>
@@ -2532,17 +2723,17 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
             }).join('')}</div>` : `<div class="card"><div class="empty"><div class="big empty-mark" aria-hidden="true"></div>老师还没有发布作业</div></div>`}
             </div>
 
-            <div class="student-block" data-panel-card="study" data-panel-order="5" id="student-resources">
+            <div class="student-block" data-panel-card="study" data-panel-order="5" data-panel-section="resources" id="student-resources">
               <div class="section-title">课程资料 <span class="count">${(d.resources || []).length}</span></div>
               <div class="card">${resourceItemsHtml(d.resources || [], { teacher: false })}</div>
             </div>
 
-            <div class="card" id="chat-card" data-panel-card="interact" data-panel-order="1">
+            <div class="card" id="chat-card" data-panel-card="interact" data-panel-order="1" data-panel-section="chat">
               <div class="card-head"><h2>班级群聊 <span class="muted small" style="font-family:var(--sans)">消息 <span id="chat-count">${(d.chatMessages || []).length}</span></span></h2><span class="hint">老师与同学都在这里 · 每 3 秒自动刷新</span></div>
               ${chatPanelHtml({ classId: cls.id, messages: d.chatMessages || [], role: 'student' })}
             </div>
 
-            <div class="student-block" data-panel-card="interact" data-panel-order="4">
+            <div class="student-block" data-panel-card="interact" data-panel-order="4" data-panel-section="discussion" id="student-discussion-block">
               <div class="flex items-center justify-between" style="margin:0 0 14px">
                 <div class="section-title" style="margin:0">主题讨论 <span class="count">${(d.discussions || []).length}</span></div>
                 <button class="btn small" id="student-new-discussion">＋ 发起讨论</button>
@@ -2551,7 +2742,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
             </div>
           </section>
           <aside class="stack">
-            <div class="card" data-panel-card="interact" data-panel-order="2">
+            <div class="card" data-panel-card="interact" data-panel-order="2" data-panel-section="poll" id="student-poll-card">
               <div class="card-head"><h2>课堂投票</h2><span class="hint">${(d.polls || []).length} 个</span></div>
               ${(d.polls || []).length ? (d.polls || []).map((p) => `
                 <div class="poll-item">
@@ -2567,7 +2758,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
                       </form>`}
                 </div>`).join('') : `<div class="empty"><div class="big empty-mark" aria-hidden="true"></div>老师还没有发起投票</div>`}
             </div>
-            <div class="card" data-panel-card="interact" data-panel-order="3">
+            <div class="card" data-panel-card="interact" data-panel-order="3" data-panel-section="group" id="student-group-card">
               <div class="card-head"><h2>我的分组</h2><span class="hint">${groups ? `${esc(groups.title)} · ${fmtDateTime(groups.createdAt)}` : '随机分组'}</span></div>
               ${groups ? `
                 ${groups.myGroupIndex ? `<div class="my-group-banner">你在 <b>第 ${groups.myGroupIndex} 组</b> · 共 ${groups.groupCount} 组 · ${groups.groups.reduce((a, g) => a + (g.members || []).length, 0)} 人</div>` : `<div class="small muted mb8">最新一次随机分组（你不在名单中，可能分组后加入班级）</div>`}
@@ -2578,7 +2769,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
                   </div>`).join('')}</div>`
                 : `<div class="empty" style="padding:18px 10px"><div class="big empty-mark" aria-hidden="true"></div>老师还没有分组</div>`}
             </div>
-            <div class="card" data-panel-card="checkin" data-panel-order="1">
+            <div class="card" data-panel-card="checkin" data-panel-order="1" data-panel-section="records" id="student-checkin-card">
               <div class="card-head"><h2>签到记录</h2><span class="hint">最近 10 次</span></div>
               ${d.signins.length ? `<table class="table">
                 <thead><tr><th>签到</th><th>时间</th><th>状态</th></tr></thead>
@@ -2589,7 +2780,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
                 </tr>`).join('')}</tbody>
               </table>` : `<div class="empty"><div class="big empty-mark" aria-hidden="true"></div>暂无签到记录</div>`}
             </div>
-            <div class="card" data-panel-card="checkin" data-panel-order="2">
+            <div class="card" data-panel-card="checkin" data-panel-order="2" data-panel-section="tips" id="student-tips-card">
               <div class="card-head"><h2>学习提示</h2></div>
               <p class="small muted" style="line-height:1.9">· 视频课时需要看完（进度 100%）才会被计入任务点；<br/>· 点「去学习」会在学习端打开对应课程；<br/>· 老师发起签到时，可按投屏提示输入签到码 / 扫码，或按投屏手势在班级页绘制手势、在范围内打开定位签到；<br/>· 老师随机分组后，可在「我的分组」查看自己所在小组与成员；<br/>· 随堂测验提交后立即出分，达到及格线即自动完成对应任务点，不可重复作答；<br/>· 作业提交后、老师批改前可反复修改；老师批改达到及格线后自动完成「作业及格」任务点；<br/>· 正式考试由 SurveyKing 引擎计时判分：点「进入考试」即开始计时，交卷立即出分并展示逐题得分与正确答案，达到及格线自动完成「考试及格」任务点；<br/>· 课堂投票每人一票，投完即时看到各选项得票，匿名投票不展示谁投了什么；课堂抢答由老师发起，点击「抢答！」按提交顺序获得名次；主题讨论支持点赞、置顶与精华。</p>
             </div>
@@ -2597,20 +2788,66 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
         </div>
       </main>`;
       mountPanelCards();
+      const studentSections = {
+        study: {
+          ariaLabel: '学习与作业分区', default: 'courses',
+          sections: [
+            { key: 'courses', label: '班级课程', count: d.courses.length },
+            { key: 'homework', label: '作业', count: stHomeworks.length },
+            { key: 'quiz', label: '随堂测验', count: stQuizzes.length },
+            { key: 'exam', label: '正式考试', count: exams.length },
+            { key: 'resources', label: '课程资料', count: (d.resources || []).length },
+            { key: 'notices', label: '课程通知', count: (d.announcements || []).length },
+            { key: 'live', label: '直播课堂', dot: !!d.live },
+          ],
+        },
+        interact: {
+          ariaLabel: '课堂互动分区', default: 'chat',
+          sections: [
+            { key: 'chat', label: '班级群聊' },
+            { key: 'poll', label: '课堂投票', count: (d.polls || []).length },
+            { key: 'rush', label: '课堂抢答', count: rushes.length, dot: !!activeRush },
+            { key: 'group', label: '我的分组' },
+            { key: 'discussion', label: '主题讨论', count: (d.discussions || []).length },
+          ],
+        },
+        checkin: {
+          ariaLabel: '签到与提示分区', default: 'records',
+          sections: [
+            { key: 'records', label: '签到记录', count: d.signins.length },
+            { key: 'tips', label: '学习提示' },
+          ],
+        },
+      };
+      const studentFocusMap = {
+        chat: ['interact', 'chat'], notice: ['study', 'notices'], live: ['study', 'live'], resources: ['study', 'resources'],
+        discussion: ['interact', 'discussion'], courses: ['study', 'courses'], quiz: ['study', 'quiz'], exam: ['study', 'exam'],
+        homework: ['study', 'homework'], rush: ['interact', 'rush'], poll: ['interact', 'poll'], group: ['interact', 'group'],
+        signin: ['checkin', 'records'], records: ['checkin', 'records'], tips: ['checkin', 'tips'],
+      };
       const studentTabStorageKey = 'xt-tab-student-' + id;
-      const studentRequestedTab = String(params.get('tab') || '');
-      if (['study', 'interact', 'checkin'].includes(studentRequestedTab)) {
-        try { sessionStorage.setItem(studentTabStorageKey, studentRequestedTab); } catch { /* ignore */ }
-      }
-      setupWorkspaceTabs(studentTabStorageKey, 'study');
       const studentFocusKey = String(params.get('focus') || '');
+      let studentRequestedTab = String(params.get('tab') || '');
+      let studentRequestedSec = String(params.get('sec') || '');
+      if (studentFocusKey && studentFocusMap[studentFocusKey]) {
+        [studentRequestedTab, studentRequestedSec] = studentFocusMap[studentFocusKey];
+      } else if (!studentRequestedTab && studentRequestedSec) {
+        studentRequestedTab = Object.keys(studentSections).find((tab) => studentSections[tab].sections.some((s) => s.key === studentRequestedSec)) || '';
+      }
+      const studentWs = (mountPanelSections(studentSections), setupWorkspaceTabs(studentTabStorageKey, 'study', {
+        sections: studentSections,
+        requestedTab: studentRequestedTab,
+        requestedSection: studentRequestedSec,
+        syncHash: true,
+        baseHash: `#/student/class/${id}`,
+      }));
       if (studentFocusKey) {
         const targets = {
           chat: ['#chat-card', '#chat-input'],
           notice: ['#student-notices', ''],
           live: ['#student-live-card', ''],
           resources: ['#student-resources', ''],
-          discussion: ['#discussion-card', '#student-new-discussion'],
+          discussion: ['#student-discussion-block', '#student-new-discussion'],
         };
         const pair = targets[studentFocusKey];
         if (pair) {
@@ -2624,7 +2861,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
             }, 60);
           }
         }
-        try { history.replaceState(null, '', `#/student/class/${id}`); } catch { /* ignore */ }
+        stripHashParam('focus');
       }
       bindTopbar();
       initLivePlayers();
@@ -4025,7 +4262,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
     const created = fmtDateTime(c.created_at).split(' ')[0] || '';
     const stamp = Number(c.member_count) > 0 ? '正在开课' : '准备开课';
     const search = [c.name, c.term, c.inviteCode, c.invite_code].filter(Boolean).join(' ').toLowerCase();
-    return `<article class="th-course-card" data-th-class data-search="${esc(search)}">
+    return `<article class="th-course-card th-course-card-link" data-th-class data-th-href="#/teacher/class/${c.id}" role="link" tabindex="0" aria-label="进入课堂：${esc(c.name)}" data-search="${esc(search)}">
       <div class="th-course-cover">
         <div class="th-cover-top"><span class="th-cover-tag">课程班级 · ${esc(term)}</span><span class="th-cover-stamp">${stamp}</span></div>
         <div class="th-cover-title">${esc(thCoverTitle(c.name))}</div>
@@ -4039,7 +4276,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
           <button type="button" class="th-copy-btn" data-copy-code="${esc(c.inviteCode)}" aria-label="复制班级码 ${esc(c.inviteCode)}" title="复制班级码">${thIcon('copy')}</button>
           <span>创建于 ${esc(created)}</span>
         </div>
-        ${Number(c.unreadChat) > 0 ? `<a class="th-chat-unread" href="#/teacher/class/${c.id}?tab=interact&focus=chat"><i></i>班级群聊有 ${Number(c.unreadChat)} 条新消息 →</a>` : ''}
+        ${Number(c.unreadChat) > 0 ? `<a class="th-chat-unread" href="#/teacher/class/${c.id}?tab=interact&sec=chat"><i></i>班级群聊有 ${Number(c.unreadChat)} 条新消息 →</a>` : ''}
         <div class="th-course-foot">
           <span class="th-mini-stats"><b>${Number(c.member_count) || 0}</b> 学员 · <b>${Number(c.course_count) || 0}</b> 门课程 · <b>${Number(c.signin_count) || 0}</b> 次签到</span>
           <a class="th-enter-btn" href="#/teacher/class/${c.id}">进入课堂 →</a>
@@ -4058,17 +4295,17 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       {
         done: done1, title: done1 ? '班级已创建' : '新建班级',
         desc: done1 ? `班级码 ${primary.inviteCode} 已生成` : '建课后会生成 6 位班级码',
-        href: done1 ? '' : '', action: done1 ? '' : 'new',
+        href: done1 ? `#/teacher/class/${primary.id}` : '', action: done1 ? '' : 'new',
       },
       {
         done: done2, title: '邀请学员加入',
         desc: done2 ? `已有 ${Number(primary.member_count)} 名学员` : (primary ? '把班级码发到课程群里' : '班级建好后，把班级码发给学员'),
-        href: primary ? `#/teacher/class/${primary.id}?tab=learn&focus=member` : '', action: primary ? '' : 'new',
+        href: primary ? `#/teacher/class/${primary.id}?tab=learn&sec=members` : '', action: primary ? '' : 'new',
       },
       {
         done: done3, title: '绑定课程，发起第一次互动',
         desc: done3 ? '课程与互动已就绪' : (primary ? (Number(primary.course_count) > 0 ? '课程已绑定，可以发起签到或测验了' : '绑定 PlayEdu 课程后开始学习') : '绑定课程后开始学习与测验'),
-        href: primary ? `#/teacher/class/${primary.id}?tab=teach&focus=course` : '', action: primary ? '' : 'new',
+        href: primary ? `#/teacher/class/${primary.id}?tab=teach&sec=courses` : '', action: primary ? '' : 'new',
       },
     ];
     const firstOpen = steps.findIndex((s) => !s.done);
@@ -4089,13 +4326,13 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
     const cls = classes[0] || null;
     const id = cls ? cls.id : null;
     const tools = [
-      { label: '发起签到', icon: 'check', color: 'clay', href: id ? `#/teacher/class/${id}?tab=interact&focus=signin` : '' },
-      { label: '发布测验', icon: 'quiz', color: 'pine', href: id ? `#/teacher/class/${id}?tab=teach&focus=quiz` : '' },
-      { label: '布置作业', icon: 'edit', color: 'gold', href: id ? `#/teacher/class/${id}?tab=teach&focus=homework` : '' },
-      { label: '课程资料', icon: 'folder', color: 'slate', href: id ? `#/teacher/class/${id}?tab=teach&focus=resources` : '' },
-      { label: '课程通知', icon: 'disc', color: 'plum', href: id ? `#/teacher/class/${id}?tab=interact&focus=notice` : '' },
-      { label: '班级成员', icon: 'users', color: 'moss', href: id ? `#/teacher/class/${id}?tab=learn&focus=member` : '' },
-      { label: '学情统计', icon: 'chart', color: 'teal', href: id ? `#/teacher/class/${id}?tab=learn&focus=analytics` : '' },
+      { label: '发起签到', icon: 'check', color: 'clay', href: id ? `#/teacher/class/${id}?tab=interact&sec=signin` : '' },
+      { label: '发布测验', icon: 'quiz', color: 'pine', href: id ? `#/teacher/class/${id}?tab=teach&sec=quiz` : '' },
+      { label: '布置作业', icon: 'edit', color: 'gold', href: id ? `#/teacher/class/${id}?tab=teach&sec=homework` : '' },
+      { label: '课程资料', icon: 'folder', color: 'slate', href: id ? `#/teacher/class/${id}?tab=teach&sec=resources` : '' },
+      { label: '课程通知', icon: 'disc', color: 'plum', href: id ? `#/teacher/class/${id}?tab=interact&sec=notice` : '' },
+      { label: '班级成员', icon: 'users', color: 'moss', href: id ? `#/teacher/class/${id}?tab=learn&sec=members` : '' },
+      { label: '学情统计', icon: 'chart', color: 'teal', href: id ? `#/teacher/class/${id}?tab=learn&sec=warning` : '' },
       { label: 'AI 助教', icon: 'spark', color: '', href: '#/assistant', ai: true },
     ];
     return tools.map((t) => {
@@ -4151,6 +4388,18 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       p.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'center' });
     };
     $$('[data-open-new-class]', appEl).forEach((b) => b.addEventListener('click', openNew));
+    $$('[data-th-href]', appEl).forEach((card) => {
+      card.addEventListener('click', (ev) => {
+        if (ev.target.closest('button, a')) return;
+        location.hash = card.dataset.thHref;
+      });
+      card.addEventListener('keydown', (ev) => {
+        if ((ev.key === 'Enter' || ev.key === ' ') && ev.target === card) {
+          ev.preventDefault();
+          location.hash = card.dataset.thHref;
+        }
+      });
+    });
     const cancel = $('#cancel-new-class');
     if (cancel) cancel.addEventListener('click', () => { const p = $('#new-class-panel'); if (p) p.classList.add('hidden'); });
     const form = $('#new-class-form');
@@ -6131,7 +6380,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       <div class="small muted">全班答对率 ${k.accuracy}% · 答错 ${k.wrong}/${k.total} 次 · ${k.wrongStudentCount} 人出错${(k.wrongStudents || []).length ? `（${(k.wrongStudents || []).slice(0, 3).map(esc).join('、')}${(k.wrongStudents || []).length > 3 ? ' 等' : ''}）` : ''}</div>
     </div>`;
     const weakCardHtml = `
-      <div class="card weak-kp-card" data-panel-card="learn" data-panel-order="2">
+      <div class="card weak-kp-card" id="weak-kp-card" data-panel-card="learn" data-panel-order="2" data-panel-section="weak">
         <div class="weak-kp-head">
           <div><div class="eyebrow">学情趋势</div><h2>薄弱知识点</h2><p class="small muted">按全班每人最高分答卷统计，答对率越低越优先补；按最近 10 次测评比较近 5 次走势。</p></div>
           ${weakKps.length ? `<span class="tag grey">${weakKps.length} 个知识点</span>` : ''}
@@ -6144,10 +6393,15 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
     appEl.innerHTML = `
     ${topbar()}
     <main class="page">
-      <button class="back-link" id="back-home">← 返回工作台</button>
+      <nav class="page-crumbs" aria-label="面包屑">
+        <button type="button" class="crumb-link" id="back-home">教学工作台</button>
+        <span class="crumb-sep">/</span>
+        <span>班级管理</span>
+        <span class="crumb-sep">/</span>
+        <b>${esc(cls.name)}</b>
+      </nav>
       <div class="hero">
         <div>
-          <div class="eyebrow">班级管理</div>
           <h1>${esc(cls.name)}</h1>
           <p class="sub">${esc(cls.term || '本学期')} · 班级码 <span class="code-chip">${esc(cls.inviteCode)}</span><span class="nowrap"> · ${memberTotal} 名学员</span><span class="nowrap"> · ${d.courses.length} 门课程</span><span class="nowrap"> · ${d.taskPoints.length} 个任务点</span></p>
         </div>
@@ -6157,11 +6411,17 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
           <button class="btn" id="back-top">返回班级列表</button>
         </div>
       </div>
-      <div class="class-overview" aria-label="班级概览">
-        <div class="ov"><span>班级学员</span><b>${memberTotal}<small>人</small></b><em>${d.courses.length} 门课程 · ${d.taskPoints.length} 个任务点</em></div>
-        <div class="ov ${pendingTotal ? 'amber' : ''}"><span>待批改</span><b>${pendingTotal}<small>份</small></b><em>作业 ${pendingHw} · 考试 ${pendingExam}</em></div>
-        <div class="ov ${atRisk.length ? 'warn' : ''}"><span>需要关注</span><b>${atRisk.length}<small>人</small></b><em>重点关注 ${highRiskCount} 人<span class="ov-more"> · 其余 ${Math.max(0, atRisk.length - highRiskCount)} 人</span></em></div>
-        <div class="ov"><span>任务点平均完成率</span><b>${an.avgTaskRate == null ? '—' : `${an.avgTaskRate}<small>%</small>`}</b><em>班级平均综合分 ${an.avgScore} 分</em></div>
+      <div class="class-overview" aria-label="班级概览与快捷入口">
+        <a class="ov ov-link" href="#/teacher/class/${id}?tab=learn&sec=members"><span>班级学员</span><b>${memberTotal}<small>人</small></b><em>${d.courses.length} 门课程 · ${d.taskPoints.length} 个任务点</em></a>
+        <div class="ov ${pendingTotal ? 'amber' : ''}">
+          <span>待批改</span><b>${pendingTotal}<small>份</small></b>
+          <em class="ov-inline-links">
+            <a href="#/teacher/class/${id}?tab=teach&sec=homework">作业 ${pendingHw} →</a>
+            <a href="#/teacher/class/${id}?tab=teach&sec=exam">考试 ${pendingExam} →</a>
+          </em>
+        </div>
+        <a class="ov ov-link ${atRisk.length ? 'warn' : ''}" href="#/teacher/class/${id}?tab=learn&sec=warning"><span>需要关注</span><b>${atRisk.length}<small>人</small></b><em>重点关注 ${highRiskCount} 人<span class="ov-more"> · 其余 ${Math.max(0, atRisk.length - highRiskCount)} 人</span></em></a>
+        <a class="ov ov-link" href="#/analysis?class=${id}"><span>任务点平均完成率</span><b>${an.avgTaskRate == null ? '—' : `${an.avgTaskRate}<small>%</small>`}</b><em>班级平均综合分 ${an.avgScore} 分 · 看 3D 分析</em></a>
       </div>
       <div class="workspace-tabs" role="tablist" aria-label="班级工作区">
         <button class="workspace-tab" data-workspace-tab="teach" role="tab" aria-selected="true"><b><span class="tab-no">1</span>教学与作业</b><span>课程、作业、测验与考试</span></button>
@@ -6173,8 +6433,15 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       <div class="class-panel hidden" data-panel="learn" role="tabpanel"></div>
       <div class="grid-2" id="workspace-source">
         <section class="stack">
-          <div class="card analytics-card" id="analytics-card" data-panel-card="learn" data-panel-order="1">
-            <div class="card-head"><h2>学情预警</h2>${atRisk.length ? `<button class="btn small primary" id="remind-risk-btn">提醒预警学员（${atRisk.length}）</button>` : `<span class="hint">${weightHint}</span>`}</div>
+          <div class="card analytics-card" id="analytics-card" data-panel-card="learn" data-panel-order="1" data-panel-section="warning">
+            <div class="card-head">
+              <h2>学情预警</h2>
+              <div class="flex items-center gap8 wrap">
+                ${atRisk.length ? `<button class="btn small primary" id="remind-risk-btn">提醒预警学员（${atRisk.length}）</button>` : ''}
+                <a class="btn small" href="#/analysis?class=${id}">3D 学习分析 →</a>
+              </div>
+            </div>
+            ${!atRisk.length ? `<div class="small muted" style="margin:-8px 0 16px">${weightHint}</div>` : ''}
             <div class="an-grid">
               <div><span>班级平均分</span><b>${an.avgScore}<small>分</small></b></div>
               <div><span>任务点完成率</span><b>${an.avgTaskRate == null ? '—' : `${an.avgTaskRate}<small>%</small>`}</b></div>
@@ -6185,7 +6452,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
             ${atRisk.length ? `<div class="risk-list">${atRisk.map((m) => `
               <div class="risk-item ${m.risk}">
                 <span class="tag ${m.risk === 'high' ? 'red' : 'amber'}">${m.risk === 'high' ? '重点关注' : '需要关注'}</span>
-                <b>${esc(m.name)}</b>
+                <button type="button" class="member-name-btn" data-member-open="${m.id}">${esc(m.name)}</button>
                 <span class="muted small grow">${(m.riskReasons || []).map(esc).join(' · ')}</span>
                 <span class="small muted">综合分 ${m.score}</span>
                 <button class="btn small" data-action="remind-student" data-uid="${m.id}" data-name="${esc(m.name)}">提醒</button>
@@ -6194,7 +6461,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
             <div class="small muted mt8">预警规则：任务点 &lt; 50%、签到 &lt; 50%（至少 2 次签到）、课程进度 &lt; 30% 或零学习时长、已批改考试平均 &lt; 40 分为「重点关注」；任务点 &lt; 80%、签到 &lt; 70%、进度 &lt; 60%、考试平均 &lt; 60 分为「需要关注」。考试平均分按百分制折算，待批改考试暂不计入。<br/>${weightHint}</div>
           </div>
 
-          <div class="card ai-tutor-config-card" id="ai-tutor-config-card" data-panel-card="learn" data-panel-order="1.5">
+          <div class="card ai-tutor-config-card" id="ai-tutor-config-card" data-panel-card="learn" data-panel-order="1.5" data-panel-section="ai">
             <div class="card-head">
               <div>
                 <div class="eyebrow">AI 学习导师</div>
@@ -6253,7 +6520,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
 
           ${weakCardHtml}
 
-          <div class="card" id="member-card" data-panel-card="learn" data-panel-order="3">
+          <div class="card" id="member-card" data-panel-card="learn" data-panel-order="3" data-panel-section="members">
             <div class="card-head">
               <h2>班级学员 <span class="muted small" style="font-family:var(--sans)">${memberTotal}</span></h2>
               <button class="btn small primary" id="add-member-btn">＋ 添加学员</button>
@@ -6264,7 +6531,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
                 const pct = m.taskTotal ? Math.round((m.doneCount / m.taskTotal) * 100) : 0;
                 const risk = m.risk || 'ok';
                 return `<tr>
-                  <td><div class="person"><span class="av">${esc(initial(m.name))}</span><div><b>${esc(m.name)}</b><span>${esc(m.email)}</span></div></div></td>
+                  <td><div class="person"><span class="av">${esc(initial(m.name))}</span><div><button type="button" class="member-name-btn" data-member-open="${m.id}">${esc(m.name)}</button><span>${esc(m.email)}</span></div></div></td>
                   <td style="min-width:120px"><div class="bar-row"><div class="bar"><i style="width:${pct}%"></i></div><span class="pct">${m.doneCount}/${m.taskTotal}</span></div></td>
                   <td>${m.signinCount}${m.signinTotal ? `/${m.signinTotal}` : ''} 次</td>
                   <td>${m.examAvg == null ? (m.examPendingCount ? '<span class="tag amber">待批改</span>' : '<span class="muted">—</span>') : `<b>${m.examAvg}</b> 分${m.examPendingCount ? ' <span class="tag amber">+待批改</span>' : ''}`}</td>
@@ -6276,7 +6543,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
             </table></div>` : `<div class="empty"><div class="big empty-mark" aria-hidden="true"></div>还没有学员，点击右上角「添加学员」</div>`}
           </div>
 
-          <div class="card" id="course-bind-card" data-panel-card="teach" data-panel-order="1">
+          <div class="card" id="course-bind-card" data-panel-card="teach" data-panel-order="1" data-panel-section="courses">
             <div class="card-head">
               <h2>课程与任务点</h2>
               <span class="hint">任务点 = 学员必须完成的学习目标</span>
@@ -6314,7 +6581,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
             </div>` : `<div class="small muted mt16" style="padding-top:16px;border-top:1px dashed var(--line)">课程库中的课程已全部加入本班。</div>`}
           </div>
 
-          <div class="card" id="resources-card" data-panel-card="teach" data-panel-order="2">
+          <div class="card" id="resources-card" data-panel-card="teach" data-panel-order="2" data-panel-section="resources">
             <div class="card-head"><h2>课程资料 <span class="muted small" style="font-family:var(--sans)">${(d.resources || []).length}</span></h2><span class="hint">PDF / Office / 文本 / 图片 · 在线预览</span></div>
             <form id="resource-form" class="inline-form v4-upload-form">
               <input class="input small" id="resource-title" maxlength="120" placeholder="资料标题（选填，默认用文件名）" style="flex:1;min-width:180px" />
@@ -6326,12 +6593,12 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
             ${resourceItemsHtml(d.resources || [], { teacher: true })}
           </div>
 
-          <div class="card" id="chat-card" data-panel-card="interact" data-panel-order="0.5">
+          <div class="card" id="chat-card" data-panel-card="interact" data-panel-order="0.5" data-panel-section="chat">
             <div class="card-head"><h2>班级群聊 <span class="muted small" style="font-family:var(--sans)">消息 <span id="chat-count">${(d.chatMessages || []).length}</span></span></h2><span class="hint">老师与同学都在这里 · 每 3 秒自动刷新</span></div>
             ${chatPanelHtml({ classId: cls.id, messages: d.chatMessages || [], role: 'teacher' })}
           </div>
 
-          <div class="card" id="notice-card" data-panel-card="interact" data-panel-order="0">
+          <div class="card" id="notice-card" data-panel-card="interact" data-panel-order="0" data-panel-section="notice">
             <div class="card-head"><h2>课程通知 <span class="muted small" style="font-family:var(--sans)">${(d.announcements || []).length}</span></h2><span class="hint">发布后学员首页收到未读提醒</span></div>
             <form id="notice-form" class="stack">
               <input class="input small" id="notice-title" maxlength="100" placeholder="通知标题，例如：第 3 周停课通知" required />
@@ -6342,7 +6609,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
             <div style="margin-top:14px">${announcementItemsHtml(d.announcements || [], { teacher: true })}</div>
           </div>
 
-          <div class="card" id="live-card" data-panel-card="interact" data-panel-order="1">
+          <div class="card" id="live-card" data-panel-card="interact" data-panel-order="1" data-panel-section="live">
             <div class="card-head"><h2>直播课堂</h2><span class="hint">SRS 推流 · HLS 观看</span></div>
             ${d.live ? `
               <div class="v4-live-box">
@@ -6360,7 +6627,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
             ${(d.liveRooms || []).filter((r) => r.status !== 'active').length ? `<div class="v4-live-history"><div class="small muted mb8">最近直播</div>${(d.liveRooms || []).filter((r) => r.status !== 'active').slice(0, 4).map((r) => `<div class="v4-live-his-row"><span class="grow">${esc(r.title)}</span><span class="small muted">${fmtDateTime(r.createdAt)}</span><span class="tag grey">已结束</span></div>`).join('')}</div>` : ''}
           </div>
 
-          <div class="card" id="quiz-card" data-panel-card="teach" data-panel-order="3">
+          <div class="card" id="quiz-card" data-panel-card="teach" data-panel-order="3" data-panel-section="quiz">
             <div class="card-head">
               <h2>随堂测验 <span class="muted small" style="font-family:var(--sans)">${d.quizzes.length}</span></h2>
               <button class="btn small primary" id="new-quiz-btn" ${d.courses.length ? '' : 'disabled title="请先为班级绑定课程"'}>＋ 新建随堂测验</button>
@@ -6369,7 +6636,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
               <div class="quiz-row">
                 <div class="quiz-ic">测</div>
                 <div class="grow">
-                  <div class="flex items-center gap8 wrap"><b>${esc(z.title)}</b>${z.status === 'open' ? '<span class="tag green">进行中</span>' : '<span class="tag grey">已结束</span>'}${quizHasMixedTypes(z.typeCounts) ? '<span class="tag teal">多题型</span>' : ''}</div>
+                  <div class="flex items-center gap8 wrap"><button type="button" class="row-title-link" data-action="quiz-analysis" data-id="${z.id}">${esc(z.title)}</button>${z.status === 'open' ? '<span class="tag green">进行中</span>' : '<span class="tag grey">已结束</span>'}${quizHasMixedTypes(z.typeCounts) ? '<span class="tag teal">多题型</span>' : ''}</div>
                   <div class="small muted">${esc(z.courseTitle || '未关联课程')} · ${z.questionCount} 题（${quizTypeSummary(z.typeCounts)}） · ${quizRuleText(z)} · 及格线 ${z.passScore} 分 · 已交卷 ${z.submittedCount}/${memberTotal}${z.attemptCount > z.submittedCount ? ` · 累计作答 ${z.attemptCount} 次` : ''}${z.avgScore != null ? ` · 平均 ${z.avgScore} 分` : ''} · 及格 ${z.passCount}/${memberTotal}</div>
                 </div>
                 <div class="flex gap8 wrap">
@@ -6380,7 +6647,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
               </div>`).join('')}</div>` : `<div class="empty"><div class="big empty-mark" aria-hidden="true"></div>还没有随堂测验${d.courses.length ? '：点右上角「新建随堂测验」，支持单选 / 多选 / 判断 / 填空 / 计算与题库随机抽题' : '，请先为班级绑定课程'}</div>`}
           </div>
 
-          <div class="card" id="question-bank-card" data-panel-card="teach" data-panel-order="4">
+          <div class="card" id="question-bank-card" data-panel-card="teach" data-panel-order="4" data-panel-section="bank">
             <div class="card-head">
               <h2>班级题库 <span class="muted small" style="font-family:var(--sans)">${questionBank.length} 题 · ${bankCountText}</span></h2>
               <button class="btn small" id="new-question-btn">＋ 添加题目</button>
@@ -6399,7 +6666,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
               </div>`).join('')}</div>` : `<div class="empty"><div class="big empty-mark" aria-hidden="true"></div>题库还是空的：可添加单选 / 多选 / 判断 / 填空 / 计算 / 编程题，正式考试可直接选题；单选、多选、判断、填空、计算题可被随堂测验随机抽题（编程题只用于正式考试）</div>`}
           </div>
 
-          <div class="card" data-panel-card="teach" data-panel-order="5">
+          <div class="card" id="exam-card" data-panel-card="teach" data-panel-order="5" data-panel-section="exam">
             <div class="card-head">
               <h2>正式考试 <span class="muted small" style="font-family:var(--sans)">${exams.length} · SurveyKing 引擎</span></h2>
               <div class="flex items-center gap8 wrap">
@@ -6417,7 +6684,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
               return `<div class="exam-row">
                 <div class="exam-ic">考</div>
                 <div class="grow">
-                  <div class="flex items-center gap8 wrap"><b>${esc(z.title)}</b>${tag}${z.taskPointId ? '<span class="tag teal">任务点</span>' : ''}${z.maxAttempts !== 1 ? `<span class="tag grey">${z.maxAttempts === 0 ? '不限作答次数' : `最多作答 ${z.maxAttempts} 次`} · 取最高</span>` : ''}${z.shuffleOptions ? '<span class="tag grey">选项乱序</span>' : ''}${z.bankDrawCount ? `<span class="tag grey">题库抽题 ${z.bankDrawCount} 道</span>` : ''}${z.pendingGradeCount ? `<span class="tag amber">待批改 ${z.pendingGradeCount}</span>` : ''}${z.manualCount ? `<span class="tag grey">人工阅卷 ${z.manualCount}${z.manualCodeCount ? `（编程 ${z.manualCodeCount}）` : ''}</span>` : ''}${z.autoCodeCount ? `<span class="tag grey">编程自动评测 ${z.autoCodeCount}</span>` : ''}</div>
+                  <div class="flex items-center gap8 wrap"><button type="button" class="row-title-link" data-action="grade-exam" data-id="${z.id}">${esc(z.title)}</button>${tag}${z.taskPointId ? '<span class="tag teal">任务点</span>' : ''}${z.maxAttempts !== 1 ? `<span class="tag grey">${z.maxAttempts === 0 ? '不限作答次数' : `最多作答 ${z.maxAttempts} 次`} · 取最高</span>` : ''}${z.shuffleOptions ? '<span class="tag grey">选项乱序</span>' : ''}${z.bankDrawCount ? `<span class="tag grey">题库抽题 ${z.bankDrawCount} 道</span>` : ''}${z.pendingGradeCount ? `<span class="tag amber">待批改 ${z.pendingGradeCount}</span>` : ''}${z.manualCount ? `<span class="tag grey">人工阅卷 ${z.manualCount}${z.manualCodeCount ? `（编程 ${z.manualCodeCount}）` : ''}</span>` : ''}${z.autoCodeCount ? `<span class="tag grey">编程自动评测 ${z.autoCodeCount}</span>` : ''}</div>
                   <div class="small muted">${esc(z.courseTitle || '未关联课程')} · ${z.questionCount} 题 · 总分 ${z.totalScore} / 及格 ${z.passScore} 分 · ${z.durationMin ? `限时 ${z.durationMin} 分钟` : '不限时'}${z.startAt ? ` · 开考 ${fmtDateTime(z.startAt)}` : ''}${z.endAt ? ` · 截止 ${fmtDateTime(z.endAt)}` : ''} · 已交 ${z.submittedCount}/${memberTotal}${z.avgScore != null ? ` · 最高分平均 ${z.avgScore} 分` : ''}${z.passedCount ? ` · 及格 ${z.passedCount} 人` : ''}${z.pendingGradeCount ? ` · 待批改 ${z.pendingGradeCount} 人` : ''}</div>
                 </div>
                 <div class="flex gap8 wrap">
@@ -6432,7 +6699,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
             }).join('')}</div>` : `<div class="empty"><div class="big empty-mark" aria-hidden="true"></div>还没有正式考试${d.courses.length ? '：点右上角「新建考试」，试卷直接由 SurveyKing 引擎托管并自动判分' : '，请先为班级绑定课程'}</div>`}
           </div>
 
-          <div class="card" id="homework-card" data-panel-card="teach" data-panel-order="2">
+          <div class="card" id="homework-card" data-panel-card="teach" data-panel-order="2" data-panel-section="homework">
             <div class="card-head">
               <h2>作业 <span class="muted small" style="font-family:var(--sans)">${hws.length}</span></h2>
               <div class="flex items-center gap8 wrap">
@@ -6444,7 +6711,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
               <div class="hw-row">
                 <div class="hw-ic">作</div>
                 <div class="grow">
-                  <div class="flex items-center gap8 wrap"><b>${esc(z.title)}</b>${z.status === 'open' ? (z.overdue ? '<span class="tag amber">已截止</span>' : '<span class="tag green">进行中</span>') : '<span class="tag grey">已结束</span>'}</div>
+                  <div class="flex items-center gap8 wrap"><button type="button" class="row-title-link" data-action="grade-hw" data-id="${z.id}">${esc(z.title)}</button>${z.status === 'open' ? (z.overdue ? '<span class="tag amber">已截止</span>' : '<span class="tag green">进行中</span>') : '<span class="tag grey">已结束</span>'}</div>
                   <div class="small muted">${esc(z.courseTitle || '未关联课程')} · ${z.deadline ? `截止 ${fmtDateTime(z.deadline)}` : '不限截止时间'} · 及格线 ${z.passScore} 分${(z.attachments && z.attachments.length) ? ` · 作业附件 ${z.attachments.length}` : ''} · 已交 ${z.submittedCount}/${memberTotal} · 已批改 ${z.gradedCount}${z.avgScore != null ? ` · 平均 ${z.avgScore} 分` : ''}${z.passCount ? ` · 及格 ${z.passCount} 人` : ''}</div>
                 </div>
                 <div class="flex gap8 wrap">
@@ -6455,7 +6722,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
               </div>`).join('')}</div>` : `<div class="empty"><div class="big empty-mark" aria-hidden="true"></div>还没有发布作业${d.courses.length ? '：点右上角「发布作业」，学员提交后在线批改并计入任务点' : '，请先为班级绑定课程'}</div>`}
           </div>
 
-          <div class="card" id="discussion-card" data-panel-card="interact" data-panel-order="5">
+          <div class="card" id="discussion-card" data-panel-card="interact" data-panel-order="5" data-panel-section="discussion">
             <div class="card-head">
               <h2>主题讨论 <span class="muted small" style="font-family:var(--sans)">${discs.length}</span></h2>
               <button class="btn small primary" id="new-disc-btn">＋ 发起讨论</button>
@@ -6465,7 +6732,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
         </section>
 
         <aside class="stack">
-          <div class="card" data-panel-card="interact" data-panel-order="2">
+          <div class="card" id="teacher-poll-card" data-panel-card="interact" data-panel-order="2" data-panel-section="poll">
             <div class="card-head"><h2>课堂投票 <span class="muted small" style="font-family:var(--sans)">${polls.length}</span></h2><button class="btn small primary" id="new-poll-btn">＋ 发起投票</button></div>
             ${polls.length ? polls.map((p) => `
               <div class="poll-item">
@@ -6484,7 +6751,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
               </div>`).join('') : `<div class="empty"><div class="big empty-mark" aria-hidden="true"></div>还没有投票：点右上角「发起投票」，学员端实时投票并展示结果</div>`}
           </div>
 
-          <div class="card rush-card" id="teacher-rush-card" data-panel-card="interact" data-panel-order="3">
+          <div class="card rush-card" id="teacher-rush-card" data-panel-card="interact" data-panel-order="3" data-panel-section="rush">
             <div class="card-head"><h2>课堂抢答</h2><span class="hint">${activeRush ? '实时榜单 · 每 2 秒刷新' : '手快有奖 · 按提交顺序排名'}</span></div>
             ${activeRush ? `
               <div class="rush-live" id="rush-live" data-rush-id="${activeRush.id}">
@@ -6504,7 +6771,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
               <div class="rush-past-row"><span class="grow">${esc(r.question)}</span><span class="small muted">${r.respondedCount} 人</span>${r.respondedCount === 0 ? `<button class="link-btn small" data-action="delete-rush" data-id="${r.id}" style="color:var(--red)">删除</button>` : ''}</div>`).join('')}</div>` : ''}
           </div>
 
-          <div class="card" id="signin-card" data-panel-card="interact" data-panel-order="1">
+          <div class="card" id="signin-card" data-panel-card="interact" data-panel-order="1" data-panel-section="signin">
             <div class="card-head"><h2>课堂签到</h2><span class="hint">签到码 / 手势 / 定位 · 限时有效</span></div>
             ${active ? `
               <div class="signin-live" id="signin-live" data-signin-id="${active.id}" data-signin-mode="${active.mode || 'code'}">
@@ -6582,7 +6849,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
             </div>` : ''}
           </div>
 
-          <div class="card" id="group-card" data-panel-card="interact" data-panel-order="4">
+          <div class="card" id="group-card" data-panel-card="interact" data-panel-order="4" data-panel-section="group">
             <div class="card-head"><h2>随机分组</h2><span class="hint">平衡分配 · 可重抽</span></div>
             <form id="group-form" class="stack">
               <div class="inline-form">
@@ -6610,7 +6877,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
             </div>` : ''}
           </div>
 
-          <div class="card" data-panel-card="learn" data-panel-order="4">
+          <div class="card" id="feed-card" data-panel-card="learn" data-panel-order="4" data-panel-section="feed">
             <div class="card-head"><h2>学情动态</h2><span class="hint">最近 12 条</span></div>
             ${feedHtml(d.events.slice(0, 12))}
           </div>
@@ -6619,21 +6886,116 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
     </main>`;
 
     mountPanelCards();
+    const teacherSections = {
+      teach: {
+        ariaLabel: '教学与作业分区', default: 'courses',
+        sections: [
+          { key: 'courses', label: '课程与任务点' },
+          { key: 'resources', label: '课程资料', count: (d.resources || []).length },
+          { key: 'homework', label: '作业', count: hws.length },
+          { key: 'quiz', label: '随堂测验', count: d.quizzes.length },
+          { key: 'bank', label: '班级题库', count: questionBank.length },
+          { key: 'exam', label: '正式考试', count: exams.length },
+        ],
+      },
+      interact: {
+        ariaLabel: '课堂互动分区', default: 'signin',
+        sections: [
+          { key: 'signin', label: '课堂签到', dot: !!active },
+          { key: 'notice', label: '课程通知', count: (d.announcements || []).length },
+          { key: 'chat', label: '班级群聊' },
+          { key: 'live', label: '直播课堂', dot: !!d.live },
+          { key: 'poll', label: '课堂投票', count: polls.length },
+          { key: 'rush', label: '课堂抢答', count: rushes.length, dot: !!activeRush },
+          { key: 'group', label: '随机分组', count: groupSets.length },
+          { key: 'discussion', label: '主题讨论', count: discs.length },
+        ],
+      },
+      learn: {
+        ariaLabel: '学员与学情分区', default: 'warning',
+        sections: [
+          { key: 'warning', label: '学情预警', count: atRisk.length || null },
+          { key: 'ai', label: 'AI 学习导师' },
+          { key: 'weak', label: '薄弱知识点', count: weakKps.length || null },
+          { key: 'members', label: '学员名单', count: memberTotal },
+          { key: 'feed', label: '学情动态' },
+        ],
+      },
+    };
+    const teacherFocusMap = {
+      ai: ['learn', 'ai'], signin: ['interact', 'signin'], quiz: ['teach', 'quiz'], homework: ['teach', 'homework'],
+      course: ['teach', 'courses'], resources: ['teach', 'resources'], notice: ['interact', 'notice'], chat: ['interact', 'chat'],
+      discussion: ['interact', 'discussion'], member: ['learn', 'members'], analytics: ['learn', 'warning'], live: ['interact', 'live'],
+      poll: ['interact', 'poll'], rush: ['interact', 'rush'], group: ['interact', 'group'], exam: ['teach', 'exam'],
+      bank: ['teach', 'bank'], weak: ['learn', 'weak'], feed: ['learn', 'feed'],
+    };
     const tabStorageKey = 'xt-tab-teacher-' + id;
     const focusKey = String(params.get('focus') || '');
     let requestedTab = String(params.get('tab') || '');
-    if (focusKey === 'ai') requestedTab = 'learn';
-    if (['teach', 'interact', 'learn'].includes(requestedTab)) {
-      try { sessionStorage.setItem(tabStorageKey, requestedTab); } catch { /* ignore */ }
+    let requestedSection = String(params.get('sec') || '');
+    if (focusKey && teacherFocusMap[focusKey]) {
+      [requestedTab, requestedSection] = teacherFocusMap[focusKey];
+    } else if (!requestedTab && requestedSection) {
+      requestedTab = Object.keys(teacherSections).find((tab) => teacherSections[tab].sections.some((s) => s.key === requestedSection)) || '';
     }
-    setupWorkspaceTabs(tabStorageKey, 'teach');
+    mountPanelSections(teacherSections);
+    const teacherWs = setupWorkspaceTabs(tabStorageKey, 'teach', {
+      sections: teacherSections,
+      requestedTab,
+      requestedSection,
+      syncHash: true,
+      baseHash: `#/teacher/class/${id}`,
+    });
     initTeacherAiTutorConfig(id);
     const aiConfigJump = $('#ai-config-jump');
     if (aiConfigJump) aiConfigJump.addEventListener('click', () => {
       const tab = $('.workspace-tab[data-workspace-tab="learn"]');
       if (tab) tab.click();
-      setTimeout(() => { const c = $('#ai-tutor-config-card'); if (c) c.scrollIntoView({ behavior: 'smooth', block: 'center' }); }, 120);
+      if (teacherWs) teacherWs.activateSection('learn', 'ai', { scrollSection: false });
+      setTimeout(() => { const c = $('#ai-tutor-config-card'); if (c) c.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 120);
     });
+    const openMemberDetail = (uid) => {
+      const m = d.members.find((x) => Number(x.id) === Number(uid));
+      if (!m) return;
+      closeModal();
+      const risk = m.risk || 'ok';
+      const riskLabel = risk === 'high' ? '重点关注' : risk === 'medium' ? '需要关注' : '正常';
+      const riskClass = risk === 'high' ? 'red' : risk === 'medium' ? 'amber' : 'green';
+      const pct = m.taskTotal ? Math.round((m.doneCount / m.taskTotal) * 100) : 0;
+      const canRemind = atRisk.some((x) => Number(x.id) === Number(m.id));
+      const mask = document.createElement('div');
+      mask.className = 'modal-mask';
+      mask.innerHTML = `<div class="modal member-sheet" role="dialog" aria-modal="true" aria-label="${esc(m.name)} 的学情详情">
+        <div class="modal-head"><div><div class="eyebrow">学员学情 · ${esc(m.email || '')}</div><h3>${esc(m.name)}</h3></div><button class="link-btn" data-close>关闭</button></div>
+        <div class="modal-body">
+          <div class="member-sheet-grid">
+            <div><span>综合分</span><b>${m.score ?? 0}</b></div>
+            <div><span>任务点</span><b>${m.doneCount}/${m.taskTotal}</b><i><i style="width:${pct}%"></i></i></div>
+            <div><span>签到</span><b>${m.signinCount}${m.signinTotal ? `/${m.signinTotal}` : ''}</b></div>
+            <div><span>考试均分</span><b>${m.examAvg == null ? '—' : m.examAvg}</b></div>
+          </div>
+          <div class="member-sheet-block"><b>学情判断</b><p><span class="tag ${riskClass}">${riskLabel}</span> ${(m.riskReasons || []).length ? esc(m.riskReasons.join('；')) : '目前各项学习指标正常'}</p></div>
+          <div class="member-sheet-block"><b>下一步</b><p>${canRemind ? '可以先发送一条学情提醒，再结合学习分析看薄弱知识点。' : '学习状态正常，可查看 3D 学习画像了解知识掌握情况。'}</p></div>
+        </div>
+        <div class="modal-foot">
+          <a class="btn" id="member-sheet-analysis" href="#/analysis?class=${id}">查看 3D 学习画像 →</a>
+          ${canRemind ? `<button type="button" class="btn primary" id="member-sheet-remind">提醒这位学员</button>` : ''}
+        </div>
+      </div>`;
+      document.body.appendChild(mask);
+      state.modal = mask;
+      mask.querySelector('.modal').addEventListener('click', (ev) => ev.stopPropagation());
+      mask.addEventListener('click', (ev) => { if (ev.target === mask) closeModal(); });
+      $$('[data-close]', mask).forEach((b) => b.addEventListener('click', closeModal));
+      const analysisLink = $('#member-sheet-analysis', mask);
+      if (analysisLink) analysisLink.addEventListener('click', () => closeModal());
+      const remindBtn = $('#member-sheet-remind', mask);
+      if (remindBtn) remindBtn.addEventListener('click', () => {
+        closeModal();
+        openReminderModal(Number(id), cls.name, [{ id: m.id, name: m.name, reasons: m.riskReasons || [] }], () => renderTeacherClass(id));
+      });
+    };
+    $$('[data-member-open]').forEach((b) => b.addEventListener('click', () => openMemberDetail(Number(b.dataset.memberOpen))));
     if (focusKey) {
       const targets = {
         ai: ['#ai-tutor-config-card', ''],
@@ -6647,6 +7009,14 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
         discussion: ['#discussion-card', '#new-disc-btn'],
         member: ['#member-card', '#add-member-btn'],
         analytics: ['#analytics-card', ''],
+        exam: ['#exam-card', '#new-exam-btn'],
+        bank: ['#question-bank-card', '#new-question-btn'],
+        weak: ['#weak-kp-card', ''],
+        live: ['#live-card', ''],
+        poll: ['#teacher-poll-card', '#new-poll-btn'],
+        rush: ['#teacher-rush-card', ''],
+        group: ['#group-card', ''],
+        feed: ['#feed-card', ''],
       };
       const pair = targets[focusKey];
       if (pair) {
@@ -6663,7 +7033,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
           }, 60);
         }
       }
-      try { history.replaceState(null, '', `#/teacher/class/${id}`); } catch { /* ignore */ }
+      stripHashParam('focus');
     }
     bindTopbar();
     mountChat({ classId: Number(id), initialMessages: d.chatMessages || [], initialLatestId: d.chatLatestId || 0 });
@@ -8305,7 +8675,11 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
     const learnMatch = /^#\/learn(?:\/([a-z0-9-]+)(?:\/(\d+|toolbox))?)?$/.exec(hash);
     if (learnMatch) return renderLearnPage(learnMatch[1] || '', learnMatch[2] == null ? '' : learnMatch[2]);
     if (!state.me) { renderLogin(); return; }
-    if (hash === '#/analysis') return state.me.role === 'teacher' ? renderTeacherAnalysis() : renderStudentAnalysis();
+    const analysisRoute = /^#\/analysis(?:\?(.*))?$/.exec(hash);
+    if (analysisRoute) {
+      const aq = new URLSearchParams(analysisRoute[1] || '');
+      return state.me.role === 'teacher' ? renderTeacherAnalysis(aq) : renderStudentAnalysis(aq);
+    }
     const aiRoute = /^#\/assistant(?:\?(.*))?$/.exec(hash);
     if (aiRoute) return renderAssistant(new URLSearchParams(aiRoute[1] || ''));
     const isTeacher = state.me.role === 'teacher';
@@ -8327,6 +8701,8 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
     if (hm) return renderStudentHomework(Number(hm[1]));
     const m = /^#\/student\/class\/(\d+)(?:\?(.*))?$/.exec(hash);
     if (m) return renderStudentClass(Number(m[1]), new URLSearchParams(m[2] || ''));
+    const studentHomeRoute = /^#\/student(?:\?(.*))?$/.exec(hash);
+    if (studentHomeRoute) return renderStudentHome(new URLSearchParams(studentHomeRoute[1] || ''));
     if (hash !== '#/student') { history.replaceState(null, '', '#/student'); }
     return renderStudentHome();
   }

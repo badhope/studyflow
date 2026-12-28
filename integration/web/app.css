@@ -4515,3 +4515,191 @@ body.theme-observatory.theme-observatory-light .dv-range input[type="range"] { a
 @media (max-width: 640px) {
   .theme-observatory .dv-cnn-title span { font-size: 11.5px; }
 }
+
+/* ============================================================
+   v0.17.0 多级导航与可跳转入口
+   目标：一级分栏 → 二级分区 → 卡片/实体直达，每一步都“用什么点什么”
+   ============================================================ */
+
+/* 班级页顶部面包屑 */
+.page-crumbs { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 8px; margin: 0 0 14px; font-size: 14px; color: var(--muted); }
+.page-crumbs .crumb-link { appearance: none; border: 0; background: none; padding: 4px 2px; min-height: 40px; display: inline-flex; align-items: center; color: var(--ink-2); font: inherit; font-weight: 500; cursor: pointer; border-radius: 8px; transition: color .15s; }
+.page-crumbs .crumb-link:hover { color: var(--primary); text-decoration: underline; text-underline-offset: 2px; }
+.page-crumbs .crumb-link:focus-visible { outline: 3px solid rgba(14, 107, 92, .30); outline-offset: 2px; }
+.page-crumbs .crumb-sep { color: var(--line-strong); user-select: none; }
+.page-crumbs b { color: var(--ink); font-weight: 600; max-width: min(48ch, 72vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 一级分栏下的二级分区导航（吸附在顶部，可横向滑动） */
+.workspace-subnav {
+  position: sticky; top: 72px; z-index: 22;
+  display: flex; align-items: center; gap: 6px;
+  padding: 7px; margin: 0 0 2px;
+  border: 1px solid var(--line); border-radius: 18px;
+  background: rgba(252, 250, 244, .93);
+  box-shadow: 0 8px 24px rgba(29, 43, 42, .08);
+  backdrop-filter: blur(14px) saturate(115%);
+  -webkit-backdrop-filter: blur(14px) saturate(115%);
+  overflow-x: auto; overflow-y: hidden;
+  scrollbar-width: none; -webkit-overflow-scrolling: touch;
+}
+.workspace-subnav::-webkit-scrollbar { display: none; }
+.sub-tab {
+  flex: none; appearance: none; display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  min-height: 42px; padding: 0 16px; border-radius: 12px;
+  border: 1px solid transparent; background: transparent; color: var(--ink-2);
+  font: inherit; font-size: 14.5px; font-weight: 600; white-space: nowrap; cursor: pointer;
+  transition: background .15s, color .15s, border-color .15s, box-shadow .15s;
+}
+.sub-tab:hover { background: rgba(255, 255, 255, .78); border-color: var(--line); color: var(--primary-strong); }
+.sub-tab:focus-visible { outline: 3px solid rgba(14, 107, 92, .30); outline-offset: 2px; }
+.sub-tab.active { background: var(--primary); border-color: var(--primary); color: #fff; box-shadow: 0 8px 18px rgba(14, 107, 92, .22); }
+.sub-tab em { font-style: normal; font-size: 12px; font-weight: 700; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 999px; background: var(--paper-2); color: var(--ink-2); display: inline-grid; place-items: center; line-height: 1; }
+.sub-tab.active em { background: rgba(255, 255, 255, .24); color: #fff; }
+.sub-tab .sub-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--red); box-shadow: 0 0 0 3px rgba(190, 72, 55, .16); }
+.sub-tab.active .sub-dot { background: #fff; box-shadow: 0 0 0 3px rgba(255, 255, 255, .25); }
+[data-panel-section].sub-hidden { display: none !important; }
+.class-panel > .workspace-subnav, .student-panel > .workspace-subnav { flex: none; }
+
+/* 班级概览：可跳转卡片 */
+.class-overview .ov.ov-link { text-decoration: none; color: inherit; cursor: pointer; position: relative; transition: border-color .15s, box-shadow .15s, transform .15s; }
+.class-overview .ov.ov-link:hover { border-color: var(--primary); box-shadow: var(--shadow); transform: translateY(-2px); }
+.class-overview .ov.ov-link:hover > span { color: var(--primary-strong); }
+.class-overview .ov.ov-link > span::after { content: "→"; margin-left: 6px; font-weight: 700; opacity: .5; display: inline-block; transition: transform .15s, opacity .15s; }
+.class-overview .ov.ov-link:hover > span::after { opacity: 1; transform: translateX(2px); }
+.class-overview .ov.ov-link.warn:hover { border-color: var(--red); }
+.class-overview .ov.ov-link:focus-visible { outline: 3px solid rgba(14, 107, 92, .30); outline-offset: 3px; }
+.ov-inline-links { display: flex; flex-wrap: wrap; gap: 2px 12px; font-style: normal; }
+.ov-inline-links a { display: inline-flex; align-items: center; min-height: 32px; color: var(--primary-strong, var(--primary)); font-weight: 600; text-decoration: none; }
+.ov-inline-links a:hover { text-decoration: underline; text-underline-offset: 3px; }
+
+/* 课程封面与行标题：从整块展示变成可点击入口 */
+button.course-cover.course-cover-btn { appearance: none; width: 100%; display: block; padding: 0; margin: 0; border: 0; background: none; text-align: left; font: inherit; color: inherit; cursor: pointer; }
+.course-cover-btn:focus-visible { outline: 3px solid rgba(14, 107, 92, .34); outline-offset: 3px; border-radius: 18px; }
+.row-title-link {
+  appearance: none; border: 0; background: none; padding: 2px 0; margin: 0;
+  font: inherit; color: var(--primary-strong, var(--primary)); font-weight: 600;
+  text-align: left; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+  min-height: 34px; border-radius: 6px; transition: color .15s;
+}
+.row-title-link::after { content: "›"; font-size: 1.1em; line-height: 1; opacity: .5; transition: transform .15s, opacity .15s; }
+.row-title-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.row-title-link:hover::after { opacity: 1; transform: translateX(2px); }
+.row-title-link:focus-visible { outline: 3px solid rgba(14, 107, 92, .30); outline-offset: 2px; }
+.member-name-btn {
+  appearance: none; border: 0; background: none; padding: 4px 2px; margin: 0;
+  font: inherit; font-weight: 600; color: var(--primary-strong, var(--primary));
+  cursor: pointer; display: inline-flex; align-items: center; gap: 5px; min-height: 34px;
+  text-align: left; border-radius: 6px; transition: color .15s;
+}
+.member-name-btn::after { content: "›"; font-size: 1.15em; opacity: .5; }
+.member-name-btn:hover { text-decoration: underline; text-underline-offset: 3px; }
+.member-name-btn:hover::after { opacity: 1; }
+.member-name-btn:focus-visible { outline: 3px solid rgba(14, 107, 92, .30); outline-offset: 2px; }
+
+/* 学员首页：统计卡、班级卡、横幅内直达 */
+.stat.stat-link { text-decoration: none; color: inherit; cursor: pointer; display: block; transition: transform .15s, box-shadow .15s, border-color .15s; }
+.stat.stat-link:hover { transform: translateY(-2px); box-shadow: var(--shadow); border-color: rgba(14, 107, 92, .36); }
+.stat.stat-link:hover .k { color: var(--primary-strong); }
+.stat.stat-link:focus-visible { outline: 3px solid rgba(14, 107, 92, .32); outline-offset: 3px; }
+.stat.stat-link .note::after { content: " · 查看 →"; color: var(--primary); font-weight: 600; white-space: nowrap; }
+.class-card.class-card-link { cursor: pointer; transition: transform .15s, box-shadow .15s, border-color .15s; }
+.class-card.class-card-link:hover { border-color: var(--primary); box-shadow: var(--shadow); transform: translateY(-2px); }
+.class-card.class-card-link:focus-visible { outline: 3px solid rgba(14, 107, 92, .32); outline-offset: 3px; }
+.banner-entity-link, .reminder-entity-link { color: inherit; text-decoration: underline; text-decoration-color: rgba(14, 107, 92, .35); text-underline-offset: 3px; border-radius: 4px; }
+.banner-entity-link:hover, .reminder-entity-link:hover { color: var(--primary-strong, var(--primary)); text-decoration-color: currentColor; }
+.banner-entity-link:focus-visible, .reminder-entity-link:focus-visible { outline: 3px solid rgba(14, 107, 92, .32); outline-offset: 2px; }
+.banner-item-links { display: flex; flex-direction: column; gap: 6px; margin-top: 9px; }
+.banner-item-link {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  min-height: 44px; padding: 9px 14px; border-radius: 12px;
+  background: rgba(255, 255, 255, .66); border: 1px solid rgba(20, 107, 91, .14);
+  color: var(--ink-2); text-decoration: none; font-size: 13.5px; font-weight: 600; line-height: 1.55;
+  transition: background .15s, border-color .15s, transform .15s;
+}
+.banner-item-link > span { min-width: 0; overflow-wrap: anywhere; }
+.banner-item-link em { flex: none; font-style: normal; font-weight: 700; color: var(--primary-strong, var(--primary)); white-space: nowrap; }
+.banner-item-link:hover { background: #fff; border-color: var(--primary); transform: translateX(2px); }
+.banner-item-link:focus-visible { outline: 3px solid rgba(14, 107, 92, .32); outline-offset: 2px; }
+.quiz-banner:has(.banner-item-links) { align-items: flex-start; }
+.quiz-banner:has(.banner-item-links) .qmark { margin-top: 3px; }
+.quiz-banner.hw .banner-item-link em { color: #8a5a12; }
+.quiz-banner.exam .banner-item-link em { color: #224a6e; }
+.quiz-banner.rush .banner-item-link em { color: #8a3d06; }
+
+/* 教师工作台：班级课程卡整卡可点 */
+.th-course-card.th-course-card-link { cursor: pointer; transition: transform .15s, box-shadow .15s, border-color .15s; }
+.th-course-card.th-course-card-link:hover { transform: translateY(-2px); border-color: rgba(14, 107, 92, .42); box-shadow: 0 16px 34px rgba(24, 46, 40, .12); }
+.th-course-card.th-course-card-link:focus-visible { outline: 3px solid rgba(14, 107, 92, .32); outline-offset: 3px; }
+.th-course-card.th-course-card-link:hover .th-title-row h3 { color: var(--primary-strong, var(--primary)); }
+.th-course-card.th-course-card-link:focus-visible .th-course-foot .th-enter-btn { box-shadow: 0 0 0 3px rgba(14, 107, 92, .25); }
+
+/* 学员学情抽屉 */
+.modal.member-sheet { width: min(580px, calc(100vw - 28px)); max-width: 580px; }
+.member-sheet .modal-body { display: flex; flex-direction: column; gap: 12px; }
+.member-sheet-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.member-sheet-grid > div { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 12px 14px; border-radius: 14px; border: 1px solid var(--line); background: var(--paper-2); }
+.member-sheet-grid span { font-size: 12px; color: var(--muted); }
+.member-sheet-grid b { font-family: var(--serif); font-size: 22px; line-height: 1.25; color: var(--ink); }
+.member-sheet-grid > div > i { display: block; width: 100%; height: 6px; margin-top: 3px; border-radius: 999px; background: rgba(29, 43, 42, .10); overflow: hidden; }
+.member-sheet-grid > div > i > i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--primary), #3fc4a5); }
+.member-sheet-block { padding: 13px 16px; border-radius: 14px; border: 1px solid var(--line); background: var(--surface); }
+.member-sheet-block > b { display: block; margin-bottom: 6px; font-size: 12.5px; color: var(--muted); letter-spacing: .04em; }
+.member-sheet-block p { margin: 0; font-size: 14.5px; line-height: 1.75; color: var(--ink-2); overflow-wrap: anywhere; }
+
+/* 学习分析页：页内分区跳转条与可点统计卡 */
+.theme-observatory .obs-jump-nav { display: flex; flex-wrap: wrap; gap: 8px; margin: -6px 0 18px; }
+.theme-observatory .obs-jump-btn {
+  appearance: none; display: inline-flex; align-items: center; gap: 6px;
+  min-height: 42px; padding: 0 16px; border-radius: 999px;
+  border: 1px solid rgba(134, 226, 201, .24); background: rgba(4, 26, 26, .52); color: #b9f4e6;
+  font: inherit; font-size: 13.5px; font-weight: 600; cursor: pointer;
+  transition: background .15s, border-color .15s, color .15s, transform .1s;
+}
+.theme-observatory .obs-jump-btn::before { content: "↓"; font-size: 12px; opacity: .72; }
+.theme-observatory .obs-jump-btn:hover { border-color: rgba(115, 235, 205, .6); background: rgba(16, 62, 55, .78); color: #eafff9; }
+.theme-observatory .obs-jump-btn:active { transform: translateY(1px); }
+.theme-observatory .obs-jump-btn:focus-visible { outline: 3px solid rgba(115, 235, 205, .55); outline-offset: 3px; }
+.theme-observatory .obs-stat-link {
+  appearance: none; width: 100%; margin: 0; font: inherit; text-align: left; text-decoration: none; color: inherit;
+  cursor: pointer; position: relative; transition: border-color .15s, transform .15s, box-shadow .15s;
+}
+.theme-observatory .obs-stat-link:hover { transform: translateY(-2px); border-color: rgba(115, 235, 205, .52); box-shadow: 0 22px 66px rgba(0, 0, 0, .44), inset 0 1px 0 rgba(255, 255, 255, .07); }
+.theme-observatory .obs-stat-link:hover > span { color: #c8fff1; }
+.theme-observatory.theme-observatory-light .obs-stat-link:hover > span { color: #0c6f5c; }
+.theme-observatory .obs-stat-link:focus-visible { outline: 3px solid rgba(115, 235, 205, .55); outline-offset: 3px; }
+.theme-observatory .obs-stat-link::after { content: "↗"; position: absolute; top: 16px; right: 20px; font-size: 15px; font-weight: 700; color: #7fe9d1; opacity: .7; transition: transform .15s, opacity .15s; }
+.theme-observatory .obs-stat-link:hover::after { opacity: 1; transform: translate(1px, -1px); }
+.theme-observatory.theme-observatory-light .obs-jump-btn { border-color: rgba(20, 107, 91, .22); background: rgba(255, 253, 247, .82); color: #184b40; box-shadow: 0 2px 8px rgba(46, 84, 73, .05); }
+.theme-observatory.theme-observatory-light .obs-jump-btn:hover { border-color: rgba(14, 122, 102, .55); background: #fffefb; color: #0c6352; }
+.theme-observatory.theme-observatory-light .obs-jump-btn:focus-visible { outline-color: rgba(14, 107, 92, .32); }
+.theme-observatory.theme-observatory-light .obs-stat-link:hover { border-color: rgba(14, 122, 102, .55); box-shadow: 0 16px 44px rgba(45, 80, 70, .14), inset 0 1px 0 rgba(255, 255, 255, .8); }
+.theme-observatory.theme-observatory-light .obs-stat-link::after { color: #0d7461; }
+.theme-observatory.theme-observatory-light .obs-stat-link:focus-visible { outline-color: rgba(14, 107, 92, .32); }
+.theme-observatory #profile-graph, .theme-observatory #ana-next, .theme-observatory #ana-courses,
+.theme-observatory #teacher-graph, .theme-observatory #teacher-weak, .theme-observatory #teacher-users { scroll-margin-top: 92px; }
+
+@media (max-width: 760px) {
+  .workspace-subnav { top: 62px; padding: 6px; border-radius: 15px; }
+  .sub-tab { min-height: 40px; padding: 0 13px; font-size: 13.5px; gap: 6px; }
+  .sub-tab em { min-width: 20px; height: 20px; font-size: 11.5px; }
+  .row-title-link, .member-name-btn { min-height: 40px; }
+  .ov-inline-links a { min-height: 40px; }
+  .banner-item-link { font-size: 13px; padding: 9px 12px; }
+  .member-sheet-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .theme-observatory .obs-jump-nav { gap: 6px; margin: -2px 0 14px; }
+  .theme-observatory .obs-jump-btn { min-height: 40px; padding: 0 13px; font-size: 13px; }
+  .theme-observatory .obs-stat-link::after { top: 14px; right: 16px; }
+  .page-crumbs b { max-width: 58vw; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .class-overview .ov.ov-link, .ov-link > span::after, .stat.stat-link, .class-card.class-card-link,
+  .banner-item-link, .th-course-card.th-course-card-link, .theme-observatory .obs-stat-link, .sub-tab { transition: none !important; }
+}
+
+/* v0.17.0 细节：分析页长标题均衡换行，移动端面包屑保持单行省略 */
+.theme-observatory .obs-analysis-head h1 { text-wrap: balance; }
+@media (max-width: 760px) {
+  .page-crumbs { flex-wrap: nowrap; overflow: hidden; white-space: nowrap; gap: 2px 6px; }
+  .page-crumbs .crumb-link, .page-crumbs .crumb-sep { flex: none; }
+  .page-crumbs b { flex: 1 1 auto; min-width: 0; max-width: none; }
+}
