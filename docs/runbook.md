@@ -385,3 +385,12 @@ v0.3.0 教师首页课程中心改版：教师登录后的首页改为学习通�
 - **ECharts**：`integration/web/vendor/echarts.min.js`（6.1.0）+ `integration/web/charts.js`；学员分析页 `#ana-charts`（雷达 + 环形图），教师分析页 `#teacher-charts`（章节掌握率 + 学员进度对比）；`route()` / 切换班级自动 `disposeAnalysisCharts()`。
 - **PWA**：缓存名 `studyflow-v0.19.0-1`，PRECACHE 30 条，新增 `/charts.js` 与 4 个新 vendor（tf / highlight / echarts / codemirror）。
 - **验收与文档**：`docs/v019-frontend-ecosystem.md`；线上 `GET /api/health` 应返回 `0.19.0` / `schemaVersion 1`；生产真实域名冒烟 15 / 15；截图见 `docs/screenshots/v19/`。
+
+
+### 8.11 v0.20.0 深度学习课程深造
+
+- **KaTeX**：`integration/web/vendor/katex/`（0.19.4，含 CSS 与 20 个 woff2 字体）；`learnInline()` 保护行内代码与 `$…$` / `$$…$$`；`renderAiMarkdown()` 在 marked 解析前保护 `$…$` / `$$…$$` / `\(…\)` / `\[…\]`，仅对 `.ai-msg.assistant .ai-bubble` 渲染公式。
+- **课程代码在线运行**：`POST /api/learn/run-code`（登录用户，20 次/分钟限频，代码 ≤5000 字、stdin ≤2000 字、默认 3s 最大 5s）。沙箱默认 env 增加 `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1`，否则 NumPy 在 `prlimit` 下导入会卡死；生产容器已 `apk add py3-numpy`（2.5.5），PyTorch / transformers 等未安装，前端对 `No module named` 给出本地运行提示。
+- **3D Bloom**：`sf-postfx.js` + `vendor/three-addons/`（Three.js r160 官方 EffectComposer / UnrealBloomPass / OutputPass）；`hero-orb.js` / `tutor-3d.js` / `dl-scenes.js` 桌面端（≥760px、非 coarse、≥4 核）启用，手机端不加载 addon。vendored `UnrealBloomPass.js` 的 `blendMaterial` 使用 CustomBlending（RGB One/One，alpha Zero/One）保持透明画布背景。
+- **PWA**：缓存名 `studyflow-v0.20.0-1`，PRECACHE 64 条（新增 KaTeX JS/CSS/20 字体、three-addons 11 条、`/sf-postfx.js`）。
+- **验收与文档**：`docs/v020-study-deepening.md`；线上 `GET /api/health` 应返回 `0.20.0` / `schemaVersion 1`；生产真实域名冒烟 12 / 12；截图见 `docs/screenshots/v20/`。

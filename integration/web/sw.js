@@ -1,6 +1,6 @@
-/* 学习不通 StudyFlow · PWA Service Worker（v0.19.0）
+/* 学习不通 StudyFlow · PWA Service Worker（v0.20.0）
    仅缓存同源静态资源；/api/ 一律直连网络，不缓存登录态与学情数据。 */
-const CACHE = 'studyflow-v0.19.0-1';
+const CACHE = 'studyflow-v0.20.0-1';
 const PRECACHE = [
   '/index.html', '/app.css', '/app.js', '/rand.js', '/builtin-courses.js', '/hero-orb.js', '/dl-viz.js',
   '/tutor-3d.js', '/tutor-3d-models.js', '/dl-scenes.js', '/dl-toolbox.js', '/charts.js', '/manifest.webmanifest',
@@ -8,6 +8,34 @@ const PRECACHE = [
   '/vendor/dayjs.utc.js', '/vendor/hls.min.js', '/vendor/three.module.min.js',
   '/vendor/three-orbit-controls.js', '/vendor/seedrandom.min.js', '/vendor/escape-html.esm.js',
   '/vendor/tf.min.js', '/vendor/highlight.min.js', '/vendor/echarts.min.js', '/vendor/codemirror.bundle.js',
+  '/vendor/katex/katex.min.js', '/vendor/katex/katex.min.css',
+  '/vendor/katex/fonts/KaTeX_AMS-Regular.woff2',
+  '/vendor/katex/fonts/KaTeX_Caligraphic-Bold.woff2',
+  '/vendor/katex/fonts/KaTeX_Caligraphic-Regular.woff2',
+  '/vendor/katex/fonts/KaTeX_Fraktur-Bold.woff2',
+  '/vendor/katex/fonts/KaTeX_Fraktur-Regular.woff2',
+  '/vendor/katex/fonts/KaTeX_Main-Bold.woff2',
+  '/vendor/katex/fonts/KaTeX_Main-BoldItalic.woff2',
+  '/vendor/katex/fonts/KaTeX_Main-Italic.woff2',
+  '/vendor/katex/fonts/KaTeX_Main-Regular.woff2',
+  '/vendor/katex/fonts/KaTeX_Math-BoldItalic.woff2',
+  '/vendor/katex/fonts/KaTeX_Math-Italic.woff2',
+  '/vendor/katex/fonts/KaTeX_SansSerif-Bold.woff2',
+  '/vendor/katex/fonts/KaTeX_SansSerif-Italic.woff2',
+  '/vendor/katex/fonts/KaTeX_SansSerif-Regular.woff2',
+  '/vendor/katex/fonts/KaTeX_Script-Regular.woff2',
+  '/vendor/katex/fonts/KaTeX_Size1-Regular.woff2',
+  '/vendor/katex/fonts/KaTeX_Size2-Regular.woff2',
+  '/vendor/katex/fonts/KaTeX_Size3-Regular.woff2',
+  '/vendor/katex/fonts/KaTeX_Size4-Regular.woff2',
+  '/vendor/katex/fonts/KaTeX_Typewriter-Regular.woff2',
+  '/sf-postfx.js', '/vendor/three-addons/LICENSE',
+  '/vendor/three-addons/postprocessing/EffectComposer.js', '/vendor/three-addons/postprocessing/RenderPass.js',
+  '/vendor/three-addons/postprocessing/ShaderPass.js', '/vendor/three-addons/postprocessing/UnrealBloomPass.js',
+  '/vendor/three-addons/postprocessing/MaskPass.js', '/vendor/three-addons/postprocessing/Pass.js',
+  '/vendor/three-addons/postprocessing/OutputPass.js',
+  '/vendor/three-addons/shaders/CopyShader.js', '/vendor/three-addons/shaders/LuminosityHighPassShader.js',
+  '/vendor/three-addons/shaders/OutputShader.js',
   '/assets/nebula-bg.webp', '/assets/nebula-light.webp',
   '/icons/icon-192.png', '/icons/icon-512.png',
 ];

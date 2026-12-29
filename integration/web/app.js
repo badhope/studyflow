@@ -485,7 +485,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       try { ctrl.destroy(); } catch { /* ignore */ }
       return false;
     });
-    $$('textarea.exam-code-text, textarea[data-code-ref]', root).forEach((ta) => {
+    $$('textarea.exam-code-text, textarea[data-code-ref], textarea[data-code-editor]', root).forEach((ta) => {
       if (ta.dataset.cmMounted === '1') return;
       const scope = ta.closest('.code-editor') || ta.closest('.q-card') || root;
       const langSel = scope.querySelector('[data-code-lang]');
@@ -511,6 +511,68 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       try { window.hljs.highlightElement(code); } catch { /* ignore */ }
       code.dataset.hljsDone = '1';
     });
+  }
+  function openCodeRunner(initialCode = '', initialLang = 'python') {
+    if (!state.me) { toast('登录后可以运行课程代码', 'error'); return; }
+    if (!window.StudyFlowCodeEditor) { toast('代码编辑器还没加载好，请刷新页面重试', 'error'); return; }
+    closeModal();
+    const lang = CODE_LANGS[initialLang] ? initialLang : 'python';
+    const mask = document.createElement('div');
+    mask.className = 'modal-mask';
+    mask.innerHTML = `<div class="modal wide code-runner-modal" role="dialog" aria-modal="true" aria-label="在线运行课程代码">
+      <div class="modal-head"><h3>在线运行课程代码</h3><button class="link-btn" type="button" data-close>关闭</button></div>
+      <div class="modal-body">
+        <p class="small muted code-run-hint">可以直接修改示例代码；运行使用学习不通代码沙箱，支持标准输入与 Python / JavaScript / C / C++，单次最长 5 秒，输出最多 64KB。在线环境预装 Python 标准库与 NumPy，PyTorch / transformers 等重型依赖示例请在本地虚拟环境运行。</p>
+        <div class="code-editor code-run-editor">
+          <div class="inline-form code-editor-top">
+            <label class="small muted" for="cr-lang">语言</label>
+            <select class="input small" id="cr-lang" data-code-lang style="width:190px">${Object.keys(CODE_LANGS).map((id) => `<option value="${id}"${id === lang ? ' selected' : ''}>${esc(CODE_LANGS[id])}</option>`).join('')}</select>
+            <span class="small muted">修改代码不会影响课程原文</span>
+          </div>
+          <textarea class="input small" data-code-editor rows="10" maxlength="5000" placeholder="在这里写代码…">${esc(initialCode)}</textarea>
+        </div>
+        <div class="cr-io-grid">
+          <label class="cr-field"><span>标准输入（stdin，可选）</span><textarea class="input small cr-stdin" id="cr-stdin" maxlength="2000" placeholder="程序从标准输入读取的内容，例如：3 5"></textarea></label>
+          <div class="cr-field"><span>运行结果</span><div class="cr-result" id="cr-result"><div class="cr-placeholder">点击「运行代码」查看标准输出与错误信息。</div></div></div>
+        </div>
+      </div>
+      <div class="modal-foot"><button class="btn" type="button" data-close>关闭</button><button class="btn primary" type="button" id="cr-run-btn">▶ 运行代码</button></div>
+    </div>`;
+    document.body.appendChild(mask);
+    state.modal = mask;
+    mask.querySelector('.modal').addEventListener('click', (ev) => ev.stopPropagation());
+    mask.addEventListener('click', (ev) => { if (ev.target === mask) closeModal(); });
+    $$('[data-close]', mask).forEach((b) => b.addEventListener('click', closeModal));
+    enhanceCodeEditors(mask);
+    const resultEl = $('#cr-result', mask);
+    const runBtn = $('#cr-run-btn', mask);
+    const run = async () => {
+      const ta = mask.querySelector('textarea[data-code-editor]');
+      const code = ta ? ta.value : '';
+      const language = mask.querySelector('[data-code-lang]')?.value || 'python';
+      const stdin = $('#cr-stdin', mask)?.value || '';
+      if (!code.trim()) { toast('请先输入要运行的代码', 'error'); return; }
+      if (!runBtn || runBtn.disabled) return;
+      const oldText = runBtn.textContent;
+      runBtn.disabled = true; runBtn.textContent = '运行中…';
+      if (resultEl) resultEl.innerHTML = '<div class="cr-placeholder">正在启动代码沙箱…</div>';
+      try {
+        const r = await api('/api/learn/run-code', { method: 'POST', body: { code, language, stdin } });
+        const labels = { accepted: '运行成功', compile_error: '编译失败', runtime_error: '运行出错', timeout: '运行超时', output_limit: '输出超限', system_error: '沙箱异常', invalid_input: '输入不合法' };
+        const ok = r.verdict === 'accepted';
+        const errText = r.stderr || r.message || '';
+        let html = `<div class="cr-result-head"><span class="cr-badge ${ok ? 'ok' : 'bad'}">${esc(labels[r.verdict] || r.verdict || '运行完成')}</span><span class="cr-meta">${esc(r.languageLabel || codeLangLabel(language))} · ${Number(r.timeMs) || 0} ms</span></div>`;
+        html += `<div class="cr-block-label">标准输出</div><pre class="cr-out">${r.stdout ? esc(r.stdout) : '<span class="cr-muted">（没有输出）</span>'}</pre>`;
+        if (errText) html += `<div class="cr-block-label">标准错误 / 提示</div><pre class="cr-err">${esc(errText)}</pre>`;
+        if (/No module named/i.test(errText)) html += '<div class="cr-tip">当前在线沙箱预装 Python 标准库与 NumPy；PyTorch、torchvision、transformers、torchinfo 等重型依赖示例请在本地虚拟环境运行。</div>';
+        if (resultEl) resultEl.innerHTML = html;
+      } catch (e) {
+        if (resultEl) resultEl.innerHTML = `<div class="cr-result-head"><span class="cr-badge bad">运行失败</span></div><pre class="cr-err">${esc(e.message || '请求失败')}</pre>`;
+      } finally {
+        if (runBtn) { runBtn.disabled = false; runBtn.textContent = oldText; }
+      }
+    };
+    if (runBtn) runBtn.addEventListener('click', run);
   }
   function closeModal() {
     if (state.modal) { state.modal.remove(); state.modal = null; }
@@ -1271,8 +1333,60 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       nodeStates, masteredNodes, learningNodes, totalNodes: graph.nodes.length, started,
     };
   }
+  function renderKatex(expr, displayMode = false) {
+    const source = String(expr == null ? '' : expr);
+    if (!window.katex) return displayMode ? `$$${esc(source)}$$` : `$${esc(source)}$`;
+    try {
+      return window.katex.renderToString(source, { throwOnError: false, displayMode: !!displayMode, strict: 'ignore', trust: false });
+    } catch {
+      return displayMode ? `$$${esc(source)}$$` : `$${esc(source)}$`;
+    }
+  }
   function learnInline(text) {
-    return esc(text).replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>').replace(/`([^`]+)`/g, '<code>$1</code>');
+    const raw = String(text == null ? '' : text);
+    const slots = [];
+    const put = (html) => { const i = slots.length; slots.push(html); return `\uE000${i}\uE001`; };
+    let work = raw.replace(/`([^`]+)`/g, (_, code) => put(`<code>${esc(code)}</code>`));
+    work = work.replace(/\$\$([\s\S]+?)\$\$/g, (_, expr) => put(`<span class="learn-math-block">${renderKatex(expr, true)}</span>`));
+    work = work.replace(/\$([^$\n]+?)\$/g, (_, expr) => put(`<span class="learn-math">${renderKatex(expr, false)}</span>`));
+    let html = esc(work).replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    return html.replace(/\uE000(\d+)\uE001/g, (_, i) => slots[Number(i)] || '');
+  }
+  // 把任意已渲染 DOM 中尚未处理的 $...$ / $$...$$ 文本节点换成 KaTeX 公式（跳过代码块）
+  function renderMathInDom(root) {
+    if (!root || !window.katex) return;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        if (!node.nodeValue || !node.nodeValue.includes('$')) return NodeFilter.FILTER_REJECT;
+        let p = node.parentElement;
+        while (p && p !== root) {
+          if (p.matches && p.matches('pre,code,.katex,.katex-display,.no-math,script,style,textarea')) return NodeFilter.FILTER_REJECT;
+          p = p.parentElement;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    const nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    nodes.forEach((node) => {
+      const text = node.nodeValue || '';
+      const re = /\$\$([\s\S]+?)\$\$|\$([^$\n]+?)\$/g;
+      let m, last = 0, changed = false;
+      const frag = document.createDocumentFragment();
+      while ((m = re.exec(text))) {
+        changed = true;
+        if (m.index > last) frag.appendChild(document.createTextNode(text.slice(last, m.index)));
+        const display = m[1] != null;
+        const wrap = document.createElement('span');
+        wrap.className = display ? 'sf-math-block' : 'sf-math';
+        wrap.innerHTML = renderKatex(display ? m[1] : m[2], display);
+        frag.appendChild(wrap);
+        last = re.lastIndex;
+      }
+      if (!changed) return;
+      if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+      if (node.parentNode) node.parentNode.replaceChild(frag, node);
+    });
   }
   // ------------------------------------------------------------------ v0.8.0 真实 3D 知识星图辅助
   const STAR_STATUS_LABEL = { mastered: '已掌握', learning: '学习中', todo: '未开始' };
@@ -1686,7 +1800,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
         <header class="learn-reader-head">
           <div class="obs-eyebrow">第 ${idx + 1} 课 · 约 ${lesson.minutes} 分钟</div>
           <h1>${esc(lesson.title)}</h1>
-          <p class="sub">${esc(lesson.intro)}</p>
+          <p class="sub">${learnInline(lesson.intro)}</p>
           ${renderLearnNodeChips(course, lesson, idx)}
           ${renderLearnToolChips(course, lesson)}
         </header>
@@ -1707,7 +1821,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
             <h2>${esc(sec.heading)}</h2>
             ${(sec.paragraphs || []).map((p) => `<p>${learnInline(p)}</p>`).join('')}
             ${sec.bullets && sec.bullets.length ? `<ul>${sec.bullets.map((b) => `<li>${learnInline(b)}</li>`).join('')}</ul>` : ''}
-            ${sec.code ? `<div class="learn-code"><div class="learn-code-head"><span>${esc(sec.codeLabel || '示例代码')}</span><button type="button" data-learn-copy="${esc(sec.code)}">复制代码</button></div><pre><code>${esc(sec.code)}</code></pre></div>` : ''}
+            ${sec.code ? `<div class="learn-code"><div class="learn-code-head"><span>${esc(sec.codeLabel || '示例代码')}</span><div class="learn-code-actions"><button type="button" data-learn-copy="${esc(sec.code)}">复制代码</button><button type="button" class="learn-run-btn" data-learn-run="${esc(sec.code)}" data-learn-lang="${esc(sec.lang || 'python')}">▶ 运行代码</button></div></div><pre><code>${esc(sec.code)}</code></pre></div>` : ''}
             ${sec.note ? `<div class="learn-note">${learnInline(sec.note)}</div>` : ''}
           </section>`).join('')}
         </article>
@@ -1735,6 +1849,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
         </div>
       </main>`;
     bindLearnHeader();
+    renderMathInDom(appEl);
     highlightCodeIn(appEl);
     const sceneSlot = $('.dl-3d-stage[data-dl-scene]', appEl);
     if (sceneSlot) {
@@ -1776,6 +1891,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
     });
 
     $$('[data-learn-copy]', appEl).forEach((b) => b.addEventListener('click', () => copyText(b.dataset.learnCopy, '代码已复制')));
+    $$('[data-learn-run]', appEl).forEach((b) => b.addEventListener('click', () => openCodeRunner(b.dataset.learnRun || '', b.dataset.learnLang || 'python')));
     const ask = $('#learn-ask-btn');
     if (ask) ask.addEventListener('click', () => {
       const isStudent = state.me && state.me.role === 'student';
@@ -7814,7 +7930,23 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
     const renderer = new window.marked.Renderer();
     // 与旧版安全边界一致：AI 回答里的原始 HTML 一律按文本转义，只允许 Markdown 生成的结构进入 DOMPurify
     renderer.html = (token) => esc(String(token.text ?? token.raw ?? ''));
-    const raw = window.marked.parse(text, { gfm: true, breaks: true, renderer });
+    // v0.20.0：在 marked 解析前保护公式（$…$ / $$…$$ / \(…\) / \[…\]），避免反斜杠被 Markdown 吃掉
+    const mathSlots = [];
+    const protectMath = (segment) => {
+      let out = String(segment || '');
+      const store = (expr, display) => {
+        const idx = mathSlots.length;
+        mathSlots.push({ expr, display });
+        return `SFMATH${idx}TOKEN`;
+      };
+      out = out.replace(/\$\$([\s\S]+?)\$\$/g, (_, expr) => store(expr, true));
+      out = out.replace(/\\\[([\s\S]+?)\\\]/g, (_, expr) => store(expr, true));
+      out = out.replace(/\\\(([\s\S]+?)\\\)/g, (_, expr) => store(expr, false));
+      out = out.replace(/\$([^$\n]+?)\$/g, (_, expr) => store(expr, false));
+      return out;
+    };
+    const protectedText = text.split(/(`+[^`]*`+)/).map((seg, i) => (i % 2 === 1 ? seg : protectMath(seg))).join('');
+    const raw = window.marked.parse(protectedText, { gfm: true, breaks: true, renderer });
     const clean = window.DOMPurify.sanitize(raw, {
       USE_PROFILES: { html: true },
       FORBID_TAGS: ['style', 'form', 'input', 'button', 'textarea', 'select', 'option', 'iframe', 'object', 'embed', 'link', 'meta'],
@@ -7833,6 +7965,32 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
     retag('h1', 'h2');
     retag('h5', 'h4');
     retag('h6', 'h4');
+    if (mathSlots.length) {
+      const mathWalker = document.createTreeWalker(tpl.content, NodeFilter.SHOW_TEXT);
+      const mathNodes = [];
+      while (mathWalker.nextNode()) {
+        const n = mathWalker.currentNode;
+        if (!/SFMATH\d+TOKEN/.test(n.nodeValue || '')) continue;
+        const pEl = n.parentElement;
+        if (pEl && pEl.closest && pEl.closest('pre,code')) continue;
+        mathNodes.push(n);
+      }
+      mathNodes.forEach((node) => {
+        const parts = (node.nodeValue || '').split(/(SFMATH\d+TOKEN)/g);
+        const frag = document.createDocumentFragment();
+        parts.forEach((part) => {
+          const m = /^SFMATH(\d+)TOKEN$/.exec(part);
+          if (!m) { if (part) frag.appendChild(document.createTextNode(part)); return; }
+          const slot = mathSlots[Number(m[1])];
+          if (!slot) return;
+          const wrap = document.createElement('span');
+          wrap.className = slot.display ? 'sf-math-block' : 'sf-math';
+          wrap.innerHTML = renderKatex(slot.expr, slot.display);
+          frag.appendChild(wrap);
+        });
+        if (node.parentNode) node.parentNode.replaceChild(frag, node);
+      });
+    }
     tpl.content.querySelectorAll('pre').forEach((pre) => {
       pre.classList.add('ai-code');
       const code = pre.querySelector('code');
@@ -8278,6 +8436,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
     }
     const lastIdx = aiState.messages.length - 1;
     el.innerHTML = aiState.messages.map((m, i) => aiMessageHtml(m, i === lastIdx && aiState.streaming, i === lastIdx && aiState.streaming ? aiState.meta : null)).join('');
+    $$('.ai-msg.assistant .ai-bubble', el).forEach((bubble) => renderMathInDom(bubble));
     highlightCodeIn(el);
     $$('[data-ai-action-confirm]', el).forEach((b) => b.addEventListener('click', () => resolveAiAction(Number(b.dataset.aiActionConfirm), 'confirm')));
     $$('[data-ai-action-cancel]', el).forEach((b) => b.addEventListener('click', () => resolveAiAction(Number(b.dataset.aiActionCancel), 'cancel')));

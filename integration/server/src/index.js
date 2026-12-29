@@ -32,7 +32,7 @@ const mime = require('mime-types');
 const { getPreciseDistance } = require('geolib');
 const { createParser: createSseParser } = require('eventsource-parser');
 const { stringify: csvStringify } = require('csv-stringify/sync');
-const { CODE_LANGUAGES, CODE_LIMITS, availableCodeLanguages, languageAvailable, runCodeSandbox } = require('./code-sandbox');
+const { CODE_LANGUAGES, CODE_LIMITS, availableCodeLanguages, languageAvailable, runCodeSandbox, runCodePractice } = require('./code-sandbox');
 const {
   DEFAULT_COURSE_ID, GUIDANCE_MODES, normalizeTutorConfig, validateTutorConfigInput, rowToTutorConfig,
   getCourse, courseOptions, computeTutorSnapshot, resolveFocus, buildStarterQuestions, buildTutorPromptBlock,
@@ -2567,6 +2567,44 @@ app.get('/api/learn/profile', auth(), async (req, res) => {
     items[row.course_id] = { ...sanitizeBuiltinProgress(parsed), updatedAt: row.updated_at };
   }
   res.json({ role: req.user.role, name: req.user.name, items });
+});
+
+// ---- v0.20.0 课程代码在线运行（复用代码沙箱，登录用户限频） ----
+const codeRunBuckets = new Map();
+function allowCodeRun(key) {
+  const now = Date.now();
+  const recent = (codeRunBuckets.get(key) || []).filter((t) => now - t < 60000);
+  if (recent.length >= 20) {
+    codeRunBuckets.set(key, recent);
+    return false;
+  }
+  recent.push(now);
+  codeRunBuckets.set(key, recent);
+  if (codeRunBuckets.size > 500) {
+    for (const [k, list] of codeRunBuckets) {
+      if (!list.some((t) => now - t < 60000)) codeRunBuckets.delete(k);
+    }
+  }
+  return true;
+}
+
+app.post('/api/learn/run-code', auth(), async (req, res) => {
+  const language = String(req.body?.language || 'python').toLowerCase();
+  if (!CODE_LANGUAGES[language]) return res.status(400).json({ error: '不支持的编程语言' });
+  const code = String(req.body?.code == null ? '' : req.body.code);
+  if (!code.trim()) return res.status(400).json({ error: '请先输入要运行的代码' });
+  if (code.length > CODE_LIMITS.sourceMax) return res.status(400).json({ error: `代码过长（最多 ${CODE_LIMITS.sourceMax} 字）` });
+  const stdin = String(req.body?.stdin == null ? '' : req.body.stdin);
+  if (stdin.length > CODE_LIMITS.ioMax) return res.status(400).json({ error: `标准输入过长（最多 ${CODE_LIMITS.ioMax} 字）` });
+  if (!allowCodeRun(`${req.user.role}:${req.user.uid}`)) return res.status(429).json({ error: '代码运行太频繁，请稍后再试' });
+  const result = await runCodePractice({
+    source: code,
+    language,
+    input: stdin,
+    timeLimitMs: Math.min(CODE_LIMITS.timeMax, Math.max(CODE_LIMITS.timeMin, Number(req.body?.timeLimitMs) || 3000)),
+    memoryLimitMb: CODE_LIMITS.memoryDefault,
+  });
+  res.json({ ok: true, language, languageLabel: CODE_LANGUAGES[language].label, ...result });
 });
 
 app.get('/api/teacher/classes/:id/learning-analysis', auth('teacher'), async (req, res) => {

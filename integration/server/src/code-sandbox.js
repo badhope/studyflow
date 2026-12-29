@@ -132,6 +132,11 @@ function runProcess(cmd, args, { cwd, input = '', timeoutMs = 2000, maxOutput = 
           LANG: 'C.UTF-8',
           LC_ALL: 'C.UTF-8',
           NODE_NO_WARNINGS: '1',
+          PYTHONIOENCODING: 'utf-8',
+          OPENBLAS_NUM_THREADS: '1',
+          OMP_NUM_THREADS: '1',
+          MKL_NUM_THREADS: '1',
+          NUMEXPR_NUM_THREADS: '1',
         },
         stdio: ['pipe', 'pipe', 'pipe'],
         detached: process.platform !== 'win32',
@@ -174,7 +179,7 @@ function truncateMessage(s, max = 800) {
  * 执行一次代码题评测。
  * @returns {Promise<{verdict:string, cases:Array, passedCount:number, totalCount:number, timeMs:number, compileError?:string, message?:string}>}
  */
-async function runCodeSandbox({ source, language = 'python', testCases = [], timeLimitMs = CODE_LIMITS.timeDefault, memoryLimitMb = CODE_LIMITS.memoryDefault } = {}) {
+async function runCodeSandbox({ source, language = 'python', testCases = [], timeLimitMs = CODE_LIMITS.timeDefault, memoryLimitMb = CODE_LIMITS.memoryDefault, captureOutput = false } = {}) {
   const lang = CODE_LANGUAGES[language];
   const totalCount = Array.isArray(testCases) ? testCases.length : 0;
   const failBase = (verdict, message) => ({ verdict, cases: [], passedCount: 0, totalCount, timeMs: 0, message });
@@ -263,11 +268,16 @@ async function runCodeSandbox({ source, language = 'python', testCases = [], tim
       } else if (r.code !== 0) {
         status = 'runtime_error';
         message = scrub(r.stderr || r.stdout || `程序退出码 ${r.code}${r.signal ? ` / 信号 ${r.signal}` : ''}`, 200);
-      } else if (normalizeOutput(r.stdout) !== normalizeOutput(expected)) {
+      } else if (!captureOutput && normalizeOutput(r.stdout) !== normalizeOutput(expected)) {
         status = 'wrong_answer';
       }
       if (status === 'passed') passedCount += 1;
-      cases.push({ index: i + 1, status, timeMs: r.timeMs, ...(message ? { message } : {}) });
+      const item = { index: i + 1, status, timeMs: r.timeMs, ...(message ? { message } : {}) };
+      if (captureOutput) {
+        item.stdout = scrub(r.stdout, 8000);
+        item.stderr = scrub(r.stderr, 8000);
+      }
+      cases.push(item);
       if (status === 'system_error') {
         return { verdict: 'system_error', cases, passedCount, totalCount, timeMs: Date.now() - started, message };
       }
@@ -287,6 +297,29 @@ async function runCodeSandbox({ source, language = 'python', testCases = [], tim
   }
 }
 
+/**
+ * 运行一段练习代码（不比对测试用例，返回标准输出 / 标准错误）。
+ * 复用同一套临时目录、超时、内存与输出上限保护。
+ */
+async function runCodePractice({ source, language = 'python', input = '', timeLimitMs = CODE_LIMITS.timeDefault, memoryLimitMb = CODE_LIMITS.memoryDefault } = {}) {
+  const res = await runCodeSandbox({
+    source,
+    language,
+    testCases: [{ input: String(input == null ? '' : input), expectedOutput: '' }],
+    timeLimitMs,
+    memoryLimitMb,
+    captureOutput: true,
+  });
+  const c = (res.cases && res.cases[0]) || {};
+  return {
+    verdict: res.verdict,
+    timeMs: res.timeMs,
+    stdout: c.stdout || '',
+    stderr: c.stderr || '',
+    message: res.message || c.message || '',
+  };
+}
+
 module.exports = {
   CODE_LANGUAGES,
   CODE_LIMITS,
@@ -294,4 +327,5 @@ module.exports = {
   languageAvailable,
   normalizeOutput,
   runCodeSandbox,
+  runCodePractice,
 };

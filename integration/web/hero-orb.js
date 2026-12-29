@@ -2,6 +2,7 @@
    - Three.js 本地 vendor，无外部网络依赖
    - 原 v0.8 通用知识星图已在 v0.14 被统一星盘（tutor-3d.js）取代，v0.18 删除旧死代码与拖拽控件，仅保留主页星球 */
 import { seededRandom } from './rand.js';
+import { attachBloom } from './sf-postfx.js';
 
 let threePromise = null;
 let glowTexCache = null;
@@ -215,6 +216,7 @@ export async function mountHeroOrb(container, opts = {}) {
 
   let width = 0, height = 0;
   let disposed = false, raf = 0, last = performance.now();
+  let postfx = null, postfxPending = false;
   let px = 0, py = 0, tx = 0, ty = 0;
   function resize() {
     if (disposed) return;
@@ -223,6 +225,7 @@ export async function mountHeroOrb(container, opts = {}) {
     width = w; height = h;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(width, height, false);
+    if (postfx) postfx.resize(width, height);
     camera.aspect = width / height; camera.updateProjectionMatrix();
     const narrow = width / height < 1.1;
     root.scale.setScalar(narrow ? 0.82 : 1);
@@ -239,6 +242,18 @@ export async function mountHeroOrb(container, opts = {}) {
   const onWinResize = () => resize();
   window.addEventListener('resize', onWinResize);
   resize();
+  function attachPostFx() {
+    if (postfx || postfxPending || disposed) return;
+    postfxPending = true;
+    attachBloom({ THREE, renderer, scene, camera, strength: 0.3, radius: 0.5, threshold: 0.6 }).then((ctrl) => {
+      postfxPending = false;
+      if (!ctrl) return;
+      if (disposed || !container.isConnected) { ctrl.dispose(); return; }
+      postfx = ctrl;
+      postfx.resize(width, height);
+    }).catch(() => { postfxPending = false; });
+  }
+  attachPostFx();
 
   function frame(now) {
     if (disposed) return;
@@ -258,7 +273,7 @@ export async function mountHeroOrb(container, opts = {}) {
       p.sp.position.copy(p.curve.getPoint(p.t));
     }
     coreLight.intensity = 2.5 + 0.5 * Math.sin(t * 1.5);
-    renderer.render(scene, camera);
+    if (postfx) postfx.render(); else renderer.render(scene, camera);
   }
   raf = requestAnimationFrame(frame);
   const ctrl = {
@@ -269,6 +284,8 @@ export async function mountHeroOrb(container, opts = {}) {
       ro && ro.disconnect(); window.removeEventListener('resize', onWinResize);
       container.removeEventListener('pointermove', onMove);
       disposeObject(THREE, scene);
+      try { postfx?.dispose(); } catch { /* ignore */ }
+      postfx = null;
       try { renderer.dispose(); renderer.forceContextLoss(); } catch { /* ignore */ }
       canvas.remove(); try { delete container.dataset.orbMounted; } catch { /* ignore */ }
       container.classList.remove('orb-fallback-on');

@@ -4,6 +4,7 @@
    - 本地 Three.js r160，无外部依赖；拖动旋转、暂停/播放、重置视角；WebGL 不可用时由页面下方 2D 实验室兜底
    - 统一导出 mountDeepLearningScene(container, idx) / disposeDeepScenes() */
 import { seededRandom } from './rand.js';
+import { attachBloom } from './sf-postfx.js';
 
 export const DL_SCENES = [
   {
@@ -147,7 +148,7 @@ export async function mountDeepLearningScene(container, idx = 0) {
   hint.textContent = '拖动旋转';
   container.append(canvas, labelsLayer, pill, caption, legend, controls, hint);
 
-  let renderer, scene, camera, root, glowTex;
+  let renderer, scene, camera, root, glowTex, postfx = null, postfxPending = false;
   try {
     renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' });
     renderer.setClearColor(0x000000, 0);
@@ -821,6 +822,7 @@ export async function mountDeepLearningScene(container, idx = 0) {
     width = w; height = h;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(w, h, false);
+    if (postfx) postfx.resize(w, h);
     camera.aspect = Math.max(0.3, w / h);
     camera.updateProjectionMatrix();
     const asp = w / h;
@@ -833,6 +835,17 @@ export async function mountDeepLearningScene(container, idx = 0) {
       orbit.update();
       orbit.enableDamping = prevDamping;
     }
+  }
+  function attachPostFx() {
+    if (postfx || postfxPending || disposed) return;
+    postfxPending = true;
+    attachBloom({ THREE, renderer, scene, camera, strength: 0.34, radius: 0.48, threshold: 0.58 }).then((ctrl) => {
+      postfxPending = false;
+      if (!ctrl) return;
+      if (disposed || !container.isConnected) { ctrl.dispose(); return; }
+      postfx = ctrl;
+      postfx.resize(width, height);
+    }).catch(() => { postfxPending = false; });
   }
   resize();
   const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
@@ -882,6 +895,7 @@ export async function mountDeepLearningScene(container, idx = 0) {
   };
   controls.addEventListener('click', onControlClick);
 
+  attachPostFx();
   // ---------- 动画循环 ----------
   function animate(now) {
     if (disposed) return;
@@ -893,11 +907,11 @@ export async function mountDeepLearningScene(container, idx = 0) {
     orbit.autoRotate = playing;
     orbit.update(dt);
     try { impl.update(elapsed, dt); } catch { /* keep scene alive */ }
-    renderer.render(scene, camera);
+    if (postfx) postfx.render(); else renderer.render(scene, camera);
     updateAnchors();
   }
   impl.update(0, 0);
-  renderer.render(scene, camera);
+  if (postfx) postfx.render(); else renderer.render(scene, camera);
   updateAnchors();
   lastTime = performance.now();
   raf = requestAnimationFrame(animate);
@@ -925,6 +939,8 @@ export async function mountDeepLearningScene(container, idx = 0) {
           mats.forEach((m) => { try { m.dispose(); } catch { /* ignore */ } });
         }
       });
+      try { postfx?.dispose(); } catch { /* ignore */ }
+      postfx = null;
       try { glowTex?.dispose(); } catch { /* ignore */ }
       try { renderer.dispose(); } catch { /* ignore */ }
       try { renderer.forceContextLoss(); } catch { /* ignore */ }

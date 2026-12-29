@@ -4773,3 +4773,54 @@ pre code .hljs-strong { font-weight: 700; }
   .obs-chart { height: 250px; }
   .sf-code-editor .cm-editor { min-height: 170px; font-size: 14px; }
 }
+
+/* ================= v0.20.0 课程深造：KaTeX 公式 / 课程代码在线运行 ================= */
+.learn-code-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.learn-code-head .learn-run-btn { border-color: rgba(126, 230, 207, .55); background: rgba(126, 230, 207, .14); color: #d6fff4; }
+.learn-code-head .learn-run-btn:hover { background: rgba(126, 230, 207, .24); }
+.theme-observatory.theme-observatory-light .learn-code-head .learn-run-btn { border-color: rgba(15, 143, 122, .35); background: rgba(15, 143, 122, .08); color: #0b6e5b; }
+.theme-observatory.theme-observatory-light .learn-code-head .learn-run-btn:hover { background: rgba(15, 143, 122, .15); }
+.learn-math { display: inline-block; max-width: 100%; overflow-x: auto; overflow-y: hidden; vertical-align: middle; padding: 0 1px; }
+.learn-math .katex, .sf-math .katex { font-size: 1.04em; }
+.learn-math-block { display: block; margin: 12px 0; padding: 10px 12px; border-radius: 12px; background: rgba(20, 52, 46, .045); overflow-x: auto; }
+.learn-math-block .katex-display { margin: 0; }
+.sf-math { display: inline-block; max-width: 100%; overflow-x: auto; overflow-y: hidden; vertical-align: middle; }
+.sf-math-block { display: block; margin: 10px 0; padding: 6px 8px; border-radius: 10px; background: rgba(20, 52, 46, .04); overflow-x: auto; }
+.sf-math-block .katex-display { margin: 0; }
+.katex-display { overflow-x: auto; overflow-y: hidden; padding: 2px 0; }
+.theme-observatory .learn-math-block, .theme-observatory .sf-math-block { background: rgba(126, 220, 197, .07); }
+.theme-observatory.theme-observatory-light .learn-math-block, .theme-observatory.theme-observatory-light .sf-math-block { background: rgba(20, 52, 46, .045); }
+
+.code-runner-modal .modal-body { display: flex; flex-direction: column; gap: 12px; }
+.code-run-hint { margin: 0; line-height: 1.65; }
+.code-run-editor { margin-top: 0; }
+.code-run-editor .sf-code-editor .cm-editor { min-height: 240px; max-height: 420px; }
+.cr-io-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 12px; }
+.cr-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.cr-field > span { font-size: 12px; font-weight: 600; color: #5f7d75; letter-spacing: .02em; }
+.cr-stdin { width: 100%; min-height: 150px; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13.5px; line-height: 1.65; }
+.cr-result { min-height: 150px; border: 1px solid rgba(20, 52, 46, .15); border-radius: 12px; background: #fffdf7; padding: 12px 14px; max-height: 300px; overflow: auto; }
+.cr-placeholder { color: #6f8a82; font-size: 13px; padding: 18px 4px; }
+.cr-result-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.cr-badge { font-size: 12px; font-weight: 700; border-radius: 999px; padding: 3px 10px; }
+.cr-badge.ok { background: rgba(15, 143, 122, .12); color: #0b6e5b; }
+.cr-badge.bad { background: rgba(217, 83, 79, .12); color: #a23b2e; }
+.cr-meta { font-size: 12px; color: #6f8a82; }
+.cr-block-label { font-size: 11.5px; color: #6f8a82; margin: 10px 0 4px; font-weight: 600; letter-spacing: .04em; }
+.cr-out, .cr-err { margin: 0; padding: 11px 12px; border-radius: 9px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; line-height: 1.65; white-space: pre-wrap; word-break: break-word; overflow: auto; max-height: 200px; }
+.cr-out { background: #123025; color: #f4f0e7; }
+.cr-err { background: #3a1f1b; color: #ffd7d2; }
+.cr-muted { color: #a9c0b9; }
+.theme-observatory .cr-field > span { color: #84a9a1; }
+.theme-observatory .cr-result { background: rgba(6, 26, 28, .55); border-color: rgba(112, 224, 197, .2); }
+.theme-observatory.theme-observatory-light .cr-field > span { color: #5f7d75; }
+.theme-observatory.theme-observatory-light .cr-result { background: #fffdf7; border-color: rgba(20, 52, 46, .15); }
+@media (max-width: 760px) {
+  .cr-io-grid { grid-template-columns: 1fr; }
+  .code-run-editor .sf-code-editor .cm-editor { min-height: 200px; max-height: 320px; }
+  .cr-stdin { min-height: 96px; }
+  .learn-code-actions { gap: 6px; }
+  .learn-code-head .learn-run-btn { min-height: 38px; }
+}
+
+.cr-tip { margin-top: 8px; font-size: 12px; line-height: 1.65; color: #7a5a16; background: rgba(217, 139, 58, .12); border-radius: 8px; padding: 8px 10px; }

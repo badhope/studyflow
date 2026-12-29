@@ -1,0 +1,6 @@
+Three.js r160 official examples/jsm postprocessing modules (MIT)
+Files: postprocessing/EffectComposer.js, RenderPass.js, ShaderPass.js, UnrealBloomPass.js, MaskPass.js, Pass.js, OutputPass.js
+       shaders/CopyShader.js, LuminosityHighPassShader.js, OutputShader.js
+Copyright (c) 2010-2024 three.js authors
+See ../three.LICENSE for the full MIT license text.
+Imports of 'three' were rewritten to the local ../three.module.min.js (and ../../three.module.min.js for shaders) so no import map or network is required.

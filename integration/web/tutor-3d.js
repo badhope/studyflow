@@ -3,6 +3,7 @@
    - 读取真实知识图谱节点 / 先修边 / 掌握三态；3D 螺旋晶体星盘、环境反射、发光弧线、
      轨道环、星尘粒子、真实 Raycaster 点击、拖动旋转、滚轮 / 双指缩放、焦点标签与 HTML 兜底 */
 import { seededRandom } from './rand.js';
+import { attachBloom } from './sf-postfx.js';
 
 import escapeHtml from './vendor/escape-html.esm.js';
 import { buildNodeArchetype, CHAPTER_COLORS, CHAPTER_NAMES } from './tutor-3d-models.js';
@@ -144,7 +145,7 @@ export async function mountTutorConstellation(container, opts = {}) {
   if (showChrome) container.append(canvas, label, tip, hint, controls);
   else container.append(canvas, label, tip);
 
-  let renderer, scene, camera, root, raycaster, envMap, pmrem, envTex;
+  let renderer, scene, camera, root, raycaster, envMap, pmrem, envTex, postfx = null, postfxPending = false;
   try {
     renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' });
     renderer.setClearColor(0x000000, 0);
@@ -454,6 +455,7 @@ export async function mountTutorConstellation(container, opts = {}) {
     width = w; height = h;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(width, height, false);
+    if (postfx) postfx.resize(width, height);
     camera.aspect = Math.max(0.3, width / height);
     camera.updateProjectionMatrix();
     const prevBase = baseDistance;
@@ -477,6 +479,18 @@ export async function mountTutorConstellation(container, opts = {}) {
   }
   window.addEventListener('resize', resize);
   resize();
+  function attachPostFx() {
+    if (postfx || postfxPending || disposed) return;
+    postfxPending = true;
+    attachBloom({ THREE, renderer, scene, camera, strength: 0.32, radius: 0.5, threshold: 0.58 }).then((ctrl) => {
+      postfxPending = false;
+      if (!ctrl) return;
+      if (disposed || !container.isConnected) { ctrl.dispose(); return; }
+      postfx = ctrl;
+      postfx.resize(width, height);
+    }).catch(() => { postfxPending = false; });
+  }
+  attachPostFx();
 
   // ---------- 交互：Three.js 官方 OrbitControls + 节点拾取 / 点击 ----------
   orbit = new OrbitControls(camera, canvas);
@@ -593,7 +607,7 @@ export async function mountTutorConstellation(container, opts = {}) {
       selOuter.rotation.z = t * 0.3;
     }
     updateLabel();
-    renderer.render(scene, camera);
+    if (postfx) postfx.render(); else renderer.render(scene, camera);
   }
 
   refreshStyles();
@@ -635,6 +649,8 @@ export async function mountTutorConstellation(container, opts = {}) {
           mats.forEach((m) => { try { m.dispose(); } catch { /* ignore */ } });
         }
       });
+      try { postfx?.dispose(); } catch { /* ignore */ }
+      postfx = null;
       try { envMap?.dispose(); } catch { /* ignore */ }
       try { envTex?.dispose(); } catch { /* ignore */ }
       try { pmrem?.dispose(); } catch { /* ignore */ }
