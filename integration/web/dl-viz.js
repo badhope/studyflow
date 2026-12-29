@@ -3,6 +3,8 @@
    - 纯原生 SVG / Canvas / HTML 交互，无外部依赖；数据为教学演示用的确定性模型，不冒充真实模型指标
    - 统一暴露 disposeDeepViz()，切页时释放所有计时器 / 动画帧 / 监听器 */
 
+import { ATTENTION_TOKENS, ATTENTION_STEPS, attentionForward } from './dl-attention.js';
+
 export const DL_LABS = [
   { key: 'neuron', title: '神经元与激活函数', short: '拖动输入 · 切换激活 · 看前向传播', hint: '拖动两个输入，切换 ReLU / Sigmoid / Tanh，观察隐藏层与输出概率如何跟着变。' },
   { key: 'backprop', title: '损失函数与反向传播', short: '拖动 logit · 看损失曲线 · 走一步梯度下降', hint: '改变 logit 和真实标签，看交叉熵损失与梯度如何变化，再点一次「反向传播一步」。' },
@@ -704,17 +706,24 @@ function setupCNN(root) {
 }
 
 function setupAttention(root) {
-  const { on, cleanup } = baseHelpers(root);
-  const tokens = ['小猫', '坐在', '垫子', '上', '打呼噜'];
-  const baseMatrix = [
-    [0.55, 0.15, 0.12, 0.05, 0.13],
-    [0.38, 0.25, 0.16, 0.11, 0.10],
-    [0.32, 0.24, 0.22, 0.09, 0.13],
-    [0.12, 0.18, 0.49, 0.12, 0.09],
-    [0.42, 0.10, 0.13, 0.08, 0.27],
-  ];
+  const { on, every, stopEvery, cleanup } = baseHelpers(root);
+  const tokens = ATTENTION_TOKENS;
+  let queryIdx = 2;
+  let causal = false;
+  let step = 3;
+  let autoTimer = null;
+  const fmt = (v, d = 2) => (Number.isFinite(v) ? v.toFixed(d) : '−∞');
+  const pct = (v) => Math.round(v * 100);
+  const vecHtml = (vec, cls = '') => `<span class="dv-attn-vec ${cls}">${vec.map((v) => {
+    const alpha = Math.min(1, Math.max(0.16, Math.abs(Number(v)) / 4.5));
+    return `<i style="opacity:${(0.35 + alpha * 0.65).toFixed(2)}">${fmt(v, 2)}</i>`;
+  }).join('')}</span>`;
+  const stepMeta = () => ATTENTION_STEPS[step] || ATTENTION_STEPS[0];
   root.innerHTML = `
     <div class="dv-lab dv-attention">
+      <div class="dv-attn-stepper" role="tablist" aria-label="注意力推理分步">
+        ${ATTENTION_STEPS.map((st, i) => `<button type="button" class="dv-attn-step-btn${i === step ? ' active' : ''}" data-attn-step="${i}" role="tab" aria-selected="${i === step}"><span>${i + 1}</span><b>${st.label}</b><small>${st.short}</small></button>`).join('')}
+      </div>
       <div class="dv-stage dv-attn-stage">
         <svg class="dv-svg" viewBox="0 0 760 270" role="img" aria-label="注意力弧线图，点击词查看它关注的其他词">
           <g class="dv-attn-arcs"></g>
@@ -723,11 +732,18 @@ function setupAttention(root) {
       </div>
       <div class="dv-controls">
         <div class="dv-attn-top">
-          <div><div class="dv-control-title">当前 Query 词</div><b class="dv-attn-query" data-out="query">小猫</b></div>
+          <div><div class="dv-control-title">当前 Query 词</div><b class="dv-attn-query" data-out="query">垫子</b></div>
           <label class="dv-switch"><input type="checkbox" data-causal /><span>因果掩码（只能看前文）</span></label>
         </div>
+        <div class="dv-attn-step-panel" data-step-panel></div>
         <div class="dv-attn-bars" data-bars></div>
-        <p class="dv-note" data-note>点击上方任意词作为 query，弧线越粗表示注意力权重越高；打开因果掩码模拟 GPT 类模型只能看到前文 token。</p>
+        <div class="dv-attn-pager">
+          <button type="button" class="dv-btn" data-attn-prev>← 上一步</button>
+          <span class="dv-attn-step-indicator" data-step-indicator></span>
+          <button type="button" class="dv-btn" data-attn-next>下一步 →</button>
+          <button type="button" class="dv-btn dv-attn-auto" data-attn-auto>自动播放</button>
+        </div>
+        <p class="dv-note" data-note></p>
       </div>
     </div>`;
   const arcsG = root.querySelector('.dv-attn-arcs');
@@ -736,72 +752,186 @@ function setupAttention(root) {
   const queryEl = root.querySelector('[data-out="query"]');
   const causalEl = root.querySelector('[data-causal]');
   const noteEl = root.querySelector('[data-note]');
-  let queryIdx = 4;
-  let causal = false;
+  const panelEl = root.querySelector('[data-step-panel]');
+  const indicatorEl = root.querySelector('[data-step-indicator]');
+  const prevBtn = root.querySelector('[data-attn-prev]');
+  const nextBtn = root.querySelector('[data-attn-next]');
+  const autoBtn = root.querySelector('[data-attn-auto]');
+  const stepBtns = [...root.querySelectorAll('[data-attn-step]')];
   const W = 760, tokenW = 116, tokenH = 46, gap = 18, startX = (W - (tokens.length * tokenW + (tokens.length - 1) * gap)) / 2;
   const tokX = (i) => startX + i * (tokenW + gap) + tokenW / 2;
-  function weightsFor(q) {
-    let row = baseMatrix[q].slice();
-    if (causal) row = row.map((v, i) => (i <= q ? v : 0));
-    const sum = row.reduce((a, b) => a + b, 0) || 1;
-    return row.map((v) => v / sum);
+
+  function dispatchSync(clear = false) {
+    try {
+      window.dispatchEvent(new CustomEvent('sf-attention-sync', {
+        detail: clear ? { clear: true } : { queryIdx, causal, step: stepMeta().key },
+      }));
+    } catch { /* ignore */ }
+  }
+  function stopAuto() {
+    if (autoTimer) { stopEvery(autoTimer); autoTimer = null; }
+    if (autoBtn) { autoBtn.textContent = '自动播放'; autoBtn.classList.remove('active'); }
+  }
+  function startAuto() {
+    stopAuto();
+    if (step >= ATTENTION_STEPS.length - 1) { step = 0; render(); }
+    if (autoBtn) { autoBtn.textContent = '暂停播放'; autoBtn.classList.add('active'); }
+    autoTimer = every(() => {
+      if (step >= ATTENTION_STEPS.length - 1) { stopAuto(); return; }
+      step += 1;
+      render();
+    }, 3200);
+  }
+  function stepPanelHtml(data) {
+    const st = stepMeta();
+    const q = queryIdx;
+    if (st.key === 'input') {
+      return `<div class="dv-attn-step-desc">${st.desc}</div>
+        <div class="dv-attn-embed-grid">${tokens.map((t, i) => `<div class="dv-attn-embed-row${i === q ? ' active' : ''}"><span>${t}${i === q ? ' · query' : ''}</span>${vecHtml(data.embeddings[i])}</div>`).join('')}</div>
+        <p class="dv-attn-formula">${st.formula}</p>`;
+    }
+    if (st.key === 'qkv') {
+      return `<div class="dv-attn-step-desc">${st.desc}</div>
+        <div class="dv-attn-qkv-grid">
+          <div class="dv-attn-qkv-query"><b>Query「${tokens[q]}」的 Q</b>${vecHtml(data.Q[q], 'q')}</div>
+          <div class="dv-attn-kv-scroll"><table class="dv-attn-table"><thead><tr><th>词</th><th>K（Key）</th><th>V（Value）</th></tr></thead><tbody>
+            ${tokens.map((t, i) => `<tr class="${i === q ? 'active' : ''}${causal && i > q ? ' masked' : ''}"><td>${t}</td><td>${vecHtml(data.K[i], 'k')}</td><td>${vecHtml(data.V[i], 'v')}</td></tr>`).join('')}
+          </tbody></table></div>
+        </div>
+        <p class="dv-attn-formula">${st.formula}</p>`;
+    }
+    if (st.key === 'scores') {
+      return `<div class="dv-attn-step-desc">${st.desc}</div>
+        <div class="dv-attn-kv-scroll"><table class="dv-attn-table dv-attn-score-table"><thead><tr><th>Key 词</th><th>q·k</th><th>÷√4 打分</th><th>掩码后面向 softmax</th></tr></thead><tbody>
+          ${tokens.map((t, i) => {
+            const masked = causal && i > q;
+            const dot = data.rawScores[i] * data.sqrtD;
+            return `<tr class="${i === q ? 'active' : ''}${masked ? ' masked' : ''}"><td>${t}</td><td>${fmt(dot, 2)}</td><td>${fmt(data.rawScores[i], 2)}</td><td>${masked ? '−∞（遮住）' : fmt(data.maskedScores[i], 2)}</td></tr>`;
+          }).join('')}
+        </tbody></table></div>
+        <p class="dv-attn-formula">${st.formula}</p>`;
+    }
+    if (st.key === 'softmax') {
+      return `<div class="dv-attn-step-desc">${st.desc}</div>
+        <div class="dv-attn-kv-scroll"><table class="dv-attn-table"><thead><tr><th>词</th><th>exp(s − max)</th><th>权重 α</th></tr></thead><tbody>
+          ${tokens.map((t, i) => {
+            const masked = causal && i > q;
+            const e = masked ? 0 : Math.exp(data.maskedScores[i] - data.maxScore);
+            return `<tr class="${i === q ? 'active' : ''}${masked ? ' masked' : ''}"><td>${t}</td><td>${e.toFixed(3)}</td><td><b>${(data.weights[i] * 100).toFixed(0)}%</b></td></tr>`;
+          }).join('')}
+          <tr class="total"><td>合计</td><td>${data.denom.toFixed(3)}</td><td>100%</td></tr>
+        </tbody></table></div>
+        <p class="dv-attn-formula">${st.formula}</p>`;
+    }
+    return `<div class="dv-attn-step-desc">${st.desc}</div>
+      <div class="dv-attn-context-row"><b>context「${tokens[q]}」（4 维）</b>${vecHtml(data.context, 'ctx')}</div>
+      <div class="dv-attn-output-list">${tokens.map((t, i) => {
+        const masked = causal && i > q;
+        return `<div class="${masked ? 'masked' : ''}"><span>${t}</span><div class="dv-attn-mini-bar"><i style="width:${pct(data.weights[i])}%"></i></div><b>${(data.weights[i] * 100).toFixed(0)}%</b></div>`;
+      }).join('')}</div>
+      <p class="dv-attn-formula">${st.formula}</p>`;
   }
   function render() {
-    const weights = weightsFor(queryIdx);
-    // arcs
-    let arcs = '';
-    weights.forEach((w, i) => {
-      if (w < 0.035) return;
-      const xq = tokX(queryIdx), xi = tokX(i);
-      const lift = 34 + Math.abs(xi - xq) * 0.34;
-      const path = queryIdx === i
-        ? `M ${xq - 18} 206 C ${xq - 55} ${206 - lift - 20}, ${xq + 55} ${206 - lift - 20}, ${xq + 18} 206`
-        : `M ${xq} 204 Q ${(xq + xi) / 2} ${204 - lift} ${xi} 204`;
-      const sw = 1.4 + w * 10.5;
-      const op = 0.18 + w * 0.7;
-      const isMax = w === Math.max(...weights);
-      arcs += `<path class="dv-attn-arc${isMax ? ' max' : ''}" d="${path}" stroke-width="${sw.toFixed(1)}" opacity="${op.toFixed(2)}"></path>`;
+    const data = attentionForward(queryIdx, causal);
+    const weights = data.weights;
+    const st = stepMeta();
+    queryEl.textContent = `「${tokens[queryIdx]}」`;
+    stepBtns.forEach((btn, i) => {
+      btn.classList.toggle('active', i === step);
+      btn.setAttribute('aria-selected', i === step ? 'true' : 'false');
     });
-    arcsG.innerHTML = arcs;
-    // tokens
+    if (indicatorEl) indicatorEl.textContent = `步骤 ${step + 1} / ${ATTENTION_STEPS.length} · ${st.label}`;
+    if (prevBtn) prevBtn.disabled = step === 0;
+    if (nextBtn) nextBtn.disabled = step === ATTENTION_STEPS.length - 1;
+    panelEl.innerHTML = stepPanelHtml(data);
+    // arcs：从 Softmax 步骤开始显示真实权重弧线
+    if (step >= 3) {
+      let arcs = '';
+      weights.forEach((w, i) => {
+        if (w < 0.035) return;
+        const xq = tokX(queryIdx), xi = tokX(i);
+        const lift = 34 + Math.abs(xi - xq) * 0.34;
+        const path = queryIdx === i
+          ? `M ${xq - 18} 206 C ${xq - 55} ${206 - lift - 20}, ${xq + 55} ${206 - lift - 20}, ${xq + 18} 206`
+          : `M ${xq} 204 Q ${(xq + xi) / 2} ${204 - lift} ${xi} 204`;
+        const sw = 1.4 + w * 10.5;
+        const op = 0.18 + w * 0.7;
+        const isMax = w === Math.max(...weights);
+        arcs += `<path class="dv-attn-arc${isMax ? ' max' : ''}" d="${path}" stroke-width="${sw.toFixed(1)}" opacity="${op.toFixed(2)}"></path>`;
+      });
+      arcsG.innerHTML = arcs;
+    } else {
+      arcsG.innerHTML = '';
+    }
+    // tokens：前两步显示词本身；打分步显示分数；softmax 后显示百分比权重
     let tks = '';
     tokens.forEach((t, i) => {
       const isQ = i === queryIdx;
       const w = weights[i];
-      const dim = causal && i > queryIdx;
-      tks += `<g class="dv-token${isQ ? ' active' : ''}${dim ? ' dim' : ''}" data-token="${i}" tabindex="0" role="button" aria-label="${t}${isQ ? '，当前 query' : ''}，权重 ${Math.round(w * 100)}%" transform="translate(${tokX(i) - tokenW / 2},198)">
+      const masked = causal && i > queryIdx;
+      let pctText = '';
+      if (st.key === 'scores') pctText = masked ? '−∞' : `s=${fmt(data.maskedScores[i], 2)}`;
+      else if (step >= 3) pctText = `${pct(w)}%`;
+      else if (isQ) pctText = 'query';
+      tks += `<g class="dv-token${isQ ? ' active' : ''}${masked ? ' dim' : ''}" data-token="${i}" tabindex="0" role="button" aria-label="${t}${isQ ? '，当前 query' : ''}${step >= 3 ? `，权重 ${pct(w)}%` : ''}" transform="translate(${tokX(i) - tokenW / 2},198)">
         <rect width="${tokenW}" height="${tokenH}" rx="13"></rect>
         <text x="${tokenW / 2}" y="${tokenH / 2 + 5}" text-anchor="middle">${t}</text>
-        <text class="dv-token-pct" x="${tokenW / 2}" y="${tokenH + 17}" text-anchor="middle">${Math.round(w * 100)}%</text>
+        <text class="dv-token-pct" x="${tokenW / 2}" y="${tokenH + 17}" text-anchor="middle">${pctText}</text>
       </g>`;
     });
     tokensG.innerHTML = tks;
-    queryEl.textContent = `「${tokens[queryIdx]}」`;
-    // bars
-    const maxW = Math.max(...weights);
-    barsEl.innerHTML = tokens.map((t, i) => `<div class="dv-attn-bar-row${i === queryIdx ? ' active' : ''}${causal && i > queryIdx ? ' dim' : ''}">
-      <span>${t}</span><div class="dv-attn-bar"><i style="width:${Math.round(weights[i] * 100)}%;${weights[i] === maxW ? 'background:linear-gradient(90deg,#279c84,#8bffe0)' : ''}"></i></div><b>${Math.round(weights[i] * 100)}%</b>
-    </div>`).join('');
+    // bars：softmax 之后出现
+    barsEl.hidden = step < 3;
+    if (step >= 3) {
+      const maxW = Math.max(...weights);
+      barsEl.innerHTML = tokens.map((t, i) => `<div class="dv-attn-bar-row${i === queryIdx ? ' active' : ''}${causal && i > queryIdx ? ' dim' : ''}">
+        <span>${t}</span><div class="dv-attn-bar"><i style="width:${pct(weights[i])}%;${weights[i] === maxW ? 'background:linear-gradient(90deg,#279c84,#8bffe0)' : ''}"></i></div><b>${pct(weights[i])}%</b>
+      </div>`).join('');
+    }
     const topIdx = weights.indexOf(Math.max(...weights));
-    noteEl.textContent = causal
-      ? `因果掩码开启：第 ${queryIdx + 1} 个词「${tokens[queryIdx]}」只能关注自己和前文，最主要关注「${tokens[topIdx]}」（${Math.round(weights[topIdx] * 100)}%）。`
-      : `第 ${queryIdx + 1} 个词「${tokens[queryIdx]}」把最多注意力给了「${tokens[topIdx]}」（${Math.round(weights[topIdx] * 100)}%）。点其他词切换 query，或切换因果掩码。`;
+    const maskedNames = causal && queryIdx < tokens.length - 1 ? tokens.slice(queryIdx + 1).join('、') : '';
+    if (st.key === 'input') noteEl.textContent = `每个词先变成 4 维向量（教学用小向量）：当前 query 是「${tokens[queryIdx]}」，点其他词切换，或进入下一步看 Q/K/V。`;
+    else if (st.key === 'qkv') noteEl.textContent = `Q 来自当前 query「${tokens[queryIdx]}」，K 和 V 来自所有词；Q 负责找相关位置，V 是被汇总的内容。`;
+    else if (st.key === 'scores') noteEl.textContent = causal && maskedNames ? `因果掩码把「${maskedNames}」的打分设为 −∞，softmax 后这些位置权重为 0。` : '缩放点积打分衡量 query 和每个 Key 的相关性；下一步 Softmax 会把一行打分变成概率分布。';
+    else if (st.key === 'softmax') noteEl.textContent = causal && maskedNames ? `Softmax 后，第 ${queryIdx + 1} 个词「${tokens[queryIdx]}」只关注前文：最主要是「${tokens[topIdx]}」（${pct(weights[topIdx])}%），未来词「${maskedNames}」权重为 0。` : `第 ${queryIdx + 1} 个词「${tokens[queryIdx]}」把最多注意力给了「${tokens[topIdx]}」（${pct(weights[topIdx])}%）。点其他词切换 query，或切换因果掩码。`;
+    else noteEl.textContent = `把每个位置的 V 按权重 α 加权求和，就得到「${tokens[queryIdx]}」的新表示 context；${data.weights[topIdx] >= 0.4 ? `「${tokens[topIdx]}」贡献了 ${pct(weights[topIdx])}%。` : '权重越分散，表示汇总了越多位置的信息。'}`;
+    dispatchSync();
   }
   on(tokensG, 'click', (ev) => {
     const g = ev.target.closest('[data-token]');
     if (!g) return;
-    queryIdx = Number(g.dataset.token); render();
+    stopAuto();
+    queryIdx = Number(g.dataset.token);
+    if (step < 2) step = 3;
+    render();
   });
   on(tokensG, 'keydown', (ev) => {
     if (ev.key !== 'Enter' && ev.key !== ' ') return;
     const g = ev.target.closest('[data-token]');
     if (!g) return;
     ev.preventDefault();
-    queryIdx = Number(g.dataset.token); render();
+    stopAuto();
+    queryIdx = Number(g.dataset.token);
+    if (step < 2) step = 3;
+    render();
   });
+  stepBtns.forEach((btn) => on(btn, 'click', () => {
+    stopAuto();
+    step = Number(btn.dataset.attnStep);
+    render();
+  }));
+  on(prevBtn, 'click', () => { stopAuto(); if (step > 0) { step -= 1; render(); } });
+  on(nextBtn, 'click', () => { stopAuto(); if (step < ATTENTION_STEPS.length - 1) { step += 1; render(); } });
+  on(autoBtn, 'click', () => { if (autoTimer) stopAuto(); else startAuto(); });
   on(causalEl, 'change', () => { causal = causalEl.checked; render(); });
   render();
-  return cleanup;
+  const syncTimer = setTimeout(() => dispatchSync(), 1200);
+  return () => {
+    stopAuto();
+    clearTimeout(syncTimer);
+    cleanup();
+    dispatchSync(true);
+  };
 }
 
 function setupTraining(root) {

@@ -1830,7 +1830,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
           <ul>${lesson.keyPoints.map((k) => `<li>${learnInline(k)}</li>`).join('')}</ul>
         </section>
         <section class="learn-quiz" aria-label="随堂自测" data-learn-anchor="quiz">
-          <div class="learn-quiz-head"><div><div class="obs-eyebrow">随堂自测</div><h2>先想一想，再点选项</h2></div><span class="learn-quiz-hint" id="learn-quiz-state">共 ${lesson.quiz.length} 题</span></div>
+          <div class="learn-quiz-head"><div><div class="obs-eyebrow">随堂自测</div><h2>先想一想，再点选项</h2></div><span class="learn-quiz-hint" id="learn-quiz-state">共 ${lesson.quiz.length} 题 · 答错有选项提示</span></div>
           ${lesson.quiz.map((q, qi) => `<div class="card learn-quiz-card obs-glass" data-quiz-card="${qi}">
             <div class="learn-quiz-q"><span>${qi + 1}</span><b>${learnInline(q.q)}</b></div>
             <div class="learn-quiz-options">${q.options.map((opt, oi) => `<button type="button" class="learn-option" data-quiz-opt="${oi}">${String.fromCharCode(65 + oi)}. ${learnInline(opt)}</button>`).join('')}</div>
@@ -1878,28 +1878,54 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       state.deepViz = mounted;
     }
 
-    // 自测：答对高亮，答错提示再想想，并显示解析
+    // 自测：v0.22.0 参考 Oppia 的误解分支反馈——答错先按选项给针对性提示，可再试一次，也可主动看完整解析
     let solved = 0;
     $$('.learn-quiz-card', appEl).forEach((card, qi) => {
       const q = lesson.quiz[qi];
       const opts = $$('.learn-option', card);
       const explain = $('.learn-quiz-explain', card);
+      const stEl = $('#learn-quiz-state');
       let done2 = false;
-      opts.forEach((btn, oi) => btn.addEventListener('click', () => {
+      let wrongTries = 0;
+      const feedbackOf = (oi) => (Array.isArray(q.optionFeedback) && typeof q.optionFeedback[oi] === 'string' && q.optionFeedback[oi].trim()) || '';
+      const fullExplainHtml = (prefix = '') => `<div class="learn-quiz-full"><b>${prefix || '完整解析'}</b>${esc(q.explain)}</div>`;
+      const revealFullExplain = () => {
         if (done2) return;
+        explain.hidden = false;
+        explain.className = 'learn-quiz-explain misconception';
+        explain.innerHTML = `${fullExplainHtml('完整解析')}<span class="learn-quiz-retry">看完解析后，请再选出正确选项，把它记入学习分析。</span>`;
+      };
+      opts.forEach((btn, oi) => btn.addEventListener('click', () => {
+        if (done2 || btn.disabled) return;
         if (oi === q.answer) {
           done2 = true; solved += 1;
           setLessonQuiz(course.id, idx, solved, lesson.quiz.length);
           opts.forEach((b, bi) => { b.disabled = true; if (bi === q.answer) b.classList.add('correct'); });
           explain.hidden = false;
           explain.className = 'learn-quiz-explain correct';
-          explain.innerHTML = `<b>答对了。</b>${esc(q.explain)}`;
-          const st = $('#learn-quiz-state'); if (st) st.textContent = `已答对 ${solved} / ${lesson.quiz.length} · 已记入学习分析`;
+          explain.innerHTML = `<b>答对了。</b>${esc(q.explain)}${wrongTries ? `<span class="learn-quiz-retry">你排除了 ${wrongTries} 个错误选项，再自己选出正确答案，这一步记入学习分析。</span>` : ''}`;
+          if (stEl) stEl.textContent = `已答对 ${solved} / ${lesson.quiz.length} · 已记入学习分析`;
         } else {
+          wrongTries += 1;
+          btn.disabled = true;
           btn.classList.add('wrong');
+          if (stEl) stEl.textContent = `第 ${qi + 1} 题已排除 ${wrongTries} 个错误选项 · 再试一次`;
+          const fb = feedbackOf(oi);
           explain.hidden = false;
-          explain.className = 'learn-quiz-explain';
-          explain.innerHTML = '<b>再想一想。</b>换个选项试试，答对后会显示解析。';
+          if (wrongTries === 1 && fb) {
+            explain.className = 'learn-quiz-explain misconception';
+            explain.innerHTML = `<b>这个选项没有抓住关键。</b>${esc(fb)}<span class="learn-quiz-retry">再想一想，换一个选项试试。</span><button type="button" class="link-btn learn-quiz-reveal" data-quiz-reveal>还是卡住？看完整解析</button>`;
+            const rv = $('[data-quiz-reveal]', explain);
+            if (rv) rv.addEventListener('click', revealFullExplain);
+          } else if (wrongTries === 1) {
+            explain.className = 'learn-quiz-explain misconception';
+            explain.innerHTML = '<b>再想一想。</b>换个选项试试，答对后会显示解析。<button type="button" class="link-btn learn-quiz-reveal" data-quiz-reveal>看完整解析</button>';
+            const rv = $('[data-quiz-reveal]', explain);
+            if (rv) rv.addEventListener('click', revealFullExplain);
+          } else {
+            explain.className = 'learn-quiz-explain misconception';
+            explain.innerHTML = `${fb ? `<b>这个选项为什么不对：</b>${esc(fb)}` : '<b>连续排除了多个错误选项。</b>'}${fullExplainHtml('完整解析')}<span class="learn-quiz-retry">看完解析后，请再选出正确选项，把它记入学习分析。</span>`;
+          }
         }
       }));
     });
@@ -3161,7 +3187,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
   // v0.0.20 学员错题本：跨随堂测验与正式考试汇总客观错题，仍可重答的测验只提示不解锁
   // v0.0.21 错题本支持按知识点归类、按状态 / 知识点筛选与「已掌握」标记
   // v0.0.22 错题本支持组错题重练卷、最近重练记录与 CSV 导出
-  async function renderWrongBook() {
+  async function renderWrongBook(params = new URLSearchParams()) {
     let d;
     let practices = [];
     let practiceMeta = { page: 1, pageSize: 5, total: 0, totalPages: 1 };
@@ -3186,8 +3212,8 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       const b = $('#back-home'); if (b) b.addEventListener('click', () => { location.hash = '#/student'; });
       return;
     }
-    let statusFilter = 'all';
-    let kpFilter = 'all';
+    let statusFilter = ['pending', 'mastered'].includes(params.get('status') || '') ? params.get('status') : 'all';
+    let kpFilter = params.get('kp') || 'all';
 
     const trendTag = (k) => {
       const delta = Number(k.delta || 0);
@@ -8111,6 +8137,46 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       try { ctrl.dispose(); } catch { /* ignore */ }
     }
   }
+  // v0.22.0：导师长期学习记忆卡片（L1 证据 / L2 事实 / L3 综合；参考 DeepTutor 的可审计分层）
+  function aiMemoryHtml(memory) {
+    if (!memory || !memory.layers || !Array.isArray(memory.layers.l2)) return '';
+    const facts = memory.layers.l2 || [];
+    const l1 = (memory.layers.l1 || []).slice(0, 8);
+    const counts = memory.counts || {};
+    const factOf = (key) => facts.find((x) => x.key === key);
+    const mastery = factOf('mastery');
+    const weak = factOf('weak_kps');
+    const mistakes = factOf('recent_mistakes');
+    const heading = memory.layers.l3?.headline || '根据你的学习记录汇总下一步。';
+    const actions = Array.isArray(memory.nextActions) ? memory.nextActions.slice(0, 3) : [];
+    const actionsHtml = actions.map((a) => {
+      if (a.prompt) return `<button type="button" class="ai-memory-action primary" data-memory-prompt="${esc(a.prompt)}"><b>${esc(a.label || '让导师带我')}</b><small>${esc(a.detail || '')}</small></button>`;
+      return `<a class="ai-memory-action" href="${esc(a.href || '#/student')}"><b>${esc(a.label || '下一步')}</b><small>${esc(a.detail || '')}</small></a>`;
+    }).join('');
+    const factRows = [weak, mistakes].filter(Boolean).map((f) => `<div class="ai-memory-fact"><span>${esc(f.label)}</span><p>${esc(f.text || '')}</p></div>`).join('');
+    const evidence = l1.length ? `<details class="ai-memory-evidence">
+      <summary>查看记忆依据 · ${l1.length} 条原始记录</summary>
+      <ul>${l1.map((ev) => {
+        const when = ev.at ? fmtDateTime(ev.at) : '';
+        const detail = ev.detail ? ` · ${esc(ev.detail)}` : '';
+        return `<li><a href="${esc(ev.href || '#/student')}">${esc(ev.title || '学习记录')}</a><span>${esc(detail)}${when ? ` · ${esc(when)}` : ''}</span></li>`;
+      }).join('')}</ul>
+      <p class="ai-memory-note">记忆只来自课程进度、知识点测评与错题等平台学习记录，不存聊天原文；点“重建记忆”可按最新数据刷新。</p>
+    </details>` : '';
+    return `<section class="ai-memory" id="ai-memory" aria-label="导师长期学习记忆">
+      <div class="ai-memory-head">
+        <div class="ai-memory-title"><span class="ai-memory-kicker">导师记忆</span><b>${esc(heading)}</b>${mastery ? `<p class="ai-memory-mastery">${esc(mastery.text || '')}</p>` : ''}</div>
+        <div class="ai-memory-meta">
+          <span class="tag grey">薄弱 ${Number(counts.weakKps) || 0}</span>
+          <span class="tag grey">待攻克 ${Number(counts.pendingWrong) || 0}</span>
+          <button type="button" class="link-btn ai-memory-refresh" data-memory-refresh>重建记忆</button>
+        </div>
+      </div>
+      ${factRows ? `<div class="ai-memory-facts">${factRows}</div>` : ''}
+      ${actionsHtml ? `<div class="ai-memory-actions">${actionsHtml}</div>` : ''}
+      ${evidence}
+    </section>`;
+  }
   function aiTutorPanelHtml() {
     if (!state.me || state.me.role !== 'student') return '';
     if (!aiState.tutor) {
@@ -8181,6 +8247,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
           ${cfg.enabled && cfg.customPrompt ? `<div class="ai-tutor-focus-note"><b>老师重点</b><p>${esc(cfg.customPrompt)}</p></div>` : ''}
         </div>
       </div>` : (!aiState.tutorCollapsed ? `<div class="ai-tutor-empty">这门课暂时没有知识点图谱，导师会按课时顺序带你学。</div>` : '')}
+      ${aiMemoryHtml(t.memory)}
     </section>`;
   }
   function selectTutorNode(nodeId) {
@@ -8266,6 +8333,8 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       el.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); selectTutorNode(el.dataset.tutorNode); } });
     });
     $$('[data-tutor-prompt]', panel).forEach((b) => b.addEventListener('click', () => sendAiMessage(b.dataset.tutorPrompt || '')));
+    $$('[data-memory-prompt]', panel).forEach((b) => b.addEventListener('click', () => sendAiMessage(b.dataset.memoryPrompt || '')));
+    $$('[data-memory-refresh]', panel).forEach((b) => b.addEventListener('click', refreshAiMemory));
     $$('[data-tutor-toggle]', panel).forEach((b) => b.addEventListener('click', () => {
       aiState.tutorCollapsed = !aiState.tutorCollapsed;
       paintAiTutorPanel();
@@ -8301,6 +8370,19 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       paintAiTutorPanel();
       if (!aiState.messages.length) paintAiThread();
     }
+  }
+
+  async function refreshAiMemory() {
+    if (!state.me || state.me.role !== 'student') return;
+    try {
+      const q = new URLSearchParams();
+      if (aiState.classId) q.set('classId', aiState.classId);
+      q.set('refresh', '1');
+      const r = await api(`/api/assistant/memory?${q.toString()}`);
+      if (aiState.tutor) aiState.tutor.memory = r.memory || null;
+      paintAiTutorPanel();
+      toast('导师记忆已按最新学习记录重建', 'ok');
+    } catch (e) { toast(e.message || '重建记忆失败', 'error'); }
   }
 
   function aiQuickPrompts() {
@@ -8984,7 +9066,8 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       if (hash !== '#/teacher') { history.replaceState(null, '', '#/teacher'); }
       return renderTeacherHome();
     }
-    if (hash === '#/student/wrong-book') return renderWrongBook();
+    const wbRoute = /^#\/student\/wrong-book(?:\?(.*))?$/.exec(hash);
+    if (wbRoute) return renderWrongBook(new URLSearchParams(wbRoute[1] || ''));
     const wpm = /^#\/student\/wrong-practice\/(\d+)$/.exec(hash);
     if (wpm) return renderWrongPractice(Number(wpm[1]));
     const qm = /^#\/student\/quiz\/(\d+)$/.exec(hash);

@@ -44,6 +44,26 @@
 | numpy（生产容器运行时） | 生产 `studyflow-integration` 容器 Alpine `py3-numpy` 包，不随仓库分发 | alpine pkgs / numpy.org | 2.5.5 | BSD-3-Clause | 仅作为课程代码在线运行的 Python 运行库安装在服务器容器内；不修改源码、不内嵌分发 |
 | minisearch | `integration/server/node_modules/minisearch`（生产随镜像分发；`package-lock.json` 锁定） | github.com/lucaong/minisearch | 7.3.0 | MIT | 可闭源商用；AI 导师课程知识库全文检索（中文二元分词 + 英文标识符子词切分、BM25 打分）；上游 `LICENSE.txt` 随 node_modules 包保留 |
 
+## v0.22.0 开源对标参考项目（仅克隆到仓库外 `_open-source-refs/`，未并入代码）
+
+> 以下项目仅用于阅读源码/文档与吸收设计思路；StudyFlow 仓库不包含其源码，未复制受版权保护的代码片段。v0.22.0 新增的 `learner-memory.js`、`dl-attention.js`、自测 `optionFeedback` 均为原创建模/实现。
+
+| 项目 | 上游 | 许可证 | 吸收方式 |
+|---|---|---|---|
+| DeepTutor | github.com/HKUDS/DeepTutor | Apache-2.0 | 参考 L1/L2/L3 可审计记忆与客观性护栏，自写确定性聚合模块 |
+| Oppia | github.com/oppia/oppia | Apache-2.0 | 参考 exploration 误解分支反馈，落到内置课 `optionFeedback` |
+| Transformer Explainer | github.com/poloclub/transformer-explainer | MIT | 参考五步 Q/K/V → Softmax → 输出交互，自写确定性小模型与 UI |
+| CNN Explainer | github.com/poloclub/cnn-explainer | MIT | 仅参考，不引入 |
+| TensorFlow Playground | github.com/tensorflow/playground | Apache-2.0 | 仅参考，不引入 |
+| LLM Visualization | github.com/bbycroft/llm-viz | MIT | 仅参考，不引入 |
+| TensorSpace | github.com/tensorspace-team/tensorspace | Apache-2.0 | 仅参考，不引入 |
+| 3d-force-graph | github.com/vasturiano/3d-force-graph | MIT | 仅参考，保留自研星图 |
+| pyKT | github.com/pykt-team/pykt-toolkit | MIT | 路线参考，不引入 |
+| LearnHouse | github.com/learnhouse/learnhouse | AGPL-3.0 | 仅参考，不复制代码 |
+| JupyterLite | github.com/jupyterlite/jupyterlite | BSD-3-Clause | 路线参考，不引入 |
+| ClassQuiz | github.com/mawoka-myblock/ClassQuiz | MPL-2.0 | 仅参考，不引入 |
+| BigBlueButton | github.com/bigbluebutton/bigbluebutton | LGPL（官网） | 仅参考，不替换 LiveKit/SRS |
+
 ## 已排除（GPL / AGPL / 需商业授权，未克隆）
 
 | 项目 | 原因 |

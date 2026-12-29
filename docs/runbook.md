@@ -405,3 +405,12 @@ v0.3.0 教师首页课程中心改版：教师登录后的首页改为学习通�
 - **测试**：`integration/server` `npm test`（7 项课程检索单测）；`apps/ai-engine` `npm test` 已改为直接执行 `node test/engine.test.js`（规避 Node v22.24 `node --test` 子进程 IPC 偶发错误），应稳定 12 / 12。
 - **上线验证**：`GET /api/health` → `0.21.0 / schemaVersion 1`；`/sw.js` 缓存名 `studyflow-v0.21.0-2`（64 条）；生产冒烟 `prod_v21_smoke.py` 10 / 10；`prod_v20_smoke.py` 回归 12 / 12；详验收与截图见 `docs/v021-course-rag.md`。
 - **部署踩坑**：AI 引擎容器默认以 `node` 用户运行，root 所有的 `src/context.js` 覆盖需 `docker exec -u 0 studyflow-ai-engine-1 sh -c "tar -xzf ..."`；integration 容器为 root 直接解包。
+
+
+### 8.13 v0.22.0 开源对标学习：导师记忆 / 自测误解反馈 / 注意力五步
+
+- **新增模块**：`integration/server/src/learner-memory.js`（L1/L2/L3 学习记忆纯函数）、`integration/web/dl-attention.js`（注意力 5 词 4 维教学向量与真实 softmax 计算）。SW 预缓存新增 `/dl-attention.js`，缓存名 `studyflow-v0.22.0-3`（65 条）。
+- **新增接口**：`GET /api/assistant/memory?classId=&refresh=1`（学员本人；教师需 `classId` + `studentUid` 且在班级成员内）；`/api/assistant/tutor` 返回 `memory`；AI 对话上下文自动注入 `## 导师长期记忆` 块（最多 800 字左右，附证据标题，不含内部编号）。
+- **课程自测**：深度学习 7 课 14 题自带 `optionFeedback`；答错后显示选项误解反馈并禁用该选项，可「看完整解析」，最终选对才记入 `setLessonQuiz`；无 `optionFeedback` 的课程保持原行为。
+- **注意力实验**：`dl-viz.js` 第 5 课五步（输入 / Q/K/V / 缩放点积 / Softmax / 加权输出），`dl-scenes.js` 的 3D 注意力光束改读同一份权重并通过 `sf-attention-sync` 事件同步 query 与步骤；切页时双向清理监听。
+- **验收与文档**：`docs/v022-open-source-learning-plan.md`、`docs/v022-open-source-benchmark.md`、`docs/v022-open-source-learning.md`；线上 `GET /api/health` 应返回 `0.22.0` / `schemaVersion 1`；`npm test`（integration 12 / AI 引擎 12）；生产 Playwright 43 / 43；截图 `docs/screenshots/v22/`。参考仓库仅存本地 `_open-source-refs/`，不入公开仓。

@@ -247,3 +247,12 @@ Docker 下不需要单独启动：`deploy/docker-compose.yml` 的 `core` profile
 5. 统一账号单点登录：工作台签发一次性 ticket，SurveyKing 原生站点免密进入（工作台内考试已全程免 SurveyKing 账号）
 6. 学情分析增强：预警通知推送、按任务点维度的薄弱项分析、考试成绩趋势与班级对比（知识点趋势已由 v0.0.23 提供）
 7. AI 助手增强：真实模型接入评测与平台内模型配置页；接入 RAGFlow 课程知识库做资料检索增强；SurveyKing AI 出题（OpenAI 兼容接口）
+
+
+## v0.22.0 更新
+
+- 服务端新增 `server/src/learner-memory.js`（L1 证据 / L2 事实 / L3 综合，每条事实带证据引用与深链），`GET /api/assistant/memory` 与 `/api/assistant/tutor` 返回记忆；AI 对话上下文追加「导师长期记忆」块（15 秒缓存，`refresh=1` 重建）。
+- 前端 `web/app.js` AI 页新增「导师记忆」卡片（掌握摘要、薄弱知识点/最近错题、3 个深链动作、展开 L1 证据、重建记忆）；错题本支持 `?kp=` / `?status=pending` 深链筛选。
+- 自测：`web/builtin-courses.js` 深度学习 7 课 14 题新增 `optionFeedback`；`web/app.js` 答错显示按选项误解反馈、禁用错误选项、可重试/看完整解析，最终答对记入学习分析。
+- 注意力：`web/dl-attention.js` 共享 5 词 4 维教学向量与 QKV/缩放点积/Softmax/加权输出；`web/dl-viz.js` 五步步骤条 + 上一步/下一步/自动播放；`web/dl-scenes.js` 3D 光束与 2D 实验室通过 `sf-attention-sync` 联动。
+- 单测：`npm test` 运行 `test/*.test.js`（课程检索 7 + 学习记忆 3 + 课程反馈 2 = 12）。

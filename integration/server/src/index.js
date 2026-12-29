@@ -38,6 +38,7 @@ const {
   getCourse, courseOptions, computeTutorSnapshot, resolveFocus, buildStarterQuestions, buildTutorPromptBlock,
 } = require('./tutor');
 const { retrieveCourseContext } = require('./course-search');
+const { composeLearnerMemory, buildLearnerMemoryPrompt } = require('./learner-memory');
 const HUB_VERSION = require('../package.json').version;
 const SCHEMA_VERSION = '1';
 const DEFAULT_SESSION_SECRET = 'studyflow-hub-local-secret-change-me';
@@ -7036,6 +7037,41 @@ async function resolveStudentTutorScope(user, requestedClassId) {
   };
 }
 
+// v0.22.0：AI 导师长期学习记忆（参考 DeepTutor L1/L2/L3 可审计记忆；从现有学情数据实时汇总，不存敏感原文）
+const learnerMemoryCache = new Map();
+const LEARNER_MEMORY_TTL_MS = 15000;
+async function buildLearnerMemoryForStudent(user, requestedClassId, opts = {}) {
+  const cid = requestedClassId ? Number(requestedClassId) : 0;
+  const key = `${user.uid}:${Number.isFinite(cid) ? cid : 0}`;
+  if (!opts.force) {
+    const hit = learnerMemoryCache.get(key);
+    if (hit && Date.now() - hit.at < LEARNER_MEMORY_TTL_MS) return hit.data;
+  }
+  const scope = await resolveStudentTutorScope(user, requestedClassId || null);
+  const [wrongBook, samples] = await Promise.all([
+    buildStudentWrongBook(user.uid),
+    collectKpSamples({ studentUid: user.uid }),
+  ]);
+  const kpRows = summarizeKpSamples(samples);
+  const configOut = scope.config ? tutorConfigOut(scope.config) : null;
+  const memory = composeLearnerMemory({
+    course: scope.course ? { id: scope.course.id, title: scope.course.title } : { id: DEFAULT_COURSE_ID, title: '课程' },
+    className: scope.cls ? scope.cls.name : '',
+    classId: scope.cls ? scope.cls.id : null,
+    snapshot: scope.snapshot,
+    progressUpdatedAt: scope.progressUpdatedAt || null,
+    wrongBook,
+    knowledgePoints: kpRows,
+    tutorConfig: configOut ? { guidanceLabel: configOut.guidanceLabel, persona: configOut.persona } : null,
+  });
+  learnerMemoryCache.set(key, { at: Date.now(), data: memory });
+  if (learnerMemoryCache.size > 500) {
+    const oldest = [...learnerMemoryCache.entries()].sort((a, b) => a[1].at - b[1].at).slice(0, 100);
+    for (const [k] of oldest) learnerMemoryCache.delete(k);
+  }
+  return memory;
+}
+
 async function buildStudentTutorBlock(user, requestedClassId, opts = {}) {
   const scope = await resolveStudentTutorScope(user, requestedClassId);
   let block = scope.config.enabled
@@ -7048,7 +7084,16 @@ async function buildStudentTutorBlock(user, requestedClassId, opts = {}) {
     previousQuery: opts.previousQuery || '',
   });
   if (retrieval.block) block += `\n\n${retrieval.block}`;
-  return { block, scope, references: retrieval.refs || [] };
+  // v0.22.0：注入可审计的长期学习记忆（薄弱知识点 / 最近错题 / 下一步），与课程原文检索、本轮学情一起供导师使用
+  let memory = null;
+  try {
+    memory = await buildLearnerMemoryForStudent(user, requestedClassId);
+    const memoryBlock = buildLearnerMemoryPrompt(memory);
+    if (memoryBlock) block += `\n\n${memoryBlock}`;
+  } catch (e) {
+    console.warn('[hub] learner memory build failed:', e.message);
+  }
+  return { block, scope, references: retrieval.refs || [], memory };
 }
 
 async function buildTeacherAssistantContext(user, requestedClassId) {
@@ -7190,15 +7235,39 @@ app.get('/api/assistant/tutor', auth(), async (req, res) => {
   }
   const scope = await resolveStudentTutorScope(user, req.query.classId || null);
   const focus = resolveFocus(scope.snapshot, focusNode);
+  let memory = null;
+  try { memory = await buildLearnerMemoryForStudent(user, req.query.classId || null); } catch (e) { console.warn('[hub] tutor memory load failed:', e.message); }
   res.json({
     role: 'student',
     class: scope.cls ? { id: scope.cls.id, name: scope.cls.name } : null,
     config: tutorConfigOut(scope.config),
     course: { id: scope.course.id, title: scope.course.title },
     snapshot: scope.snapshot,
+    memory,
     starters: buildStarterQuestions(scope.snapshot, scope.config, focus),
     updatedAt: scope.progressUpdatedAt || null,
   });
+});
+
+// v0.22.0 学员长期学习记忆（可审计 L1/L2/L3 + 下一步动作）；学员看自己，教师可按已授权班级查看学员
+app.get('/api/assistant/memory', auth(), async (req, res) => {
+  const refresh = req.query.refresh === '1';
+  if (req.user.role === 'teacher') {
+    const cid = Number(req.query.classId || 0);
+    const sid = Number(req.query.studentUid || 0);
+    if (!cid || !sid) return res.status(400).json({ error: '请指定班级和学员' });
+    const own = await classOwnedBy(cid, req.user.uid);
+    if (!own.ok) return res.status(own.status).json({ error: own.msg });
+    const member = await q1('SELECT 1 AS ok FROM integration_class_member WHERE class_id=? AND user_id=?', [cid, sid]);
+    if (!member) return res.status(404).json({ error: '该学员不在这个班级中' });
+    const stu = await q1('SELECT id, name FROM users WHERE id=?', [sid]);
+    if (!stu) return res.status(404).json({ error: '学员不存在' });
+    const memory = await buildLearnerMemoryForStudent({ uid: stu.id, name: stu.name, role: 'student' }, cid, { force: refresh });
+    res.json({ memory });
+    return;
+  }
+  const memory = await buildLearnerMemoryForStudent(req.user, req.query.classId || null, { force: refresh });
+  res.json({ memory });
 });
 
 app.get('/api/teacher/classes/:id/ai-config', auth('teacher'), async (req, res) => {

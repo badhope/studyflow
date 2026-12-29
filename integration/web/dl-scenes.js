@@ -5,6 +5,7 @@
    - 统一导出 mountDeepLearningScene(container, idx) / disposeDeepScenes() */
 import { seededRandom } from './rand.js';
 import { attachBloom } from './sf-postfx.js';
+import { ATTENTION_TOKENS, attentionWeights, ATTENTION_STEPS } from './dl-attention.js';
 
 export const DL_SCENES = [
   {
@@ -540,18 +541,25 @@ export async function mountDeepLearningScene(container, idx = 0) {
   }
 
   function buildAttention() {
-    const tokens = ['我', '喜欢', '在', '图书馆', '安静地', '学习'];
+    // v0.22.0：与 2D 注意力实验室共用同一份 5 词序列与真实 softmax 权重，支持分步联动高亮
+    const tokens = ATTENTION_TOKENS.slice();
     const N = tokens.length;
-    const weights = [
-      [0.10, 0.26, 0.05, 0.08, 0.06, 0.12],
-      [0.16, 0.08, 0.04, 0.28, 0.10, 0.32],
-      [0.08, 0.06, 0.05, 0.42, 0.14, 0.22],
-      [0.05, 0.16, 0.05, 0.10, 0.28, 0.34],
-      [0.04, 0.08, 0.03, 0.24, 0.10, 0.48],
-      [0.06, 0.22, 0.03, 0.34, 0.28, 0.10],
-    ];
+    const weights = tokens.map((_, q) => attentionWeights(q, false));
+    let forcedQuery = null;
+    let activeStep = 'free';
+    let lastStep = 'free';
+    const onAttentionSync = (ev) => {
+      const d = (ev && ev.detail) || {};
+      if (d.clear) {
+        forcedQuery = null; activeStep = 'free'; lastQ = -1; lastStep = '';
+        return;
+      }
+      if (Number.isInteger(d.queryIdx) && d.queryIdx >= 0 && d.queryIdx < N) { forcedQuery = d.queryIdx; lastQ = -1; }
+      if (typeof d.step === 'string' && d.step) { activeStep = d.step; lastStep = ''; }
+    };
+    window.addEventListener('sf-attention-sync', onAttentionSync);
     const pillars = tokens.map((tok, i) => {
-      const x = (i - (N - 1) / 2) * 0.92;
+      const x = (i - (N - 1) / 2) * 1.02;
       const z = 0.62 * Math.cos((i - (N - 1) / 2) * 0.34) - 0.6;
       const h = 0.95;
       const m = mesh(new THREE.BoxGeometry(0.2, h, 0.2), solid(0x36e0c2));
@@ -582,7 +590,7 @@ export async function mountDeepLearningScene(container, idx = 0) {
         mid.z += 0.25;
         const curve = new THREE.QuadraticBezierCurve3(a, mid, b);
         const tube = mesh(new THREE.TubeGeometry(curve, 26, 0.012 + w * 0.055, 5, false), new THREE.MeshBasicMaterial({
-          color: j === 3 || j === 5 ? 0x8fe8ff : 0xffc15e, transparent: true, opacity: 0.17 + w * 0.72,
+          color: w >= 0.3 ? 0x8fe8ff : 0xffc15e, transparent: true, opacity: 0.17 + w * 0.72,
           depthWrite: false, blending: THREE.AdditiveBlending,
         }));
         beamGroup.add(tube);
@@ -596,34 +604,45 @@ export async function mountDeepLearningScene(container, idx = 0) {
     }
     return {
       update(t) {
-        const q = Math.floor(t / 3.0) % N;
-        if (q !== lastQ) {
-          lastQ = q;
+        const q = forcedQuery != null ? forcedQuery : Math.floor(t / 3.0) % N;
+        const stepMeta = ATTENTION_STEPS.find((st) => st.key === activeStep) || null;
+        const beamsVisible = !['input', 'qkv'].includes(activeStep);
+        beamGroup.visible = beamsVisible;
+        if (q !== lastQ || activeStep !== lastStep) {
+          lastQ = q; lastStep = activeStep;
           rebuildBeams(q);
           pillars.forEach((p, i) => {
-            p.targetColor.setHex(i === q ? 0xffc15e : 0x36e0c2);
-            p.anchor.el.classList.toggle('is-query', i === q);
+            const isQuery = i === q && activeStep !== 'input';
+            p.targetColor.setHex(isQuery ? 0xffc15e : 0x36e0c2);
+            p.anchor.el.classList.toggle('is-query', isQuery);
+            p.anchor.el.classList.toggle('is-step-focus', activeStep === 'qkv');
           });
           const top = weights[q].map((w, j) => ({ j, w })).filter((x) => x.j !== q).sort((a, b) => b.w - a.w).slice(0, 3);
-          setCaption(`Query：${tokens[q]} → ${top.map((x) => `${tokens[x.j]} ${x.w.toFixed(2)}`).join(' · ')}`);
+          const prefix = stepMeta ? `${stepMeta.label} · ` : '';
+          setCaption(`${prefix}Query：${tokens[q]} → ${top.map((x) => `${tokens[x.j]} ${x.w.toFixed(2)}`).join(' · ')}`);
         }
         pillars.forEach((p, i) => {
           p.color.lerp(p.targetColor, 0.12);
           p.m.material.color.copy(p.color); p.m.material.emissive.copy(p.color);
           p.top.material.color.copy(p.color);
-          const isQ = i === q;
-          p.m.scale.setScalar(isQ ? 1.18 + 0.05 * Math.sin(t * 4) : 1);
-          p.top.material.opacity = isQ ? 0.95 : 0.38;
+          const isQ = i === q && activeStep !== 'input';
+          const focusStep = activeStep === 'qkv' || activeStep === 'output';
+          p.m.scale.setScalar(isQ ? 1.18 + 0.05 * Math.sin(t * 4) : (focusStep ? 1.04 : 1));
+          p.top.material.opacity = isQ ? 0.95 : (activeStep === 'input' ? 0.72 : 0.38);
           p.baseRing.scale.setScalar(isQ ? 1.28 : 1);
           p.m.rotation.y = Math.sin(t * 0.8 + i) * 0.25;
         });
+        const speed = activeStep === 'output' ? 0.42 : 0.26;
         for (const b of beams) {
           b.pulses.forEach((sp, k) => {
-            const u = (t * (0.26 + k * 0.1) + b.phase) % 1;
+            const u = (t * (speed + k * 0.1) + b.phase) % 1;
             sp.position.copy(b.curve.getPointAt(u));
             sp.scale.setScalar((0.22 + b.w * 0.34) * (1 + 0.25 * Math.sin(u * Math.PI)));
           });
         }
+      },
+      dispose() {
+        window.removeEventListener('sf-attention-sync', onAttentionSync);
       },
     };
   }
@@ -925,6 +944,7 @@ export async function mountDeepLearningScene(container, idx = 0) {
     dispose() {
       if (disposed) return;
       disposed = true;
+      try { impl.dispose?.(); } catch { /* ignore */ }
       cancelAnimationFrame(raf);
       activeInstances.delete(inst);
       try { ro?.disconnect(); } catch { /* ignore */ }
