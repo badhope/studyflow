@@ -83,143 +83,28 @@ function makeDataset(kind) {
   return { X, y, N, kind };
 }
 
-function actFn(z, act) {
-  if (act === 'relu') return z > 0 ? z : 0;
-  if (act === 'tanh') return Math.tanh(z);
-  return 1 / (1 + Math.exp(-Math.max(-20, Math.min(20, z))));
-}
-function actDeriv(z, a, act) {
-  if (act === 'relu') return z > 0 ? 1 : 0;
-  if (act === 'tanh') return 1 - a * a;
-  return a * (1 - a);
-}
-function sigmoid(z) { return 1 / (1 + Math.exp(-Math.max(-20, Math.min(20, z)))); }
-
-function makeMlpNet(hidden, activation, seed = 7) {
-  const rng = seededRandom(`studyflow-toolbox-${seed}`);
-  const initW = (nIn, nOut) => {
-    const lim = Math.sqrt(6 / (nIn + nOut));
-    const arr = new Float64Array(nOut * nIn);
-    for (let i = 0; i < arr.length; i++) arr[i] = (rng() * 2 - 1) * lim;
-    return arr;
-  };
-  const mkLayer = (nIn, nOut) => ({
-    nIn, nOut,
-    W: initW(nIn, nOut), b: new Float64Array(nOut),
-    gW: new Float64Array(nOut * nIn), gb: new Float64Array(nOut),
-    mW: new Float64Array(nOut * nIn), vW: new Float64Array(nOut * nIn),
-    mb: new Float64Array(nOut), vb: new Float64Array(nOut),
-  });
-  return { layers: [mkLayer(2, hidden), mkLayer(hidden, hidden), mkLayer(hidden, 1)], activation };
+/* TensorFlow.js 真实训练：2 隐藏层 MLP + Adam / Momentum / SGD */
+function makeMlpModel(TF, hidden, activation) {
+  const model = TF.sequential();
+  model.add(TF.layers.dense({
+    units: hidden, activation, inputShape: [2],
+    kernelInitializer: TF.initializers.glorotUniform({ seed: 7 }),
+  }));
+  model.add(TF.layers.dense({
+    units: hidden, activation,
+    kernelInitializer: TF.initializers.glorotUniform({ seed: 11 }),
+  }));
+  model.add(TF.layers.dense({
+    units: 1,
+    kernelInitializer: TF.initializers.glorotUniform({ seed: 13 }),
+  }));
+  return model;
 }
 
-function mlpForward(net, data) {
-  const N = data.N, X = data.X, y = data.y;
-  const H = net.layers[0].nOut;
-  const l0 = net.layers[0], l1 = net.layers[1], l2 = net.layers[2];
-  const z1 = new Float32Array(N * H), a1 = new Float32Array(N * H);
-  const z2 = new Float32Array(N * H), a2 = new Float32Array(N * H);
-  const p = new Float32Array(N);
-  let loss = 0, correct = 0;
-  for (let n = 0; n < N; n++) {
-    const x0 = X[n * 2], x1 = X[n * 2 + 1];
-    const base = n * H;
-    for (let o = 0; o < H; o++) {
-      const z = l0.b[o] + l0.W[o * 2] * x0 + l0.W[o * 2 + 1] * x1;
-      z1[base + o] = z; a1[base + o] = actFn(z, net.activation);
-    }
-    for (let o = 0; o < H; o++) {
-      let z = l1.b[o];
-      const row = o * H;
-      for (let k = 0; k < H; k++) z += l1.W[row + k] * a1[base + k];
-      z2[base + o] = z; a2[base + o] = actFn(z, net.activation);
-    }
-    let z3 = l2.b[0];
-    for (let k = 0; k < H; k++) z3 += l2.W[k] * a2[base + k];
-    const prob = sigmoid(z3);
-    p[n] = prob;
-    const yt = y[n];
-    const pc = Math.max(1e-7, Math.min(1 - 1e-7, prob));
-    loss += -(yt * Math.log(pc) + (1 - yt) * Math.log(1 - pc));
-    if ((prob >= 0.5 ? 1 : 0) === yt) correct++;
-  }
-  return { z1, a1, z2, a2, p, loss: loss / N, accuracy: correct / N };
-}
-
-function mlpBackward(net, data, fwd) {
-  const N = data.N, X = data.X, y = data.y;
-  const H = net.layers[0].nOut;
-  const l0 = net.layers[0], l1 = net.layers[1], l2 = net.layers[2];
-  for (const l of net.layers) { l.gW.fill(0); l.gb.fill(0); }
-  const dz2 = new Float32Array(H), da1 = new Float32Array(H);
-  for (let n = 0; n < N; n++) {
-    const base = n * H;
-    const x0 = X[n * 2], x1 = X[n * 2 + 1];
-    const dz3 = (fwd.p[n] - y[n]) / N;
-    l2.gb[0] += dz3;
-    da1.fill(0);
-    for (let j = 0; j < H; j++) {
-      const a2j = fwd.a2[base + j];
-      l2.gW[j] += dz3 * a2j;
-      const d2 = dz3 * l2.W[j] * actDeriv(fwd.z2[base + j], a2j, net.activation);
-      dz2[j] = d2;
-      l1.gb[j] += d2;
-      const row = j * H;
-      for (let k = 0; k < H; k++) {
-        l1.gW[row + k] += d2 * fwd.a1[base + k];
-        da1[k] += d2 * l1.W[row + k];
-      }
-    }
-    for (let k = 0; k < H; k++) {
-      const a1k = fwd.a1[base + k];
-      const d1 = da1[k] * actDeriv(fwd.z1[base + k], a1k, net.activation);
-      l0.gb[k] += d1;
-      l0.gW[k * 2] += d1 * x0;
-      l0.gW[k * 2 + 1] += d1 * x1;
-    }
-  }
-}
-
-function applyOptimizerArr(param, grad, m, v, opt, lr, t, bc1, bc2) {
-  const len = param.length;
-  if (opt === 'sgd') {
-    for (let i = 0; i < len; i++) param[i] -= lr * grad[i];
-  } else if (opt === 'momentum') {
-    for (let i = 0; i < len; i++) {
-      m[i] = 0.9 * m[i] + grad[i];
-      param[i] -= lr * m[i];
-    }
-  } else {
-    for (let i = 0; i < len; i++) {
-      m[i] = 0.9 * m[i] + 0.1 * grad[i];
-      v[i] = 0.999 * v[i] + 0.001 * grad[i] * grad[i];
-      const mh = m[i] / bc1, vh = v[i] / bc2;
-      param[i] -= lr * mh / (Math.sqrt(vh) + 1e-8);
-    }
-  }
-}
-
-function mlpOptimizerStep(net, opt, lr, t) {
-  const bc1 = 1 - Math.pow(0.9, t), bc2 = 1 - Math.pow(0.999, t);
-  for (const l of net.layers) {
-    applyOptimizerArr(l.W, l.gW, l.mW, l.vW, opt, lr, t, bc1, bc2);
-    applyOptimizerArr(l.b, l.gb, l.mb, l.vb, opt, lr, t, bc1, bc2);
-  }
-}
-
-function mlpForwardOne(net, x, y) {
-  const l0 = net.layers[0], l1 = net.layers[1], l2 = net.layers[2];
-  const H = l0.nOut;
-  const a1 = new Float64Array(H), a2 = new Float64Array(H);
-  for (let o = 0; o < H; o++) a1[o] = actFn(l0.b[o] + l0.W[o * 2] * x + l0.W[o * 2 + 1] * y, net.activation);
-  for (let o = 0; o < H; o++) {
-    let z = l1.b[o]; const row = o * H;
-    for (let k = 0; k < H; k++) z += l1.W[row + k] * a1[k];
-    a2[o] = actFn(z, net.activation);
-  }
-  let z3 = l2.b[0];
-  for (let k = 0; k < H; k++) z3 += l2.W[k] * a2[k];
-  return sigmoid(z3);
+function makeMlpOptimizer(TF, kind, lr) {
+  if (kind === 'momentum') return TF.train.momentum(lr, 0.9);
+  if (kind === 'sgd') return TF.train.sgd(lr);
+  return TF.train.adam(lr);
 }
 
 function setupCanvas(cv, w, h) {
@@ -231,7 +116,7 @@ function setupCanvas(cv, w, h) {
   return { ctx, w, h };
 }
 
-function drawMlpStage(cv, net, data) {
+function drawMlpStage(cv, model, data, TF) {
   const { ctx, w, h } = setupCanvas(cv, 560, 400);
   const mapX = (x) => ((x + 1.5) / 3) * w;
   const mapY = (y) => ((1.5 - y) / 3) * h;
@@ -240,13 +125,26 @@ function drawMlpStage(cv, net, data) {
   const cols = 42, rows = 30;
   const cw = w / cols, ch = h / rows;
   const base = [247, 245, 236];
+  let probs = null;
+  if (model && data && TF) {
+    try {
+      const coords = new Float32Array(cols * rows * 2);
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const idx = (r * cols + c) * 2;
+          coords[idx] = -1.5 + ((c + 0.5) / cols) * 3;
+          coords[idx + 1] = 1.5 - ((r + 0.5) / rows) * 3;
+        }
+      }
+      probs = TF.tidy(() => TF.sigmoid(model.predict(TF.tensor2d(coords, [cols * rows, 2]))).dataSync());
+    } catch { probs = null; }
+  }
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
-      const x = -1.5 + ((c + 0.5) / cols) * 3;
-      const y = 1.5 - ((r + 0.5) / rows) * 3;
-      const p = mlpForwardOne(net, x, y);
-      const conf = Math.min(1, Math.abs(p - 0.5) * 2);
-      const alpha = 0.04 + conf * 0.36;
+      let p = 0.5;
+      if (probs && probs[r * cols + c] != null) p = probs[r * cols + c];
+      const conf = probs ? Math.min(1, Math.abs(p - 0.5) * 2) : 0;
+      const alpha = probs ? 0.04 + conf * 0.36 : 0.05;
       const fg = p >= 0.5 ? [15, 143, 122] : [217, 122, 43];
       const mix = base.map((v, i) => Math.round(v * (1 - alpha) + fg[i] * alpha));
       ctx.fillStyle = `rgb(${mix[0]}, ${mix[1]}, ${mix[2]})`;
@@ -256,13 +154,15 @@ function drawMlpStage(cv, net, data) {
   ctx.strokeStyle = 'rgba(23, 60, 54, .12)';
   ctx.lineWidth = 1;
   ctx.beginPath(); ctx.moveTo(0, h / 2); ctx.lineTo(w, h / 2); ctx.moveTo(w / 2, 0); ctx.lineTo(w / 2, h); ctx.stroke();
-  for (let i = 0; i < data.N; i++) {
-    const x = data.X[i * 2], y = data.X[i * 2 + 1], label = data.y[i];
-    const px = mapX(x), py = mapY(y);
-    ctx.beginPath(); ctx.arc(px, py, 4.6, 0, Math.PI * 2);
-    ctx.fillStyle = label === 1 ? '#0f8f7a' : '#d97a2b';
-    ctx.fill();
-    ctx.lineWidth = 1.6; ctx.strokeStyle = '#fffdf7'; ctx.stroke();
+  if (data) {
+    for (let i = 0; i < data.N; i++) {
+      const x = data.X[i * 2], y = data.X[i * 2 + 1], label = data.y[i];
+      const px = mapX(x), py = mapY(y);
+      ctx.beginPath(); ctx.arc(px, py, 4.6, 0, Math.PI * 2);
+      ctx.fillStyle = label === 1 ? '#0f8f7a' : '#d97a2b';
+      ctx.fill();
+      ctx.lineWidth = 1.6; ctx.strokeStyle = '#fffdf7'; ctx.stroke();
+    }
   }
   ctx.fillStyle = 'rgba(20, 52, 46, .65)';
   ctx.font = '600 12px system-ui, sans-serif';
@@ -312,6 +212,7 @@ function drawMlpLoss(cv, history) {
 function initMlpTool(root, on) {
   const scope = $('.dl-tool-card[data-tool="mlp"]', root);
   if (!scope) return () => {};
+  const TF = window.tf;
   const stageCv = $('[data-mlp-canvas="boundary"]', scope);
   const lossCv = $('[data-mlp-canvas="loss"]', scope);
   const outStep = $('[data-mlp-out="epoch"]', scope);
@@ -327,11 +228,20 @@ function initMlpTool(root, on) {
     optimizer: $('[data-mlp="optimizer"]', scope),
     lr: $('[data-mlp="lr"]', scope),
   };
-  let net, data, step = 0, targetSteps = 500, running = false, raf = 0, lastTick = 0;
+  let model = null, optimizer = null, xTensor = null, yTensor = null, data = null;
+  let step = 0, targetSteps = 500, running = false, raf = 0, lastTick = 0;
   let lossHistory = [];
   let lastLoss = 0, lastAcc = 0;
 
+  const disposeModel = () => {
+    try { optimizer?.dispose?.(); } catch { /* ignore */ }
+    try { xTensor?.dispose?.(); } catch { /* ignore */ }
+    try { yTensor?.dispose?.(); } catch { /* ignore */ }
+    try { model?.dispose?.(); } catch { /* ignore */ }
+    optimizer = null; xTensor = null; yTensor = null; model = null;
+  };
   const stop = () => {
+    if (running && model && step > 0) { try { syncMetrics(); redraw(); } catch { /* ignore */ } }
     running = false;
     if (raf) { cancelAnimationFrame(raf); raf = 0; }
     if (startBtn) startBtn.textContent = step >= targetSteps ? '继续训练 +300 步' : '开始训练';
@@ -342,36 +252,60 @@ function initMlpTool(root, on) {
     if (outAcc) outAcc.textContent = step ? `${Math.round(lastAcc * 100)}%` : '—';
   };
   const redraw = () => {
-    if (stageCv) drawMlpStage(stageCv, net, data);
+    if (stageCv) drawMlpStage(stageCv, model, data, TF);
     if (lossCv) drawMlpLoss(lossCv, lossHistory);
   };
   const reset = () => {
-    stop();
+    stop(); disposeModel();
     data = makeDataset(config.dataset.value);
-    net = makeMlpNet(Number(config.hidden.value) || 8, config.activation.value);
     step = 0; targetSteps = 500; lossHistory = []; lastLoss = 0; lastAcc = 0;
-    if (outStatus) outStatus.textContent = '配置已就绪；点击「开始训练」后模型从随机权重开始学习。';
+    if (!TF) {
+      if (outStatus) outStatus.textContent = 'TensorFlow.js 未加载，训练场暂不可用；请刷新页面重试。';
+      if (startBtn) startBtn.disabled = true;
+      updateMetrics(); redraw();
+      return;
+    }
+    if (startBtn) startBtn.disabled = false;
+    const hidden = Number(config.hidden.value) || 8;
+    const act = config.activation.value || 'tanh';
+    model = makeMlpModel(TF, hidden, act);
+    optimizer = makeMlpOptimizer(TF, config.optimizer.value, Number(config.lr.value) || 0.05);
+    xTensor = TF.tensor2d(new Float32Array(data.X), [data.N, 2]);
+    yTensor = TF.tensor2d(new Float32Array(data.y), [data.N, 1]);
+    if (outStatus) outStatus.textContent = 'TensorFlow.js 已就绪；点击「开始训练」后模型从随机权重开始学习。';
     if (startBtn) startBtn.textContent = '开始训练';
     updateMetrics(); redraw();
   };
-  const trainOnce = () => {
-    const fwd = mlpForward(net, data);
-    lastLoss = fwd.loss; lastAcc = fwd.accuracy;
-    mlpBackward(net, data, fwd);
-    step += 1;
-    mlpOptimizerStep(net, config.optimizer.value, Number(config.lr.value) || 0.05, step);
+  const syncMetrics = () => {
+    const res = TF.tidy(() => {
+      const logits = model.apply(xTensor);
+      const lossVal = Number(TF.losses.sigmoidCrossEntropy(yTensor, logits).mean().dataSync()[0]);
+      const probs = TF.sigmoid(logits).dataSync();
+      let correct = 0;
+      for (let i = 0; i < data.N; i++) if ((probs[i] >= 0.5 ? 1 : 0) === data.y[i]) correct++;
+      return { lossVal, acc: correct / data.N };
+    });
+    lastLoss = res.lossVal; lastAcc = res.acc;
     if (step === 1 || step % 5 === 0) lossHistory.push({ step, loss: lastLoss });
+    updateMetrics();
+  };
+  const trainOnce = () => {
+    optimizer.minimize(() => {
+      const logits = model.apply(xTensor);
+      return TF.losses.sigmoidCrossEntropy(yTensor, logits).mean();
+    }, false);
+    step += 1;
+    if (step === 1 || step % 5 === 0) syncMetrics();
   };
   const tick = (ts) => {
     if (!running) return;
     raf = requestAnimationFrame(tick);
     if (ts - lastTick < 26) return;
     lastTick = ts;
-    for (let k = 0; k < 2; k++) {
+    for (let k = 0; k < 3; k++) {
       if (step >= targetSteps) { finish(); return; }
       trainOnce();
     }
-    updateMetrics();
     if (step % 10 === 0 || step >= targetSteps) redraw();
   };
   const finish = () => {
@@ -379,11 +313,13 @@ function initMlpTool(root, on) {
     if (outStatus) outStatus.textContent = `已完成 ${step} 步训练。可以继续训练、换配置重置，或换一个数据集观察决策边界。`;
   };
   const start = () => {
-    if (!net) reset();
+    if (!TF) return;
+    if (!model) reset();
+    if (!model) return;
     if (step >= targetSteps) targetSteps += 300;
     running = true; lastTick = 0;
     if (startBtn) startBtn.textContent = '暂停训练';
-    if (outStatus) outStatus.textContent = '训练中：正在用全部样本做梯度下降，观察决策边界与损失变化。';
+    if (outStatus) outStatus.textContent = 'TensorFlow.js 正在用全部样本做梯度下降，观察决策边界与损失变化。';
     raf = requestAnimationFrame(tick);
   };
   on(startBtn, 'click', () => { if (running) { stop(); if (startBtn) startBtn.textContent = '继续训练'; if (outStatus) outStatus.textContent = '已暂停；点击「继续训练」接着跑。'; } else start(); });
@@ -391,12 +327,13 @@ function initMlpTool(root, on) {
   Object.values(config).forEach((el) => on(el, 'change', reset));
   reset();
   return {
-    cleanup: () => { running = false; if (raf) { cancelAnimationFrame(raf); raf = 0; } },
+    cleanup: () => { stop(); disposeModel(); },
     getState: () => ({
       step,
       loss: step ? lastLoss.toFixed(3) : '—',
       acc: step ? `${Math.round(lastAcc * 100)}%` : '—',
       running,
+      engine: 'tensorflow.js',
     }),
   };
 }
@@ -645,7 +582,7 @@ export function mountDeepLearningToolbox(root) {
           <li><b>03 · 学会观察</b><span>TensorBoard 看损失曲线，混淆矩阵和错例看错误类型。</span></li>
           <li><b>04 · 最后交付</b><span>检查点 → ONNX Runtime → Gradio / API 演示，端到端复验。</span></li>
         </ol>
-        <p class="dl-tb-tip">下面四个工具都在浏览器里运行，不会上传任何数据，也不调用外部接口。训练场的指标来自真实手写的前向 / 反向传播，但只是小型教学数据，不代表真实模型性能。</p>
+        <p class="dl-tb-tip">下面四个工具都在浏览器里运行，不会上传任何数据，也不调用外部接口。训练场由 TensorFlow.js 在浏览器本地完成前向、反向与优化器更新，但只是小型教学数据，不代表真实模型性能。</p>
       </section>
 
       <section class="dl-tool-card obs-glass" id="dl-tool-mlp" data-tool="mlp" aria-label="MLP 二分类训练场">

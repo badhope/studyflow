@@ -375,3 +375,13 @@ v0.3.0 教师首页课程中心改版：教师登录后的首页改为学习通�
 - **清理**：路由切换 / 课时重绘时自动 `disposeDeepViz()` 清 interval / timeout / RAF / window 监听；新增可视化时务必用 `baseHelpers` 注册。
 - **PWA**：Service Worker 缓存 `studyflow-v0.9.0-1`，PRECACHE 含 `/dl-viz.js`。
 - **验收与文档**：`docs/v090-dl-visual-labs.md`；线上 `GET /api/health` 应返回 `0.9.0`；公网 Playwright 50/50。
+
+
+### 8.10 v0.19.0 前端能力生态升级
+
+- **TensorFlow.js**：`integration/web/vendor/tf.min.js`（4.22.0，Apache-2.0）驱动 `dl-toolbox.js` MLP 训练场；`vendor/tf.min.js` 含两处 CSP 兼容补丁（移除 core-js Node `require` 探测、regenerator 回退改用 `globalThis`），升级 vendor 时需复核严格 CSP `script-src 'self'` 下 `window.tf` 是否可用。
+- **CodeMirror 6**：`integration/web/vendor/codemirror.bundle.js`（esbuild IIFE，`window.StudyFlowCodeEditor`）；挂载学员考试 `.exam-code-text` 与教师题库 `[data-code-ref]`，隐藏 textarea 实时同步；路由 / 弹窗关闭自动销毁（`state.codeEditors`）。
+- **highlight.js**：`integration/web/vendor/highlight.min.js`（11.13.0）高亮 `.learn-code`、AI `pre.ai-code` 与代码复盘；CSS 令牌变量区分浅色代码块与深色代码块。
+- **ECharts**：`integration/web/vendor/echarts.min.js`（6.1.0）+ `integration/web/charts.js`；学员分析页 `#ana-charts`（雷达 + 环形图），教师分析页 `#teacher-charts`（章节掌握率 + 学员进度对比）；`route()` / 切换班级自动 `disposeAnalysisCharts()`。
+- **PWA**：缓存名 `studyflow-v0.19.0-1`，PRECACHE 30 条，新增 `/charts.js` 与 4 个新 vendor（tf / highlight / echarts / codemirror）。
+- **验收与文档**：`docs/v019-frontend-ecosystem.md`；线上 `GET /api/health` 应返回 `0.19.0` / `schemaVersion 1`；生产真实域名冒烟 15 / 15；截图见 `docs/screenshots/v19/`。

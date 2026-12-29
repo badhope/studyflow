@@ -35,6 +35,10 @@
 | three | `integration/web/vendor/three.module.min.js` + `vendor/three-orbit-controls.js` | github.com/mrdoob/three.js r160（含 examples/jsm/controls/OrbitControls.js） | r160 | MIT | 可闭源商用，保留 `integration/web/vendor/three.LICENSE`；3D 星盘 / 3D 剧场渲染与官方 OrbitControls 交互 |
 | escape-html | `integration/web/vendor/escape-html.esm.js` | github.com/component/escape-html v1.0.3 | 1.0.3 | MIT | 可闭源商用，保留 `integration/web/vendor/escape-html.LICENSE`；前端 HTML 转义统一实现 |
 | hls.js | `integration/web/vendor/hls.min.js` | github.com/video-dev/hls.js | 随 vendor | Apache-2.0 | 可闭源商用，保留 `integration/web/vendor/hls.LICENSE`；课堂直播 HLS 播放 |
+| @tensorflow/tfjs | `integration/web/vendor/tf.min.js` | github.com/tensorflow/tfjs | 4.22.0 | Apache-2.0 | 可闭源商用，保留 `integration/web/vendor/tfjs.LICENSE`；深度学习工具箱 MLP 训练场真实前向 / 反向 / 优化器（CSP 兼容补丁见 `docs/v019-frontend-ecosystem.md`） |
+| echarts | `integration/web/vendor/echarts.min.js` | github.com/apache/echarts | 6.1.0 | Apache-2.0 | 可闭源商用，保留 `integration/web/vendor/echarts.LICENSE`；学员 / 教师学习分析页章节雷达、状态环形图、章节掌握率与学员进度对比图表 |
+| highlight.js | `integration/web/vendor/highlight.min.js` | github.com/highlightjs/highlight.js | 11.13.0 | BSD-3-Clause | 可闭源商用，保留 `integration/web/vendor/highlight.LICENSE`；课程代码、AI 回答代码块与代码复盘高亮 |
+| codemirror | `integration/web/vendor/codemirror.bundle.js` | github.com/codemirror/dev（含 @codemirror/lang-python / lang-javascript / lang-cpp / lezer 系列） | 6.x（esbuild IIFE 打包） | MIT | 可闭源商用，保留 `integration/web/vendor/codemirror.LICENSE`；学员编程题作答与教师参考答案代码编辑器 |
 
 ## 已排除（GPL / AGPL / 需商业授权，未克隆）
 
@@ -59,4 +63,4 @@
 - [x] 所有上游仓库的 LICENSE 文件随源码一起保留
 - [x] 对外产品未移除 SurveyKing / PlayEdu 的版权与许可声明
 - [x] `apps/ai-engine/LICENSE` 与 `NOTICE` 随源码保留；重构实现保留 SciFlow 原版权与来源说明
-- [x] `integration/web/vendor/` 下 `marked.LICENSE`、`DOMPurify.LICENSE`、`dayjs.LICENSE`、`eventsource-parser/LICENSE`、`three.LICENSE`、`seedrandom.LICENSE`、`escape-html.LICENSE`、`hls.LICENSE` 随前端保留；`integration/server/package-lock.json` 与 `apps/ai-engine/package-lock.json` 随仓库保留
+- [x] `integration/web/vendor/` 下 `marked.LICENSE`、`DOMPurify.LICENSE`、`dayjs.LICENSE`、`eventsource-parser/LICENSE`、`three.LICENSE`、`seedrandom.LICENSE`、`escape-html.LICENSE`、`hls.LICENSE`、`tfjs.LICENSE`、`echarts.LICENSE`、`highlight.LICENSE`、`codemirror.LICENSE` 随前端保留；`integration/server/package-lock.json` 与 `apps/ai-engine/package-lock.json` 随仓库保留

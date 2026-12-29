@@ -6,6 +6,7 @@ import { mountHeroOrb, disposeHeroOrbs } from './hero-orb.js';
 import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
 import { DL_SCENES, mountDeepLearningScene, disposeDeepScenes } from './dl-scenes.js';
 import { mountDeepLearningToolbox, disposeDeepToolbox } from './dl-toolbox.js';
+import { mountStudentAnalysisCharts, mountTeacherAnalysisCharts, disposeAnalysisCharts } from './charts.js';
 import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
 (() => {
   'use strict';
@@ -22,7 +23,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
     const qs = bootParams.toString();
     history.replaceState(null, '', location.pathname + (qs ? `?${qs}` : '') + location.hash);
   }
-  const state = { me: null, links: null, timer: null, rushTimer: null, chatTimer: null, pickResult: null, modal: null, gestureDraft: [], pendingSignin: scannedSignin, learnHydratedFor: '', analysisClassId: null };
+  const state = { me: null, links: null, timer: null, rushTimer: null, chatTimer: null, pickResult: null, modal: null, gestureDraft: [], pendingSignin: scannedSignin, learnHydratedFor: '', analysisClassId: null, codeEditors: [] };
   const PUBLIC_LINK_BASE_FOR_UI = `${location.origin}/#/live/`;
   const TYPE_LABEL = Object.freeze({ single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', calc: '计算题', code: '编程题', subjective: '简答题' });
   const LETTERS = Object.freeze(['A', 'B', 'C', 'D', 'E', 'F']);
@@ -468,8 +469,52 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
     if (state.chatTimer) { clearInterval(state.chatTimer); state.chatTimer = null; }
     if (state.examGuard) { try { state.examGuard(); } catch { /* ignore */ } state.examGuard = null; }
   }
+  function disposeCodeEditors(onlyDetached = false) {
+    const keep = [];
+    (state.codeEditors || []).forEach((ctrl) => {
+      if (onlyDetached && ctrl.source && ctrl.source.isConnected) { keep.push(ctrl); return; }
+      try { ctrl.destroy(); } catch { /* ignore */ }
+    });
+    state.codeEditors = keep;
+  }
+  function enhanceCodeEditors(root = appEl) {
+    if (!root || !window.StudyFlowCodeEditor) return;
+    // 清理已被 DOM 移除的旧编辑器，避免切题型 / 关弹窗后残留
+    state.codeEditors = (state.codeEditors || []).filter((ctrl) => {
+      if (ctrl.source && ctrl.source.isConnected) return true;
+      try { ctrl.destroy(); } catch { /* ignore */ }
+      return false;
+    });
+    $$('textarea.exam-code-text, textarea[data-code-ref]', root).forEach((ta) => {
+      if (ta.dataset.cmMounted === '1') return;
+      const scope = ta.closest('.code-editor') || ta.closest('.q-card') || root;
+      const langSel = scope.querySelector('[data-code-lang]');
+      const lang = ta.dataset.codeLang || (langSel && langSel.value) || 'python';
+      const ctrl = window.StudyFlowCodeEditor.mount(ta, { language: lang });
+      if (!ctrl) return;
+      state.codeEditors.push(ctrl);
+      if (langSel && langSel.dataset.cmBound !== '1') {
+        langSel.dataset.cmBound = '1';
+        langSel.addEventListener('change', () => ctrl.setLanguage(langSel.value));
+      }
+    });
+  }
+  function highlightCodeIn(root) {
+    if (!root || !window.hljs) return;
+    $$('pre code', root).forEach((code) => {
+      if (code.dataset.hljsDone === '1') return;
+      const langClass = Array.from(code.classList).find((c) => c.startsWith('language-'));
+      if (langClass) {
+        const lang = langClass.slice(9);
+        if (!window.hljs.getLanguage(lang)) code.classList.remove(langClass);
+      }
+      try { window.hljs.highlightElement(code); } catch { /* ignore */ }
+      code.dataset.hljsDone = '1';
+    });
+  }
   function closeModal() {
     if (state.modal) { state.modal.remove(); state.modal = null; }
+    disposeCodeEditors(true);
   }
 
   // ------------------------------------------------------------------ 顶栏
@@ -1690,6 +1735,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
         </div>
       </main>`;
     bindLearnHeader();
+    highlightCodeIn(appEl);
     const sceneSlot = $('.dl-3d-stage[data-dl-scene]', appEl);
     if (sceneSlot) {
       mountDeepLearningScene(sceneSlot, idx).then((ctrl) => {
@@ -1886,6 +1932,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
         </header>
         ${obsJumpNavHtml([
           { label: '知识星图', target: 'profile-graph' },
+          { label: '章节图表', target: 'ana-charts' },
           { label: '下一步怎么学', target: 'ana-next' },
           { label: '课程进度', target: 'ana-courses' },
         ])}
@@ -1905,6 +1952,24 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
         </section>
         ${starControlsHtml('profile-star-controls')}
         <p class="star-hint">我的知识星图 · ${esc(deep.title)} · 拖动旋转 / 滚轮缩放 / 点击节点查看知识点</p>
+        <section class="obs-glass obs-chart-section" id="ana-charts" aria-label="章节掌握与知识点分布图表">
+          <div class="obs-section-head">
+            <div><div class="obs-eyebrow">数据图谱 · ECharts</div><h2>章节掌握与知识点分布</h2></div>
+            <span class="obs-count">${deep.lessons.length} 章 · ${graph.nodes.length} 个知识点</span>
+          </div>
+          <div class="obs-chart-grid">
+            <div class="obs-chart-box">
+              <div class="obs-chart-title">章节掌握雷达</div>
+              <div class="obs-chart-sub">按每课知识点的已掌握 / 学习中折算熟悉度，满分 100%</div>
+              <div class="obs-chart" id="ana-radar-chart" role="img" aria-label="深度学习各章节掌握雷达图"></div>
+            </div>
+            <div class="obs-chart-box">
+              <div class="obs-chart-title">知识点状态分布</div>
+              <div class="obs-chart-sub">已掌握、学习中与未开始知识点的数量占比</div>
+              <div class="obs-chart" id="ana-donut-chart" role="img" aria-label="知识点掌握状态分布环形图"></div>
+            </div>
+          </div>
+        </section>
         <div class="obs-analysis-two-col">
           <section class="obs-glass obs-next-card" id="ana-next">
             <div class="obs-eyebrow">下一步怎么学</div>
@@ -1925,6 +1990,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       </main>`;
     bindTopbar();
     bindObsJumpNav();
+    mountStudentAnalysisCharts($('#ana-charts'), { deep, graph, stats });
     const stageEl = $('#profile-star-map');
     const detailEl = $('#student-node-detail');
     const controlsEl = $('#profile-star-controls');
@@ -2067,6 +2133,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
         </header>
         ${obsJumpNavHtml([
           { label: '班级知识星图', target: 'teacher-graph' },
+          { label: '班级图表', target: 'teacher-charts' },
           { label: '班级薄弱点', target: 'teacher-weak' },
           { label: '学员画像', target: 'teacher-users' },
         ])}
@@ -2097,6 +2164,24 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
         </section>
         ${starControlsHtml('teacher-star-controls')}
         <p class="star-hint">班级知识星图 · ${esc(deep.title)} · 节点颜色按班级掌握情况着色（至少 60% 参与学员掌握记为已掌握）</p>
+        <section class="obs-glass obs-chart-section" id="teacher-charts" aria-label="班级章节掌握率与学员进度对比图表">
+          <div class="obs-section-head">
+            <div><div class="obs-eyebrow">班级数据图谱 · ECharts</div><h2>章节掌握率与学员进度对比</h2></div>
+            <span class="obs-count">${learners.length} / ${rows.length} 人已开始</span>
+          </div>
+          <div class="obs-chart-grid">
+            <div class="obs-chart-box">
+              <div class="obs-chart-title">班级章节掌握率</div>
+              <div class="obs-chart-sub">按每课知识点在全班的已掌握人数占比计算</div>
+              <div class="obs-chart" id="teacher-chapter-chart" role="img" aria-label="班级各章节掌握率柱状图"></div>
+            </div>
+            <div class="obs-chart-box">
+              <div class="obs-chart-title">学员进度对比</div>
+              <div class="obs-chart-sub">按课时完成率排序 · 展示前 6 名</div>
+              <div class="obs-chart" id="teacher-student-chart" role="img" aria-label="班级学员课时完成率与知识点掌握率对比图"></div>
+            </div>
+          </div>
+        </section>
         <section class="obs-users-section" id="teacher-users">
           <div class="obs-section-head">
             <div><div class="obs-eyebrow">用户分析</div><h2>每位学员的下一步</h2></div>
@@ -2107,6 +2192,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       </main>`;
     bindTopbar();
     bindObsJumpNav();
+    mountTeacherAnalysisCharts($('#teacher-charts'), { deep, graph, rows, learners, classMastery });
     const stageEl = $('#teacher-star-map');
     const detailEl = $('#teacher-node-detail');
     const controlsEl = $('#teacher-star-controls');
@@ -4007,7 +4093,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
             <span class="tag teal">${TYPE_LABEL[qq.type]}</span>
             <span class="q-score">${qq.score} 分</span>
           </div>
-          <textarea class="input hw-input exam-sub-text ${isCode ? 'exam-code-text' : ''}" data-sub-q="${i}" rows="${isCode ? 7 : 5}" maxlength="${isCode ? 5000 : 2000}" placeholder="${isCode ? '请在这里写下代码（最多 5000 字，本题由教师人工阅卷）' : '请在这里作答（最多 2000 字，教师人工阅卷）'}"></textarea>
+          <textarea class="input hw-input exam-sub-text ${isCode ? 'exam-code-text' : ''}" data-sub-q="${i}"${isCode ? ` data-code-lang="${esc(qq.language || 'python')}"` : ''} rows="${isCode ? 7 : 5}" maxlength="${isCode ? 5000 : 2000}" placeholder="${isCode ? '请在这里写下代码（最多 5000 字，本题由教师人工阅卷）' : '请在这里作答（最多 2000 字，教师人工阅卷）'}"></textarea>
           <div class="small muted" style="margin-top:6px">${TYPE_LABEL[qq.type]}由教师人工阅卷，批改后公布得分与参考答案</div>
         </div>`;
       }
@@ -4022,7 +4108,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
             <span class="tag teal">${TYPE_LABEL.code} · ${esc(langLabel)}</span>
             <span class="q-score">${qq.score} 分</span>
           </div>
-          <textarea class="input hw-input exam-sub-text exam-code-text" data-sub-q="${i}" rows="9" maxlength="5000" placeholder="请用 ${esc(langLabel)} 编写完整程序：从标准输入读取，向标准输出打印结果（最多 5000 字）"></textarea>
+          <textarea class="input hw-input exam-sub-text exam-code-text" data-sub-q="${i}" data-code-lang="${esc(qq.language || 'python')}" rows="9" maxlength="5000" placeholder="请用 ${esc(langLabel)} 编写完整程序：从标准输入读取，向标准输出打印结果（最多 5000 字）"></textarea>
           <div class="small muted" style="margin-top:8px">交卷后由代码沙箱按 ${Number(qq.testCaseCount || 0)} 组测试用例自动评测（每组限时 ${limitMs} ms，内存 ${memMb} MB），按通过组数占比计分</div>
         </div>`;
       }
@@ -4069,6 +4155,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       </form>
     </main>`;
     bindTopbar();
+    enhanceCodeEditors(appEl);
 
     const collect = (form) => {
       const answers = {};
@@ -5054,6 +5141,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
         body.innerHTML = `${codeQuestionEditorHtml(initial)}
           <div class="small muted" style="margin-top:6px">编程题只用于正式考试；填写测试用例后交卷即由代码沙箱按测试用例自动评测，全部留空则由教师人工阅卷。随堂测验暂不抽取编程题。</div>`;
         bindCodeEditor(body);
+        enhanceCodeEditors(mask);
         return;
       }
       if (type === 'judge') {
@@ -5306,6 +5394,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
         body.innerHTML = `${codeQuestionEditorHtml(prefill)}
           <div class="small muted" style="margin-top:6px">编程题只用于正式考试；填写测试用例后交卷即代码沙箱自动评测，全部留空则由教师人工阅卷。</div>`;
         bindCodeEditor(body);
+        enhanceCodeEditors(mask);
         return;
       }
       if (type === 'fill') {
@@ -8189,6 +8278,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
     }
     const lastIdx = aiState.messages.length - 1;
     el.innerHTML = aiState.messages.map((m, i) => aiMessageHtml(m, i === lastIdx && aiState.streaming, i === lastIdx && aiState.streaming ? aiState.meta : null)).join('');
+    highlightCodeIn(el);
     $$('[data-ai-action-confirm]', el).forEach((b) => b.addEventListener('click', () => resolveAiAction(Number(b.dataset.aiActionConfirm), 'confirm')));
     $$('[data-ai-action-cancel]', el).forEach((b) => b.addEventListener('click', () => resolveAiAction(Number(b.dataset.aiActionCancel), 'cancel')));
     scrollAiThread(true);
@@ -8660,6 +8750,8 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
   function route() {
     clearTimer();
     closeModal();
+    disposeCodeEditors(false);
+    disposeAnalysisCharts();
     disposeHeroOrbs();
     disposeDeepViz();
     disposeDeepScenes();

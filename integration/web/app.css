@@ -4703,3 +4703,73 @@ button.course-cover.course-cover-btn { appearance: none; width: 100%; display: b
   .page-crumbs .crumb-link, .page-crumbs .crumb-sep { flex: none; }
   .page-crumbs b { flex: 1 1 auto; min-width: 0; max-width: none; }
 }
+
+/* ================= v0.19.0 前端能力生态：highlight.js / CodeMirror 6 / ECharts ================= */
+/* highlight.js 代码高亮：默认适配浅色底，深色代码块换亮色变量 */
+pre code {
+  --hl-kw: #0b6e5b; --hl-str: #a85a00; --hl-num: #b0461f; --hl-com: #5f7d75;
+  --hl-title: #8a5a00; --hl-built: #0f6e5b; --hl-attr: #5b4bb0; --hl-meta: #a23b58; --hl-tag: #b0461f;
+}
+.learn-code pre code, .ai-bubble pre code {
+  --hl-kw: #7fd8ff; --hl-str: #ffd28a; --hl-num: #f7a06b; --hl-com: #8aa79e;
+  --hl-title: #ffe08a; --hl-built: #a8e6cf; --hl-attr: #c7b8ff; --hl-meta: #ffb3c1; --hl-tag: #ff9f7a;
+}
+.theme-observatory.theme-observatory-light .learn-code pre code {
+  --hl-kw: #0b6e5b; --hl-str: #a85a00; --hl-num: #b0461f; --hl-com: #5f7d75;
+  --hl-title: #8a5a00; --hl-built: #0f6e5b; --hl-attr: #5b4bb0; --hl-meta: #a23b58; --hl-tag: #b0461f;
+}
+pre code .hljs-keyword, pre code .hljs-selector-tag, pre code .hljs-selector-class, pre code .hljs-selector-id,
+pre code .hljs-doctag, pre code .hljs-meta .hljs-keyword { color: var(--hl-kw, #0b6e5b); font-weight: 600; }
+pre code .hljs-string, pre code .hljs-regexp, pre code .hljs-addition, pre code .hljs-attribute,
+pre code .hljs-meta .hljs-string { color: var(--hl-str, #a85a00); }
+pre code .hljs-number, pre code .hljs-literal, pre code .hljs-symbol, pre code .hljs-bullet { color: var(--hl-num, #b0461f); }
+pre code .hljs-comment, pre code .hljs-quote { color: var(--hl-com, #5f7d75); font-style: italic; }
+pre code .hljs-title, pre code .hljs-title.function_, pre code .hljs-title.class_, pre code .hljs-section { color: var(--hl-title, #8a5a00); }
+pre code .hljs-built_in, pre code .hljs-type, pre code .hljs-params { color: var(--hl-built, #0f6e5b); }
+pre code .hljs-attr, pre code .hljs-property, pre code .hljs-variable, pre code .hljs-template-variable,
+pre code .hljs-name { color: var(--hl-attr, #5b4bb0); }
+pre code .hljs-meta, pre code .hljs-meta .hljs-keyword, pre code .hljs-tag { color: var(--hl-meta, #a23b58); }
+pre code .hljs-deletion { color: #d9534f; }
+pre code .hljs-emphasis { font-style: italic; }
+pre code .hljs-strong { font-weight: 700; }
+
+/* CodeMirror 6 编程题作答 / 参考答案编辑器 */
+.sf-code-source { display: none !important; }
+.sf-code-editor { margin-top: 8px; border: 1px solid rgba(20, 52, 46, .2); border-radius: 12px; overflow: hidden; background: #fffdf7; transition: border-color .16s, box-shadow .16s; }
+.sf-code-editor:focus-within { border-color: rgba(15, 143, 122, .55); box-shadow: 0 0 0 3px rgba(15, 143, 122, .12); }
+.sf-code-editor .cm-editor { min-height: 190px; max-height: 440px; background: transparent; font-size: 14.5px; }
+.code-editor .sf-code-editor .cm-editor { min-height: 130px; max-height: 320px; }
+.sf-code-editor .cm-scroller { overflow: auto; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; line-height: 1.65; }
+.sf-code-editor .cm-content { padding: 10px 0; color: #173c36; caret-color: #0f8f7a; }
+.sf-code-editor .cm-gutters { background: rgba(20, 52, 46, .05); border-right: 1px solid rgba(20, 52, 46, .12); color: #6f8a82; }
+.sf-code-editor .cm-activeLine { background: rgba(15, 143, 122, .07); }
+.sf-code-editor .cm-activeLineGutter { background: rgba(15, 143, 122, .08); }
+.sf-code-editor .cm-focused { outline: none; }
+.sf-code-editor .cm-placeholder { color: #8aa39c; }
+.theme-observatory .sf-code-editor { background: rgba(6, 26, 28, .72); border-color: rgba(112, 224, 197, .24); }
+.theme-observatory .sf-code-editor .cm-content { color: #d9f8ec; caret-color: #7fe7d0; }
+.theme-observatory .sf-code-editor .cm-gutters { background: rgba(255, 255, 255, .04); border-right-color: rgba(112, 224, 197, .16); color: #84a9a1; }
+.theme-observatory .sf-code-editor .cm-activeLine { background: rgba(112, 224, 197, .08); }
+.theme-observatory .sf-code-editor .cm-activeLineGutter { background: rgba(112, 224, 197, .1); }
+.theme-observatory.theme-observatory-light .sf-code-editor { background: #fffdf7; border-color: rgba(20, 52, 46, .2); }
+.theme-observatory.theme-observatory-light .sf-code-editor .cm-content { color: #173c36; caret-color: #0f8f7a; }
+.theme-observatory.theme-observatory-light .sf-code-editor .cm-gutters { background: rgba(20, 52, 46, .05); border-right-color: rgba(20, 52, 46, .12); color: #6f8a82; }
+
+/* ECharts 学习分析图表 */
+.obs-chart-section { margin-top: 18px; }
+.obs-chart-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 12px; }
+.obs-chart-box { border: 1px solid rgba(20, 52, 46, .12); border-radius: 16px; padding: 14px 16px 10px; background: rgba(255, 253, 247, .72); min-width: 0; }
+.obs-chart-title { font-weight: 700; font-size: 14px; margin-bottom: 2px; color: #173c36; }
+.obs-chart-sub { font-size: 12px; color: #6f8a82; margin-bottom: 4px; }
+.obs-chart { width: 100%; height: 290px; }
+.theme-observatory .obs-chart-box { background: rgba(6, 26, 28, .45); border-color: rgba(112, 224, 197, .18); }
+.theme-observatory .obs-chart-title { color: #d9f8ec; }
+.theme-observatory .obs-chart-sub { color: #84a9a1; }
+.theme-observatory.theme-observatory-light .obs-chart-box { background: rgba(255, 253, 247, .72); border-color: rgba(20, 52, 46, .12); }
+.theme-observatory.theme-observatory-light .obs-chart-title { color: #173c36; }
+.theme-observatory.theme-observatory-light .obs-chart-sub { color: #6f8a82; }
+@media (max-width: 760px) {
+  .obs-chart-grid { grid-template-columns: 1fr; }
+  .obs-chart { height: 250px; }
+  .sf-code-editor .cm-editor { min-height: 170px; font-size: 14px; }
+}
