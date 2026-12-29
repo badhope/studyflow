@@ -414,3 +414,11 @@ v0.3.0 教师首页课程中心改版：教师登录后的首页改为学习通�
 - **课程自测**：深度学习 7 课 14 题自带 `optionFeedback`；答错后显示选项误解反馈并禁用该选项，可「看完整解析」，最终选对才记入 `setLessonQuiz`；无 `optionFeedback` 的课程保持原行为。
 - **注意力实验**：`dl-viz.js` 第 5 课五步（输入 / Q/K/V / 缩放点积 / Softmax / 加权输出），`dl-scenes.js` 的 3D 注意力光束改读同一份权重并通过 `sf-attention-sync` 事件同步 query 与步骤；切页时双向清理监听。
 - **验收与文档**：`docs/v022-open-source-learning-plan.md`、`docs/v022-open-source-benchmark.md`、`docs/v022-open-source-learning.md`；线上 `GET /api/health` 应返回 `0.22.0` / `schemaVersion 1`；`npm test`（integration 12 / AI 引擎 12）；生产 Playwright 43 / 43；截图 `docs/screenshots/v22/`。参考仓库仅存本地 `_open-source-refs/`，不入公开仓。
+
+
+### 8.14 v0.23.0 全量吸收：Transformer / CNN / Notebook / 知识追踪 / 课程块 / 课堂互动
+
+- **前端新增/扩展**：`dl-attention.js` 多头/残差/FFN/采样；`dl-viz.js` 第 5 课 Transformer 全链路 + 第 4 课 CNN 手算/ReLU/池化；`dl-scenes.js` 第 5 课 3D 层块与阶段时间线；`dl-toolbox.js` MLP 螺旋/高斯/特征/L2/batch/测试集；`tutor-3d.js` 力导向布局 + 搜索聚焦；`notebook-lab.js` 第 6 课多单元格 Notebook；`classroom-extras.js` 课堂白板/举手/竞赛；`app.js` / `app.css` 教师课程块编辑器与学员补充块、掌握路径/知识追踪卡片、自测提示。
+- **新增接口**：`/api/student/knowledge-tracing`、`/api/student/mastery-path`、`/api/teacher/classes/:id/knowledge-tracing`；`/api/classes/:id/whiteboard`（GET/PUT）、`/api/classes/:id/hands`、`/api/student/classes/:id/hands`、`/api/student/classes/:id/hands/lower`、`/api/teacher/classes/:id/hands/:handId/handle`；`/api/teacher/course-blocks/:courseId/:lessonIdx`（GET/PUT）、`/api/teacher/course-blocks/:courseId/:lessonIdx/versions/:versionId/restore`、`/api/learn/course-blocks/:courseId/:lessonIdx`；`/api/teacher/classes/:id/competitions`（GET/POST）、`/api/teacher/competitions/:id/close`、`/api/student/classes/:id/competition`、`/api/student/classes/:id/competitions/:cid/answer`。
+- **新增表**：`integration_course_block`、`integration_course_block_version`、`integration_whiteboard`、`integration_hand_raise`、`integration_competition`、`integration_competition_answer`（全部 `CREATE TABLE IF NOT EXISTS`）。
+- **验收**：`integration/server npm test` 18 / 18，`apps/ai-engine npm test` 12 / 12；生产 Playwright `test_v23.py` 59 / 59；`docs/v023-superset-acceptance.md`；线上 health `0.23.0 / schemaVersion 1`；SW `studyflow-v0.23.0-1`（67 条）。新增模块均为原创实现，无 AGPL/GPL 代码。

@@ -33,9 +33,9 @@ export const DL_SCENES = [
     accent: 0x58d8ff, spin: 0.02,
   },
   {
-    key: 'attention', title: '注意力光束', subtitle: '查询词向每个词发出注意力光束，权重越大光束越亮、越粗；每 3 秒轮换一个查询词。',
-    aria: '3D 注意力机制动态演示：查询词向其他词发出粗细不同的注意力光束',
-    legend: [{ name: 'Query 查询词', css: '#ffc15e' }, { name: 'Key / Value', css: '#36e0c2' }, { name: '注意力权重', css: '#8fe8ff' }],
+    key: 'attention', title: 'Transformer 层栈与注意力光束', subtitle: '嵌入、多头注意力、残差 LayerNorm、FFN 与下一词输出依次点亮；查询词向每个词发出真实权重光束，底部阶段时间线随 2D 实验同步。',
+    aria: '3D Transformer 层栈与注意力光束动态演示：查询词向其他词发出粗细不同的注意力光束，层块与阶段时间线随实验步骤点亮',
+    legend: [{ name: 'Query 查询词', css: '#ffc15e' }, { name: 'Key / Value', css: '#36e0c2' }, { name: '注意力权重', css: '#8fe8ff' }, { name: 'Transformer 层块', css: '#b694ff' }],
     accent: 0xffc15e, spin: 0.018,
   },
   {
@@ -542,22 +542,61 @@ export async function mountDeepLearningScene(container, idx = 0) {
 
   function buildAttention() {
     // v0.22.0：与 2D 注意力实验室共用同一份 5 词序列与真实 softmax 权重，支持分步联动高亮
+    // v0.23.0：增加 Transformer 层栈（Embedding / Multi-Head / Residual+LN / FFN / Residual+LN / Next Token）与阶段时间线
     const tokens = ATTENTION_TOKENS.slice();
     const N = tokens.length;
     const weights = tokens.map((_, q) => attentionWeights(q, false));
     let forcedQuery = null;
     let activeStep = 'free';
     let lastStep = 'free';
+    let trStep = '';
+    let trTopWord = '';
+    let trTopProb = 0;
+    const STEP_TO_PHASE = { embed: 0, input: 0, mha: 1, qkv: 1, scores: 1, softmax: 1, addnorm1: 2, ffn: 3, addnorm2: 4, next: 5, output: 5 };
+    let activePhase = -1;
+    const phaseEl = document.createElement('div');
+    phaseEl.className = 'dl3d-phasebar';
+    phaseEl.setAttribute('aria-label', 'Transformer 阶段时间线');
+    const phaseNames = ['嵌入', '多头注意力', '残差+LN', 'FFN', '残差+LN', '下一词'];
+    phaseEl.innerHTML = phaseNames.map((n, i) => `<span data-ph="${i}"><i>${i + 1}</i>${n}</span>`).join('');
+    container.appendChild(phaseEl);
+    const layerColors = [0x7fd8ff, 0x36e0c2, 0xffc15e, 0xb694ff];
+    const layerNames = ['嵌入', '多头注意力', '残差+LN', 'FFN', '残差+LN', '下一词'];
+    const layerGroup = new THREE.Group();
+    root.add(layerGroup);
+    const layerBlocks = layerNames.map((name, i) => {
+      const x = (i - (layerNames.length - 1) / 2) * 1.02;
+      const color = layerColors[i % layerColors.length];
+      const box = mesh(new THREE.BoxGeometry(0.86, 0.22, 0.1), new THREE.MeshStandardMaterial({
+        color, emissive: color, emissiveIntensity: 0.22, roughness: 0.32, metalness: 0.35,
+        transparent: true, opacity: 0.3, depthWrite: false,
+      }));
+      box.position.set(x, 1.62, -1.45);
+      layerGroup.add(box);
+      const frame = wire(new THREE.BoxGeometry(0.88, 0.24, 0.12), color, 0.5);
+      frame.position.copy(box.position); layerGroup.add(frame);
+      const marker = new THREE.Object3D(); marker.position.set(x, 1.92, -1.45); root.add(marker);
+      const anchor = addAnchor(layerNames[i], marker, 'dl3d-layer-tag');
+      return { box, frame, anchor, color: new THREE.Color(color), target: new THREE.Color(color), baseOpacity: 0.26 };
+    });
     const onAttentionSync = (ev) => {
       const d = (ev && ev.detail) || {};
       if (d.clear) {
-        forcedQuery = null; activeStep = 'free'; lastQ = -1; lastStep = '';
+        forcedQuery = null; activeStep = 'free'; lastQ = -1; lastStep = ''; trStep = ''; trTopWord = ''; activePhase = -1;
         return;
       }
       if (Number.isInteger(d.queryIdx) && d.queryIdx >= 0 && d.queryIdx < N) { forcedQuery = d.queryIdx; lastQ = -1; }
-      if (typeof d.step === 'string' && d.step) { activeStep = d.step; lastStep = ''; }
+      if (typeof d.step === 'string' && d.step) { activeStep = d.step; lastStep = ''; trStep = ''; activePhase = STEP_TO_PHASE[d.step] ?? -1; }
+    };
+    const onTransformerSync = (ev) => {
+      const d = (ev && ev.detail) || {};
+      if (Number.isInteger(d.queryIdx) && d.queryIdx >= 0 && d.queryIdx < N) { forcedQuery = d.queryIdx; lastQ = -1; }
+      if (typeof d.step === 'string' && d.step) { trStep = d.step; activeStep = d.step; lastStep = ''; activePhase = STEP_TO_PHASE[d.step] ?? -1; }
+      if (typeof d.topWord === 'string') trTopWord = d.topWord;
+      if (Number.isFinite(Number(d.topProb))) trTopProb = Number(d.topProb);
     };
     window.addEventListener('sf-attention-sync', onAttentionSync);
+    window.addEventListener('sf-transformer-sync', onTransformerSync);
     const pillars = tokens.map((tok, i) => {
       const x = (i - (N - 1) / 2) * 1.02;
       const z = 0.62 * Math.cos((i - (N - 1) / 2) * 0.34) - 0.6;
@@ -606,7 +645,7 @@ export async function mountDeepLearningScene(container, idx = 0) {
       update(t) {
         const q = forcedQuery != null ? forcedQuery : Math.floor(t / 3.0) % N;
         const stepMeta = ATTENTION_STEPS.find((st) => st.key === activeStep) || null;
-        const beamsVisible = !['input', 'qkv'].includes(activeStep);
+        const beamsVisible = !['input', 'qkv', 'embed', 'mha'].includes(activeStep);
         beamGroup.visible = beamsVisible;
         if (q !== lastQ || activeStep !== lastStep) {
           lastQ = q; lastStep = activeStep;
@@ -618,9 +657,29 @@ export async function mountDeepLearningScene(container, idx = 0) {
             p.anchor.el.classList.toggle('is-step-focus', activeStep === 'qkv');
           });
           const top = weights[q].map((w, j) => ({ j, w })).filter((x) => x.j !== q).sort((a, b) => b.w - a.w).slice(0, 3);
-          const prefix = stepMeta ? `${stepMeta.label} · ` : '';
-          setCaption(`${prefix}Query：${tokens[q]} → ${top.map((x) => `${tokens[x.j]} ${x.w.toFixed(2)}`).join(' · ')}`);
+          const phaseLabel = activePhase >= 0 ? phaseNames[activePhase] : (stepMeta ? stepMeta.label : '自由观察');
+          const prefix = `${phaseLabel} · `;
+          const tail = trStep === 'next' && trTopWord ? ` → 下一词「${trTopWord}」${Math.round(trTopProb * 100)}%` : '';
+          setCaption(`${prefix}Query：${tokens[q]} → ${top.map((x) => `${tokens[x.j]} ${x.w.toFixed(2)}`).join(' · ')}${tail}`);
         }
+        // v0.23.0：阶段时间线与 3D 层块高亮
+        if (phaseEl) {
+          [...phaseEl.children].forEach((el, i) => {
+            el.classList.toggle('active', i === activePhase);
+            el.classList.toggle('done', activePhase >= 0 && i < activePhase);
+          });
+        }
+        layerBlocks.forEach((b, i) => {
+          const on = i === activePhase || (activePhase < 0 && i === (stepMeta && stepMeta.key === 'output' ? 5 : 1));
+          b.target.setHex(on ? 0xfff4d6 : b.color.getHex());
+          b.box.material.color.lerp(b.target, 0.14);
+          b.box.material.emissive.copy(b.box.material.color);
+          b.box.material.emissiveIntensity = 0.22 + (on ? 0.72 + 0.18 * Math.sin(t * 3.2 + i) : 0);
+          b.box.material.opacity = on ? 0.86 : 0.28;
+          b.frame.material.opacity = on ? 0.95 : 0.36;
+          b.box.scale.setScalar(on ? 1.08 : 1);
+          b.anchor.el.classList.toggle('is-active', on);
+        });
         pillars.forEach((p, i) => {
           p.color.lerp(p.targetColor, 0.12);
           p.m.material.color.copy(p.color); p.m.material.emissive.copy(p.color);
@@ -643,6 +702,8 @@ export async function mountDeepLearningScene(container, idx = 0) {
       },
       dispose() {
         window.removeEventListener('sf-attention-sync', onAttentionSync);
+        window.removeEventListener('sf-transformer-sync', onTransformerSync);
+        try { phaseEl.remove(); } catch { /* ignore */ }
       },
     };
   }

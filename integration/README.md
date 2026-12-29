@@ -256,3 +256,14 @@ Docker 下不需要单独启动：`deploy/docker-compose.yml` 的 `core` profile
 - 自测：`web/builtin-courses.js` 深度学习 7 课 14 题新增 `optionFeedback`；`web/app.js` 答错显示按选项误解反馈、禁用错误选项、可重试/看完整解析，最终答对记入学习分析。
 - 注意力：`web/dl-attention.js` 共享 5 词 4 维教学向量与 QKV/缩放点积/Softmax/加权输出；`web/dl-viz.js` 五步步骤条 + 上一步/下一步/自动播放；`web/dl-scenes.js` 3D 光束与 2D 实验室通过 `sf-attention-sync` 联动。
 - 单测：`npm test` 运行 `test/*.test.js`（课程检索 7 + 学习记忆 3 + 课程反馈 2 = 12）。
+
+
+## v0.23.0 更新
+
+- 新增 `web/notebook-lab.js`（多单元格 Notebook）、`web/classroom-extras.js`（课堂白板 / 举手 / 知识竞赛）与 `server/src/knowledge-tracing.js`（BKT-Lite）、`mastery-path.js`、`course-blocks.js`。
+- 深度学习课程：第 4 课 CNN 手算 / ReLU / 最大池化钻取；第 5 课 Transformer 全链路（多头、残差+LayerNorm、FFN、下一词 logits 与温度/top-k/top-p 采样）与 3D 层块/阶段时间线；第 6 课多单元格 Notebook（沙箱运行 + 本地保存）；工具箱 MLP 训练场补双螺旋/双高斯、特征开关、L2、batch、测试集指标。
+- AI 导师：`/api/assistant/memory` 新增 `masteryPath` 与 `tracing`；AI 页展示掌握路径与知识追踪卡片；14 道深度学习自测题补渐进提示 `hints`。
+- 教师端：`#/teacher/course-editor` 课程块编辑器（5 类块、发布版本、版本历史与恢复），学员课时页展示已发布补充块。
+- 课堂互动：班级页「课堂互动」新增白板、举手、知识竞赛分区，支持深链 `?tab=interact&sec=whiteboard|competition|hand`。
+- 知识星图：工具栏新增力导向布局切换与知识点搜索聚焦。
+- 验收：service 单测 18/18；AI 引擎 12/12；生产 Playwright 59/59；详见 `docs/v023-superset-acceptance.md`。

@@ -39,6 +39,9 @@ const {
 } = require('./tutor');
 const { retrieveCourseContext } = require('./course-search');
 const { composeLearnerMemory, buildLearnerMemoryPrompt } = require('./learner-memory');
+const { composeKnowledgeTracing } = require('./knowledge-tracing');
+const { composeMasteryPath } = require('./mastery-path');
+const { normalizeCourseBlocks, BLOCK_TYPES } = require('./course-blocks');
 const HUB_VERSION = require('../package.json').version;
 const SCHEMA_VERSION = '1';
 const DEFAULT_SESSION_SECRET = 'studyflow-hub-local-secret-change-me';
@@ -580,6 +583,78 @@ async function ensureSchema() {
       updated_by INT NULL,
       updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·教师为班级配置的 AI 学习导师（v0.11.0）'`,
+    `CREATE TABLE IF NOT EXISTS integration_course_block (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      course_id VARCHAR(64) NOT NULL,
+      lesson_idx INT NOT NULL,
+      block_type VARCHAR(24) NOT NULL DEFAULT 'paragraph',
+      position INT NOT NULL DEFAULT 0,
+      content_json JSON NOT NULL,
+      updated_by INT NOT NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      KEY idx_course_lesson (course_id, lesson_idx),
+      KEY idx_updated_by (updated_by)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·教师课程补充块（v0.23.0，原创块结构）'`,
+    `CREATE TABLE IF NOT EXISTS integration_course_block_version (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      course_id VARCHAR(64) NOT NULL,
+      lesson_idx INT NOT NULL,
+      version_no INT NOT NULL,
+      blocks_json JSON NOT NULL,
+      note VARCHAR(200) NOT NULL DEFAULT '',
+      published TINYINT(1) NOT NULL DEFAULT 1,
+      created_by INT NOT NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      KEY idx_course_lesson_ver (course_id, lesson_idx, version_no),
+      KEY idx_created_by (created_by)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·教师课程块版本历史（v0.23.0）'`,
+    `CREATE TABLE IF NOT EXISTS integration_whiteboard (
+      class_id INT UNSIGNED NOT NULL PRIMARY KEY,
+      strokes_json MEDIUMTEXT NOT NULL,
+      updated_by INT NOT NULL,
+      updated_by_role VARCHAR(16) NOT NULL DEFAULT 'teacher',
+      updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·课堂共享白板（v0.23.0）'`,
+    `CREATE TABLE IF NOT EXISTS integration_hand_raise (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      class_id INT UNSIGNED NOT NULL,
+      user_id INT NOT NULL,
+      note VARCHAR(120) NOT NULL DEFAULT '',
+      status VARCHAR(16) NOT NULL DEFAULT 'raised' COMMENT 'raised / handled / lowered',
+      created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+      handled_by INT NULL,
+      handled_at DATETIME(3) NULL,
+      KEY idx_class_status (class_id, status),
+      KEY idx_user (user_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·课堂举手队列（v0.23.0）'`,
+    `CREATE TABLE IF NOT EXISTS integration_competition (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      class_id INT UNSIGNED NOT NULL,
+      teacher_id INT NOT NULL,
+      quiz_id INT UNSIGNED NOT NULL DEFAULT 0,
+      title VARCHAR(120) NOT NULL,
+      questions_json JSON NOT NULL,
+      question_count INT NOT NULL DEFAULT 0,
+      seconds_per_q INT NOT NULL DEFAULT 20,
+      status VARCHAR(16) NOT NULL DEFAULT 'open' COMMENT 'open / closed',
+      started_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+      ended_at DATETIME(3) NULL,
+      KEY idx_class (class_id),
+      KEY idx_teacher (teacher_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·课堂知识竞赛（v0.23.0）'`,
+    `CREATE TABLE IF NOT EXISTS integration_competition_answer (
+      competition_id INT UNSIGNED NOT NULL,
+      user_id INT NOT NULL,
+      question_idx INT NOT NULL,
+      option_idx INT NOT NULL,
+      correct TINYINT(1) NOT NULL DEFAULT 0,
+      elapsed_ms INT NOT NULL DEFAULT 0,
+      score INT NOT NULL DEFAULT 0,
+      answered_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+      PRIMARY KEY (competition_id, user_id, question_idx),
+      KEY idx_comp_user (competition_id, user_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·课堂知识竞赛作答（v0.23.0）'`,
     `CREATE TABLE IF NOT EXISTS integration_schema_meta (
       k VARCHAR(32) NOT NULL PRIMARY KEY,
       v VARCHAR(64) NOT NULL,
@@ -4452,10 +4527,371 @@ app.get('/api/teacher/users', auth('teacher'), async (req, res) => {
   res.json({ users: rows });
 });
 
+// ---------------------------------------------------------------------------
+// v0.23.0 课堂互动补齐：共享白板、举手队列、课堂知识竞赛（参考 BigBlueButton / ClassQuiz，原创实现）
+// ---------------------------------------------------------------------------
+async function assertClassAccess(classId, user) {
+  const cid = Number(classId);
+  if (!Number.isFinite(cid) || cid <= 0) return { ok: false, status: 400, msg: '班级参数不正确' };
+  const cls = await q1('SELECT * FROM integration_class WHERE id=?', [cid]);
+  if (!cls) return { ok: false, status: 404, msg: '班级不存在' };
+  if (user.role === 'teacher') {
+    if (cls.teacher_id !== user.uid) return { ok: false, status: 403, msg: '只能访问自己创建的班级' };
+    return { ok: true, cls, isTeacher: true };
+  }
+  const member = await q1('SELECT 1 AS ok FROM integration_class_member WHERE class_id=? AND user_id=?', [cid, user.uid]);
+  if (!member) return { ok: false, status: 403, msg: '你不在该班级中' };
+  return { ok: true, cls, isTeacher: false };
+}
+function sanitizeWhiteboardStrokes(raw) {
+  if (!Array.isArray(raw)) return { error: 'strokes 必须是数组', strokes: [] };
+  if (raw.length > 500) return { error: '白板笔画最多 500 条，请清空后再画', strokes: [] };
+  const strokes = [];
+  for (const st of raw) {
+    if (!st || typeof st !== 'object' || !Array.isArray(st.points)) continue;
+    const pts = [];
+    for (const pt of st.points.slice(0, 1200)) {
+      const x = Number(pt && pt[0] != null ? pt[0] : pt && pt.x);
+      const y = Number(pt && pt[1] != null ? pt[1] : pt && pt.y);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      pts.push([Math.round(Math.max(0, Math.min(1, x)) * 10000) / 10000, Math.round(Math.max(0, Math.min(1, y)) * 10000) / 10000]);
+    }
+    if (pts.length < 2) continue;
+    const color = /^#[0-9a-fA-F]{3,8}$/.test(String(st.color || '')) ? String(st.color) : '#0d9478';
+    const width = Math.max(1, Math.min(24, Math.round(Number(st.width) || 4)));
+    strokes.push({ points: pts, color, width });
+  }
+  return { error: '', strokes };
+}
+async function getWhiteboardState(classId) {
+  const row = await q1('SELECT * FROM integration_whiteboard WHERE class_id=?', [Number(classId)]);
+  let strokes = [];
+  if (row && row.strokes_json) { try { strokes = JSON.parse(row.strokes_json); } catch { strokes = []; } }
+  let updatedByName = '';
+  if (row && row.updated_by) {
+    const u = await q1('SELECT name FROM admin_users WHERE id=?', [row.updated_by]).catch(() => null);
+    updatedByName = u ? u.name || '' : '';
+  }
+  return { strokes: Array.isArray(strokes) ? strokes : [], updatedAt: row ? row.updated_at : null, updatedByRole: row ? row.updated_by_role : '', updatedByName };
+}
+async function listHandsForClass(classId, { status = 'raised', currentUserId = null } = {}) {
+  const rows = status === 'all'
+    ? await q(`SELECT h.*, u.name AS student_name FROM integration_hand_raise h JOIN users u ON u.id=h.user_id WHERE h.class_id=? ORDER BY h.status='raised' DESC, h.created_at DESC LIMIT 30`, [Number(classId)])
+    : await q(`SELECT h.*, u.name AS student_name FROM integration_hand_raise h JOIN users u ON u.id=h.user_id WHERE h.class_id=? AND h.status='raised' ORDER BY h.created_at`, [Number(classId)]);
+  return rows.map((r) => ({
+    id: r.id, userId: r.user_id, name: r.student_name || `学员${r.user_id}`, note: r.note || '',
+    status: r.status, createdAt: r.created_at, handledAt: r.handled_at || null,
+    mine: currentUserId != null && Number(r.user_id) === Number(currentUserId),
+  }));
+}
+function compQuestionSnapshot(q) {
+  if (!q || typeof q !== 'object') return null;
+  const options = Array.isArray(q.options) ? q.options.map((x) => String(x == null ? '' : x).slice(0, 300)).filter(Boolean) : [];
+  if (options.length < 2 || options.length > 8) return null;
+  const ans = Number(q.answer);
+  if (!Number.isInteger(ans) || ans < 0 || ans >= options.length) return null;
+  return {
+    q: String(q.q || q.stem || '未命名题目').slice(0, 600),
+    options,
+    answer: ans,
+    explain: String(q.explain || q.analysis || '').slice(0, 500),
+  };
+}
+async function competitionLeaderboard(compId) {
+  const rows = await q(
+    `SELECT a.user_id, u.name, COALESCE(SUM(a.score),0) AS total, COALESCE(SUM(a.correct),0) AS correct, COUNT(*) AS answered,
+            MIN(a.answered_at) AS first_at
+       FROM integration_competition_answer a JOIN users u ON u.id=a.user_id
+      WHERE a.competition_id=? GROUP BY a.user_id, u.name
+      ORDER BY total DESC, correct DESC, first_at ASC LIMIT 30`, [Number(compId)]);
+  return rows.map((r, i) => ({ rank: i + 1, userId: r.user_id, name: r.name || `学员${r.user_id}`, score: Number(r.total) || 0, correct: Number(r.correct) || 0, answered: Number(r.answered) || 0 }));
+}
+async function competitionSummary(row, { includeQuestions = false } = {}) {
+  if (!row) return null;
+  let questions = [];
+  try { questions = typeof row.questions_json === 'string' ? JSON.parse(row.questions_json) : (row.questions_json || []); } catch { questions = []; }
+  const count = Array.isArray(questions) ? questions.length : 0;
+  const startedMs = dbTimeMs(row.started_at) || Date.now();
+  // 数据库 DATETIME 按北京时间存储，dbTimeMs 已处理时区；当前服务器时间与 DB NOW 可能有几秒偏差
+  const nowMs = Date.now();
+  const totalMs = count * Number(row.seconds_per_q || 20) * 1000;
+  const elapsed = Math.max(0, nowMs - startedMs);
+  const currentIdx = count ? Math.min(count, Math.floor(elapsed / (Number(row.seconds_per_q || 20) * 1000))) : 0;
+  return {
+    id: row.id, classId: row.class_id, title: row.title, quizId: row.quiz_id,
+    status: row.status, secondsPerQ: Number(row.seconds_per_q) || 20, questionCount: count,
+    startedAt: row.started_at, endedAt: row.ended_at || null,
+    secondsLeftInQuestion: currentIdx < count ? Math.max(0, Math.ceil((Number(row.seconds_per_q || 20) * 1000 - (elapsed % (Number(row.seconds_per_q || 20) * 1000))) / 1000)) : 0,
+    currentIdx, finished: currentIdx >= count,
+    totalDurationSec: count * (Number(row.seconds_per_q) || 20),
+    leaderboard: await competitionLeaderboard(row.id),
+    questions: includeQuestions ? questions.map((q, i) => ({ idx: i, q: q.q, options: q.options })) : undefined,
+  };
+}
+
+// ---- 课堂共享白板 ----
+app.get('/api/classes/:id/whiteboard', auth(), async (req, res) => {
+  const access = await assertClassAccess(req.params.id, req.user);
+  if (!access.ok) return res.status(access.status).json({ error: access.msg });
+  const state = await getWhiteboardState(access.cls.id);
+  res.json({ classId: access.cls.id, ...state, canEdit: true });
+});
+app.put('/api/classes/:id/whiteboard', auth(), async (req, res) => {
+  const access = await assertClassAccess(req.params.id, req.user);
+  if (!access.ok) return res.status(access.status).json({ error: access.msg });
+  const clean = sanitizeWhiteboardStrokes(req.body && req.body.strokes);
+  if (clean.error) return res.status(400).json({ error: clean.error });
+  await q(
+    `INSERT INTO integration_whiteboard (class_id, strokes_json, updated_by, updated_by_role) VALUES (?,?,?,?)
+     ON DUPLICATE KEY UPDATE strokes_json=VALUES(strokes_json), updated_by=VALUES(updated_by), updated_by_role=VALUES(updated_by_role)`,
+    [access.cls.id, JSON.stringify(clean.strokes), req.user.uid, req.user.role]);
+  const state = await getWhiteboardState(access.cls.id);
+  res.json({ ok: true, ...state, message: `白板已保存（${clean.strokes.length} 条笔画）` });
+});
+
+// ---- 课堂举手队列 ----
+app.get('/api/classes/:id/hands', auth(), async (req, res) => {
+  const access = await assertClassAccess(req.params.id, req.user);
+  if (!access.ok) return res.status(access.status).json({ error: access.msg });
+  const status = req.query.status === 'all' ? 'all' : 'raised';
+  // 教师 id 与学员 id 来自不同账号体系，不能直接按数字比较「我」；只有学员视角才传 currentUserId
+  const viewerId = req.user.role === 'student' ? req.user.uid : null;
+  const hands = await listHandsForClass(access.cls.id, { status, currentUserId: viewerId });
+  res.json({ classId: access.cls.id, hands, myRaised: viewerId != null && hands.some((h) => h.mine && h.status === 'raised') });
+});
+app.post('/api/student/classes/:id/hands', auth('student'), async (req, res) => {
+  const access = await assertClassAccess(req.params.id, req.user);
+  if (!access.ok) return res.status(access.status).json({ error: access.msg });
+  const note = String((req.body && req.body.note) || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  const existing = await q1("SELECT * FROM integration_hand_raise WHERE class_id=? AND user_id=? AND status='raised' ORDER BY id DESC LIMIT 1", [access.cls.id, req.user.uid]);
+  if (existing) {
+    await q('UPDATE integration_hand_raise SET note=? WHERE id=?', [note || existing.note, existing.id]);
+  } else {
+    await q("INSERT INTO integration_hand_raise (class_id, user_id, note, status) VALUES (?,?,?,'raised')", [access.cls.id, req.user.uid, note]);
+  }
+  await addEvent({ userId: req.user.uid, role: 'student', classId: access.cls.id, eventType: 'hand_raise', payload: { note } });
+  res.json({ ok: true, myRaised: true, hands: await listHandsForClass(access.cls.id, { currentUserId: req.user.uid }), message: '已举手，等待老师回应' });
+});
+app.post('/api/student/classes/:id/hands/lower', auth('student'), async (req, res) => {
+  const access = await assertClassAccess(req.params.id, req.user);
+  if (!access.ok) return res.status(access.status).json({ error: access.msg });
+  await q("UPDATE integration_hand_raise SET status='lowered', handled_at=NOW() WHERE class_id=? AND user_id=? AND status='raised'", [access.cls.id, req.user.uid]);
+  res.json({ ok: true, myRaised: false, hands: await listHandsForClass(access.cls.id, { currentUserId: req.user.uid }) });
+});
+app.post('/api/teacher/classes/:id/hands/:handId/handle', auth('teacher'), async (req, res) => {
+  const access = await assertClassAccess(req.params.id, req.user);
+  if (!access.ok) return res.status(access.status).json({ error: access.msg });
+  const hand = await q1('SELECT * FROM integration_hand_raise WHERE id=? AND class_id=?', [Number(req.params.handId), access.cls.id]);
+  if (!hand) return res.status(404).json({ error: '举手记录不存在' });
+  await q("UPDATE integration_hand_raise SET status='handled', handled_by=?, handled_at=NOW() WHERE id=?", [req.user.uid, hand.id]);
+  res.json({ ok: true, hands: await listHandsForClass(access.cls.id), message: '已回应这位学员的举手' });
+});
+
+// ---- 课堂知识竞赛（ClassQuiz 式倒计时 + 速度计分 + 实时排行榜） ----
+app.post('/api/teacher/classes/:id/competitions', auth('teacher'), async (req, res) => {
+  const access = await assertClassAccess(req.params.id, req.user);
+  if (!access.ok) return res.status(access.status).json({ error: access.msg });
+  const quizId = Number(req.body && req.body.quizId);
+  const quizRow = await q1('SELECT * FROM integration_quiz WHERE id=? AND class_id=?', [quizId, access.cls.id]);
+  if (!quizRow) return res.status(400).json({ error: '请选择本班的随堂测验' });
+  let rawQuestions = [];
+  try { rawQuestions = typeof quizRow.questions === 'string' ? JSON.parse(quizRow.questions) : (quizRow.questions || []); } catch { rawQuestions = []; }
+  const questions = (Array.isArray(rawQuestions) ? rawQuestions : []).map(compQuestionSnapshot).filter(Boolean).slice(0, 12);
+  if (!questions.length) return res.status(400).json({ error: '该测验没有可用于竞赛的单选题目（竞赛只支持单选/判断类题目）' });
+  const secondsPerQ = Math.max(10, Math.min(60, Math.round(Number(req.body && req.body.secondsPerQ) || 20)));
+  const title = String((req.body && req.body.title) || `知识竞赛 · ${quizRow.title}`).replace(/\s+/g, ' ').trim().slice(0, 120) || '课堂知识竞赛';
+  await q("UPDATE integration_competition SET status='closed', ended_at=NOW() WHERE class_id=? AND status='open'", [access.cls.id]);
+  const r = await q(
+    "INSERT INTO integration_competition (class_id, teacher_id, quiz_id, title, questions_json, question_count, seconds_per_q, status) VALUES (?,?,?,?,?,?,?,'open')",
+    [access.cls.id, req.user.uid, quizId, title, JSON.stringify(questions), questions.length, secondsPerQ]);
+  const row = await q1('SELECT * FROM integration_competition WHERE id=?', [r.insertId]);
+  await addEvent({ userId: req.user.uid, role: 'teacher', classId: access.cls.id, eventType: 'competition_create', payload: { competitionId: r.insertId, title, questionCount: questions.length, secondsPerQ } });
+  res.json({ ok: true, competition: await competitionSummary(row), message: `竞赛「${title}」已开始（${questions.length} 题，每题 ${secondsPerQ} 秒）` });
+});
+app.get('/api/teacher/classes/:id/competitions', auth('teacher'), async (req, res) => {
+  const access = await assertClassAccess(req.params.id, req.user);
+  if (!access.ok) return res.status(access.status).json({ error: access.msg });
+  const rows = await q('SELECT * FROM integration_competition WHERE class_id=? ORDER BY id DESC LIMIT 6', [access.cls.id]);
+  const competitions = [];
+  for (const row of rows) competitions.push(await competitionSummary(row));
+  res.json({ classId: access.cls.id, competitions });
+});
+app.get('/api/student/classes/:id/competition', auth('student'), async (req, res) => {
+  const access = await assertClassAccess(req.params.id, req.user);
+  if (!access.ok) return res.status(access.status).json({ error: access.msg });
+  const row = await q1("SELECT * FROM integration_competition WHERE class_id=? AND status='open' ORDER BY id DESC LIMIT 1", [access.cls.id]);
+  if (!row) return res.json({ competition: null });
+  const comp = await competitionSummary(row, { includeQuestions: true });
+  const myAnswers = await q('SELECT question_idx, option_idx, correct, elapsed_ms, score FROM integration_competition_answer WHERE competition_id=? AND user_id=? ORDER BY question_idx', [row.id, req.user.uid]);
+  comp.myAnswers = myAnswers.map((a) => ({ questionIdx: a.question_idx, optionIdx: a.option_idx, correct: !!Number(a.correct), elapsedMs: a.elapsed_ms, score: a.score }));
+  comp.myTotal = comp.myAnswers.reduce((s, a) => s + Number(a.score || 0), 0);
+  comp.myUserId = req.user.uid;
+  res.json({ competition: comp });
+});
+app.post('/api/student/classes/:id/competitions/:cid/answer', auth('student'), async (req, res) => {
+  const access = await assertClassAccess(req.params.id, req.user);
+  if (!access.ok) return res.status(access.status).json({ error: access.msg });
+  const row = await q1('SELECT * FROM integration_competition WHERE id=? AND class_id=?', [Number(req.params.cid), access.cls.id]);
+  if (!row) return res.status(404).json({ error: '竞赛不存在' });
+  if (row.status !== 'open') return res.status(400).json({ error: '竞赛已结束' });
+  let questions = [];
+  try { questions = typeof row.questions_json === 'string' ? JSON.parse(row.questions_json) : (row.questions_json || []); } catch { questions = []; }
+  const qIdx = Number(req.body && req.body.questionIdx);
+  const optionIdx = Number(req.body && req.body.optionIdx);
+  if (!Number.isInteger(qIdx) || qIdx < 0 || qIdx >= questions.length) return res.status(400).json({ error: '题号不正确' });
+  const quizQuestion = questions[qIdx];
+  if (!Number.isInteger(optionIdx) || optionIdx < 0 || optionIdx >= quizQuestion.options.length) return res.status(400).json({ error: '选项不正确' });
+  const existing = await q1('SELECT * FROM integration_competition_answer WHERE competition_id=? AND user_id=? AND question_idx=?', [row.id, req.user.uid, qIdx]);
+  if (existing) return res.json({ ok: true, already: true, correct: !!Number(existing.correct), score: existing.score, optionIdx: existing.option_idx, answer: quizQuestion.answer, explain: quizQuestion.explain || '', alreadyAnswered: true });
+  const sec = Number(row.seconds_per_q) || 20;
+  const startedMs = dbTimeMs(row.started_at) || Date.now();
+  const nowMs = Date.now();
+  const qStart = startedMs + qIdx * sec * 1000;
+  const qEnd = qStart + sec * 1000;
+  if (nowMs < qStart - 1500) return res.status(400).json({ error: '这道题还没有开始' });
+  if (nowMs > qEnd + 1500) return res.status(400).json({ error: '这道题的作答时间已结束' });
+  const elapsedMs = Math.max(0, Math.min(sec * 1000, nowMs - qStart));
+  const correct = optionIdx === Number(quizQuestion.answer);
+  const score = correct ? 100 + Math.round(50 * (1 - elapsedMs / (sec * 1000))) : 0;
+  try {
+    await q(
+      'INSERT INTO integration_competition_answer (competition_id, user_id, question_idx, option_idx, correct, elapsed_ms, score) VALUES (?,?,?,?,?,?,?)',
+      [row.id, req.user.uid, qIdx, optionIdx, correct ? 1 : 0, elapsedMs, score]);
+  } catch (e) {
+    const dup = await q1('SELECT * FROM integration_competition_answer WHERE competition_id=? AND user_id=? AND question_idx=?', [row.id, req.user.uid, qIdx]);
+    if (dup) return res.json({ ok: true, already: true, correct: !!Number(dup.correct), score: dup.score, optionIdx: dup.option_idx, answer: quizQuestion.answer, explain: quizQuestion.explain || '', alreadyAnswered: true });
+    throw e;
+  }
+  const lb = await competitionLeaderboard(row.id);
+  const total = await q1('SELECT COALESCE(SUM(score),0) AS total FROM integration_competition_answer WHERE competition_id=? AND user_id=?', [row.id, req.user.uid]);
+  res.json({ ok: true, correct, score, elapsedMs, answer: quizQuestion.answer, explain: quizQuestion.explain || '', totalScore: Number(total && total.total) || 0, leaderboard: lb });
+});
+app.post('/api/teacher/competitions/:id/close', auth('teacher'), async (req, res) => {
+  const rid = Number(req.params.id);
+  const row = await q1('SELECT * FROM integration_competition WHERE id=?', [rid]);
+  if (!row) return res.status(404).json({ error: '竞赛不存在' });
+  const access = await assertClassAccess(row.class_id, req.user);
+  if (!access.ok) return res.status(access.status).json({ error: access.msg });
+  await q("UPDATE integration_competition SET status='closed', ended_at=NOW() WHERE id=?", [rid]);
+  const fresh = await q1('SELECT * FROM integration_competition WHERE id=?', [rid]);
+  res.json({ ok: true, competition: await competitionSummary(fresh), message: '竞赛已结束，排行榜已保留' });
+});
+
 app.get('/api/teacher/courses', auth('teacher'), async (req, res) => {
   const rows = await q('SELECT id, title, short_desc, thumb, class_hour, is_required FROM courses WHERE deleted_at IS NULL ORDER BY id');
   for (const c of rows) c.hours = await getCourseHours(c.id, null);
   res.json({ courses: rows });
+});
+
+// ---------------------------------------------------------------------------
+// v0.23.0 教师课程块编辑器与版本历史（参考 LearnHouse 的块式课程，原创实现）
+// ---------------------------------------------------------------------------
+function validateCourseLesson(courseId, lessonIdx) {
+  const course = getCourse(courseId);
+  if (!course) return { error: '课程不存在' };
+  const idx = Number(lessonIdx);
+  const lessons = Array.isArray(course.lessons) ? course.lessons : [];
+  if (!Number.isInteger(idx) || idx < 0 || idx >= lessons.length) return { error: '课时不存在' };
+  return { course, lessonIdx: idx, lesson: lessons[idx] };
+}
+function parseBlockContent(row) {
+  let content = {};
+  try { content = typeof row.content_json === 'string' ? JSON.parse(row.content_json) : (row.content_json || {}); } catch { content = {}; }
+  return { ...content, id: content.id || `b${row.id}`, type: row.block_type };
+}
+async function listCourseBlocks(courseId, lessonIdx) {
+  const rows = await q(
+    'SELECT id, block_type, position, content_json FROM integration_course_block WHERE course_id=? AND lesson_idx=? ORDER BY position, id',
+    [String(courseId), Number(lessonIdx)]);
+  return rows.map(parseBlockContent);
+}
+async function listCourseBlockVersions(courseId, lessonIdx) {
+  const rows = await q(
+    `SELECT v.id, v.version_no, v.note, v.published, v.created_by, v.created_at, u.name AS created_by_name
+       FROM integration_course_block_version v LEFT JOIN admin_users u ON u.id=v.created_by
+      WHERE v.course_id=? AND v.lesson_idx=? ORDER BY v.version_no DESC LIMIT 20`,
+    [String(courseId), Number(lessonIdx)]);
+  return rows.map((r) => ({
+    id: r.id, versionNo: r.version_no, note: r.note || '', published: !!Number(r.published),
+    createdBy: r.created_by, createdByName: r.created_by_name || '', createdAt: r.created_at,
+  }));
+}
+
+app.get('/api/teacher/course-blocks/:courseId/:lessonIdx', auth('teacher'), async (req, res) => {
+  const checked = validateCourseLesson(req.params.courseId, req.params.lessonIdx);
+  if (checked.error) return res.status(400).json({ error: checked.error });
+  const blocks = await listCourseBlocks(checked.course.id, checked.lessonIdx);
+  const versions = await listCourseBlockVersions(checked.course.id, checked.lessonIdx);
+  res.json({
+    course: { id: checked.course.id, title: checked.course.title },
+    lesson: { idx: checked.lessonIdx, title: checked.lesson.title, number: checked.lessonIdx + 1, total: checked.course.lessons.length },
+    blockTypes: BLOCK_TYPES,
+    blocks, versions,
+  });
+});
+
+app.put('/api/teacher/course-blocks/:courseId/:lessonIdx', auth('teacher'), async (req, res) => {
+  const checked = validateCourseLesson(req.params.courseId, req.params.lessonIdx);
+  if (checked.error) return res.status(400).json({ error: checked.error });
+  const normalized = normalizeCourseBlocks(req.body && req.body.blocks);
+  if (normalized.error) return res.status(400).json({ error: normalized.error });
+  const note = String((req.body && req.body.note) || '').replace(/\s+/g, ' ').trim().slice(0, 200) || `发布 ${normalized.blocks.length} 个课程块`;
+  const courseId = checked.course.id, lessonIdx = checked.lessonIdx;
+  await q('DELETE FROM integration_course_block WHERE course_id=? AND lesson_idx=?', [courseId, lessonIdx]);
+  for (let i = 0; i < normalized.blocks.length; i++) {
+    const b = normalized.blocks[i];
+    await q(
+      'INSERT INTO integration_course_block (course_id, lesson_idx, block_type, position, content_json, updated_by) VALUES (?,?,?,?,?,?)',
+      [courseId, lessonIdx, b.type, i, JSON.stringify(b), req.user.uid]);
+  }
+  const last = await q1('SELECT COALESCE(MAX(version_no),0) AS v FROM integration_course_block_version WHERE course_id=? AND lesson_idx=?', [courseId, lessonIdx]);
+  const versionNo = Number(last && last.v || 0) + 1;
+  const vr = await q(
+    'INSERT INTO integration_course_block_version (course_id, lesson_idx, version_no, blocks_json, note, published, created_by) VALUES (?,?,?,?,?,1,?)',
+    [courseId, lessonIdx, versionNo, JSON.stringify(normalized.blocks), note, req.user.uid]);
+  await addEvent({ userId: req.user.uid, role: 'teacher', eventType: 'course_blocks_publish', payload: { courseId, lessonIdx, versionNo, blockCount: normalized.blocks.length } });
+  const blocks = await listCourseBlocks(courseId, lessonIdx);
+  const versions = await listCourseBlockVersions(courseId, lessonIdx);
+  res.json({ ok: true, versionNo, blocks, versions, message: `已发布第 ${versionNo} 版（${blocks.length} 个课程块）` });
+});
+
+app.post('/api/teacher/course-blocks/:courseId/:lessonIdx/versions/:versionId/restore', auth('teacher'), async (req, res) => {
+  const checked = validateCourseLesson(req.params.courseId, req.params.lessonIdx);
+  if (checked.error) return res.status(400).json({ error: checked.error });
+  const courseId = checked.course.id, lessonIdx = checked.lessonIdx;
+  const vrow = await q1(
+    'SELECT * FROM integration_course_block_version WHERE id=? AND course_id=? AND lesson_idx=?',
+    [Number(req.params.versionId), courseId, lessonIdx]);
+  if (!vrow) return res.status(404).json({ error: '版本不存在' });
+  let blocksRaw = [];
+  try { blocksRaw = typeof vrow.blocks_json === 'string' ? JSON.parse(vrow.blocks_json) : (vrow.blocks_json || []); } catch { blocksRaw = []; }
+  const normalized = normalizeCourseBlocks(blocksRaw);
+  if (normalized.error) return res.status(400).json({ error: normalized.error });
+  await q('DELETE FROM integration_course_block WHERE course_id=? AND lesson_idx=?', [courseId, lessonIdx]);
+  for (let i = 0; i < normalized.blocks.length; i++) {
+    const b = normalized.blocks[i];
+    await q(
+      'INSERT INTO integration_course_block (course_id, lesson_idx, block_type, position, content_json, updated_by) VALUES (?,?,?,?,?,?)',
+      [courseId, lessonIdx, b.type, i, JSON.stringify(b), req.user.uid]);
+  }
+  const last = await q1('SELECT COALESCE(MAX(version_no),0) AS v FROM integration_course_block_version WHERE course_id=? AND lesson_idx=?', [courseId, lessonIdx]);
+  const versionNo = Number(last && last.v || 0) + 1;
+  await q(
+    'INSERT INTO integration_course_block_version (course_id, lesson_idx, version_no, blocks_json, note, published, created_by) VALUES (?,?,?,?,?,1,?)',
+    [courseId, lessonIdx, versionNo, JSON.stringify(normalized.blocks), `恢复自 v${vrow.version_no}`, req.user.uid]);
+  const blocks = await listCourseBlocks(courseId, lessonIdx);
+  const versions = await listCourseBlockVersions(courseId, lessonIdx);
+  res.json({ ok: true, versionNo, blocks, versions, message: `已恢复 v${vrow.version_no} 的内容并发布为 v${versionNo}` });
+});
+
+app.get('/api/learn/course-blocks/:courseId/:lessonIdx', async (req, res) => {
+  const checked = validateCourseLesson(req.params.courseId, req.params.lessonIdx);
+  if (checked.error) return res.status(400).json({ error: checked.error });
+  const blocks = await listCourseBlocks(checked.course.id, checked.lessonIdx);
+  const lastVersion = await q1(
+    'SELECT version_no, created_at FROM integration_course_block_version WHERE course_id=? AND lesson_idx=? ORDER BY version_no DESC LIMIT 1',
+    [checked.course.id, checked.lessonIdx]);
+  res.json({ blocks, versionNo: lastVersion ? Number(lastVersion.version_no) : 0 });
 });
 
 app.post('/api/teacher/classes', auth('teacher'), async (req, res) => {
@@ -7054,6 +7490,22 @@ async function buildLearnerMemoryForStudent(user, requestedClassId, opts = {}) {
   ]);
   const kpRows = summarizeKpSamples(samples);
   const configOut = scope.config ? tutorConfigOut(scope.config) : null;
+  // v0.23.0：知识追踪（BKT-Lite）+ 掌握路径（先修检查 / 间隔复习 / 模块综合 / 证据类型）
+  const allKps = scope.snapshot && Array.isArray(scope.snapshot.nodes) ? scope.snapshot.nodes.map((n) => n.name) : [];
+  const tracing = composeKnowledgeTracing({ samples, allKps, now: new Date() });
+  const lastAttemptAtByName = {};
+  for (const smp of samples) {
+    if (!smp || !smp.name || !smp.ts) continue;
+    const prev = lastAttemptAtByName[smp.name] || 0;
+    if (Number(smp.ts) > prev) lastAttemptAtByName[smp.name] = Number(smp.ts);
+  }
+  const masteryPath = composeMasteryPath({
+    snapshot: scope.snapshot,
+    knowledgePoints: kpRows,
+    tracing,
+    lastAttemptAtByName,
+    now: new Date(),
+  });
   const memory = composeLearnerMemory({
     course: scope.course ? { id: scope.course.id, title: scope.course.title } : { id: DEFAULT_COURSE_ID, title: '课程' },
     className: scope.cls ? scope.cls.name : '',
@@ -7063,6 +7515,8 @@ async function buildLearnerMemoryForStudent(user, requestedClassId, opts = {}) {
     wrongBook,
     knowledgePoints: kpRows,
     tutorConfig: configOut ? { guidanceLabel: configOut.guidanceLabel, persona: configOut.persona } : null,
+    tracing,
+    masteryPath,
   });
   learnerMemoryCache.set(key, { at: Date.now(), data: memory });
   if (learnerMemoryCache.size > 500) {
@@ -7268,6 +7722,56 @@ app.get('/api/assistant/memory', auth(), async (req, res) => {
   }
   const memory = await buildLearnerMemoryForStudent(req.user, req.query.classId || null, { force: refresh });
   res.json({ memory });
+});
+
+// v0.23.0 知识追踪（BKT-Lite）与掌握路径 API
+app.get('/api/student/knowledge-tracing', auth('student'), async (req, res) => {
+  const samples = await collectKpSamples({ studentUid: req.user.uid });
+  const allKps = (() => {
+    try {
+      const c = getCourse(DEFAULT_COURSE_ID);
+      const snap = computeTutorSnapshot(c, null);
+      return snap ? snap.nodes.map((n) => n.name) : [];
+    } catch { return []; }
+  })();
+  res.json({ tracing: composeKnowledgeTracing({ samples, allKps, now: new Date() }) });
+});
+
+app.get('/api/student/mastery-path', auth('student'), async (req, res) => {
+  const scope = await resolveStudentTutorScope(req.user, req.query.classId || null);
+  const [wrongBook, samples] = await Promise.all([
+    buildStudentWrongBook(req.user.uid),
+    collectKpSamples({ studentUid: req.user.uid }),
+  ]);
+  const kpRows = summarizeKpSamples(samples);
+  const allKps = scope.snapshot && Array.isArray(scope.snapshot.nodes) ? scope.snapshot.nodes.map((n) => n.name) : [];
+  const tracing = composeKnowledgeTracing({ samples, allKps, now: new Date() });
+  const lastAttemptAtByName = {};
+  for (const smp of samples) {
+    if (!smp || !smp.name || !smp.ts) continue;
+    if (Number(smp.ts) > (lastAttemptAtByName[smp.name] || 0)) lastAttemptAtByName[smp.name] = Number(smp.ts);
+  }
+  const masteryPath = composeMasteryPath({ snapshot: scope.snapshot, knowledgePoints: kpRows, tracing, lastAttemptAtByName, now: new Date() });
+  res.json({ masteryPath, tracing, wrongBook: { pending: wrongBook.summary?.pending || 0 } });
+});
+
+app.get('/api/teacher/classes/:id/knowledge-tracing', auth('teacher'), async (req, res) => {
+  const classId = Number(req.params.id);
+  const own = await classOwnedBy(classId, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  const sid = Number(req.query.studentUid || 0);
+  if (sid) {
+    const member = await q1('SELECT 1 AS ok FROM integration_class_member WHERE class_id=? AND user_id=?', [classId, sid]);
+    if (!member) return res.status(404).json({ error: '该学员不在这个班级中' });
+  }
+  const samples = await collectKpSamples(sid ? { classId, studentUid: sid } : { classId });
+  let allKps = [];
+  try {
+    const config = await loadClassTutorConfig(classId);
+    const snap = computeTutorSnapshot(getCourse(config.courseId), null);
+    allKps = snap ? snap.nodes.map((n) => n.name) : [];
+  } catch { allKps = []; }
+  res.json({ tracing: composeKnowledgeTracing({ samples, allKps, now: new Date() }), scope: { classId, studentUid: sid || null } });
 });
 
 app.get('/api/teacher/classes/:id/ai-config', auth('teacher'), async (req, res) => {

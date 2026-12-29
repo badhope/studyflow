@@ -179,7 +179,7 @@ export async function mountTutorConstellation(container, opts = {}) {
   let width = 0, height = 0;
   const START_YAW = -0.34, START_PITCH = 0.10;
   const MIN_ZOOM = 0.72, MAX_ZOOM = 1.9;
-  const orbitTarget = new THREE.Vector3(0, 0, 0);
+  let orbitTarget = new THREE.Vector3(0, 0, 0);
   let baseDistance = 10.4;
   let autoRotate = !reducedMotion;
   let orbit = null;
@@ -261,7 +261,7 @@ export async function mountTutorConstellation(container, opts = {}) {
     ring.position.copy(basePos);
     root.add(ring);
 
-    const vis = { node, mesh: core, group, core, coreInner: model.inner, halo, ring, basePos, r, state, phase: (hashId(node.id) % 628) / 100, baseEmissive: core.material.emissiveIntensity, model, pick: model.pick, shapeLabel: model.label };
+    const vis = { node, mesh: core, group, core, coreInner: model.inner, halo, ring, basePos, starPos: basePos.clone(), r, state, phase: (hashId(node.id) % 628) / 100, baseEmissive: core.material.emissiveIntensity, model, pick: model.pick, shapeLabel: model.label };
     nodeVisuals.push(vis);
     nodeMap.set(node.id, vis);
     pickMeshes.push(model.pick);
@@ -285,7 +285,7 @@ export async function mountTutorConstellation(container, opts = {}) {
     const pulse = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color: 0x83f0da, transparent: true, opacity: 0.88, depthWrite: false, blending: THREE.AdditiveBlending }));
     pulse.scale.setScalar(0.18 + (idx % 3) * 0.028);
     root.add(pulse);
-    edgeVisuals.push({ a, b, curve, mat, pulse, seed: (idx * 0.37) % 1, speed: 0.055 + (idx % 5) * 0.016, baseColor: 0x46c8b2 });
+    edgeVisuals.push({ a, b, curve, tube, mat, pulse, seed: (idx * 0.37) % 1, speed: 0.055 + (idx % 5) * 0.016, baseColor: 0x46c8b2 });
   });
 
   // ---------- 星盘轨道环（虚线观测仪器感） ----------
@@ -431,7 +431,101 @@ export async function mountTutorConstellation(container, opts = {}) {
   }
   function resetView() {
     if (!orbit) return;
+    orbitTarget.set(0, 0, 0);
+    orbit.target.copy(orbitTarget);
     withoutDamping(() => { setOrbitView(START_YAW, START_PITCH, 1); orbit.update(); });
+  }
+  // v0.23.0：星盘 / 力导向布局切换与节点聚焦（参考 3d-force-graph 的 force layout / focus）
+  let layoutMode = 'spiral';
+  function rebuildEdges() {
+    edgeVisuals.forEach((ev, idx) => {
+      const va = nodeMap.get(ev.a), vb = nodeMap.get(ev.b);
+      if (!va || !vb) return;
+      const pa = va.basePos, pb = vb.basePos;
+      const dir = pb.clone().sub(pa);
+      const mid = pa.clone().add(pb).multiplyScalar(0.5);
+      const side = new THREE.Vector3(-dir.z, 0, dir.x).normalize();
+      if (side.lengthSq() < 0.01) side.set(0, 1, 0);
+      mid.add(side.multiplyScalar(0.42 * Math.sin(idx * 1.9 + 0.5)));
+      mid.y += 0.16 * Math.cos(idx * 1.3 + 0.4);
+      const curve = new THREE.QuadraticBezierCurve3(pa.clone(), mid, pb.clone());
+      ev.curve = curve;
+      try { ev.tube.geometry.dispose(); ev.tube.geometry = new THREE.TubeGeometry(curve, 24, 0.016, 5, false); } catch { /* ignore */ }
+    });
+  }
+  function computeForcePositions() {
+    const ids = nodeVisuals.map((v) => v.node.id);
+    const N = ids.length;
+    const idx = new Map(ids.map((id, i) => [id, i]));
+    const P = ids.map((id, i) => {
+      const base = nodeVisuals[i].starPos;
+      const rnd = seededRandom(`force-${hashId(id)}`);
+      return new THREE.Vector3(base.x * 0.55 + (rnd() - 0.5) * 0.8, base.y * 0.45 + (rnd() - 0.5) * 0.6, base.z * 0.55 + (rnd() - 0.5) * 0.8);
+    });
+    const edgePairs = edgeVisuals.map((e) => [idx.get(e.a), idx.get(e.b)]).filter(([a, b]) => a != null && b != null);
+    for (let iter = 0; iter < 220; iter++) {
+      const F = P.map(() => new THREE.Vector3());
+      for (let i = 0; i < N; i++) {
+        for (let j = i + 1; j < N; j++) {
+          const d = P[i].clone().sub(P[j]);
+          const dist2 = Math.max(0.12, d.lengthSq());
+          const rep = 0.62 / dist2;
+          d.normalize().multiplyScalar(rep);
+          F[i].add(d); F[j].sub(d);
+        }
+      }
+      for (const [a, b] of edgePairs) {
+        const d = P[b].clone().sub(P[a]);
+        const dist = Math.max(0.05, d.length());
+        const spring = 0.065 * (dist - 1.75);
+        d.normalize().multiplyScalar(spring);
+        F[a].add(d); F[b].sub(d);
+      }
+      for (let i = 0; i < N; i++) {
+        F[i].addScaledVector(P[i], -0.018);
+        F[i].y += -P[i].y * 0.025;
+        if (F[i].length() > 0.35) F[i].setLength(0.35);
+        P[i].add(F[i]);
+        P[i].x = clamp(P[i].x, -3.8, 3.8);
+        P[i].y = clamp(P[i].y, -2.8, 2.8);
+        P[i].z = clamp(P[i].z, -3.8, 3.8);
+      }
+    }
+    const out = new Map();
+    ids.forEach((id, i) => out.set(id, P[i]));
+    return out;
+  }
+  function setLayout(mode) {
+    const next = mode === 'force' ? 'force' : 'spiral';
+    if (next === layoutMode) return layoutMode;
+    const forced = next === 'force' ? computeForcePositions() : null;
+    for (const vis of nodeVisuals) {
+      const p = next === 'force' ? forced.get(vis.node.id) : vis.starPos;
+      if (p) vis.basePos.copy(p);
+    }
+    rebuildEdges();
+    layoutMode = next;
+    if (typeof opts.onLayout === 'function') { try { opts.onLayout(layoutMode); } catch { /* ignore */ } }
+    return layoutMode;
+  }
+  function focusNode(id) {
+    if (!id || !nodeMap.has(id) || !orbit) return false;
+    select(id);
+    if (typeof opts.onSelect === 'function') { try { opts.onSelect(id); } catch { /* ignore */ } }
+    const vis = nodeMap.get(id);
+    const target = vis ? vis.basePos : orbitTarget;
+    orbitTarget = (target && target.isVector3) ? target.clone() : new THREE.Vector3(0, 0, 0);
+    orbit.target.copy(orbitTarget);
+    withoutDamping(() => {
+      const st = orbitState();
+      const r = 6.0;
+      const phi = clamp(Math.PI / 2 - 0.24, Math.PI / 2 - 0.85, Math.PI / 2 + 0.85);
+      const theta = -st.yaw;
+      camera.position.set(orbitTarget.x + r * Math.sin(phi) * Math.sin(theta), orbitTarget.y + r * Math.cos(phi), orbitTarget.z + r * Math.sin(phi) * Math.cos(theta));
+      camera.lookAt(orbitTarget);
+      orbit.update();
+    });
+    return true;
   }
   function zoomBy(f) {
     if (!orbit) return;
@@ -627,6 +721,12 @@ export async function mountTutorConstellation(container, opts = {}) {
       return { x: (tmpVec.x * 0.5 + 0.5) * width, y: (-tmpVec.y * 0.5 + 0.5) * height, visible: tmpVec.z < 1 && Math.abs(tmpVec.x) <= 1.1 && Math.abs(tmpVec.y) <= 1.1 };
     },
     zoomBy, resetView, toggleAutoRotate,
+    setLayout, getLayout: () => layoutMode, focusNode,
+    searchNodes: (query) => {
+      const q = String(query || '').trim().toLowerCase();
+      if (!q) return [];
+      return nodes.filter((n) => String(n.name || '').toLowerCase().includes(q) || String(n.id || '').toLowerCase() === q).map((n) => ({ id: n.id, name: n.name }));
+    },
     dispose() {
       if (disposed) return;
       disposed = true;

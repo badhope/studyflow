@@ -8,6 +8,8 @@ import { DL_SCENES, mountDeepLearningScene, disposeDeepScenes } from './dl-scene
 import { mountDeepLearningToolbox, disposeDeepToolbox } from './dl-toolbox.js';
 import { mountStudentAnalysisCharts, mountTeacherAnalysisCharts, disposeAnalysisCharts } from './charts.js';
 import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
+import { mountNotebookLab } from './notebook-lab.js';
+import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras.js';
 (() => {
   'use strict';
   if (window.dayjs && window.dayjs_plugin_utc) window.dayjs.extend(window.dayjs_plugin_utc);
@@ -464,6 +466,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
   }
 
   function clearTimer() {
+    try { disposeClassroomExtras(); } catch { /* ignore */ }
     if (state.timer) { clearInterval(state.timer); state.timer = null; }
     if (state.rushTimer) { clearInterval(state.rushTimer); state.rushTimer = null; }
     if (state.chatTimer) { clearInterval(state.chatTimer); state.chatTimer = null; }
@@ -1441,7 +1444,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       return ctrl;
     });
   }
-  function bindStarControls(controlsEl, mapCtrl) {
+  function bindStarControls(controlsEl, mapCtrl, nodes = []) {
     if (!controlsEl) return;
     const autoBtn = $('[data-star-action="autorotate"]', controlsEl);
     if (autoBtn && mapCtrl && mapCtrl.ok) {
@@ -1459,7 +1462,27 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       } else if (act === 'zoom-in') mapCtrl.zoomBy(1.2);
       else if (act === 'zoom-out') mapCtrl.zoomBy(0.84);
       else if (act === 'reset') { mapCtrl.resetView(); btn.blur(); }
+      else if (act === 'layout' && typeof mapCtrl.setLayout === 'function') {
+        const mode = mapCtrl.setLayout(mapCtrl.getLayout && mapCtrl.getLayout() === 'force' ? 'spiral' : 'force');
+        btn.classList.toggle('active', mode === 'force');
+        btn.textContent = mode === 'force' ? '✦ 星盘布局' : '✦ 力导向布局';
+      }
     }));
+    const searchEl = $('[data-star-search]', controlsEl);
+    if (searchEl && mapCtrl && mapCtrl.ok && typeof mapCtrl.focusNode === 'function') {
+      let searchTimer = 0;
+      const runSearch = () => {
+        const q = searchEl.value.trim();
+        if (!q) return;
+        let hits = typeof mapCtrl.searchNodes === 'function' ? mapCtrl.searchNodes(q) : [];
+        if (!hits.length) hits = (nodes || []).filter((n) => String(n.name || '').includes(q) || String(n.id || '') === q).map((n) => ({ id: n.id, name: n.name }));
+        if (!hits.length) { toast(`没有找到「${q}」相关的知识点`, 'error'); return; }
+        mapCtrl.focusNode(hits[0].id);
+        toast(`已聚焦知识点「${hits[0].name}」`, 'ok');
+      };
+      searchEl.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); runSearch(); } });
+      searchEl.addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { if (searchEl.value.trim()) runSearch(); }, 450); });
+    }
   }
   function bindStarDetailEvents(container, course, selectById) {
     if (!container || container.dataset.starDetailBound === '1') return;
@@ -1686,6 +1709,8 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
           <button type="button" data-star-action="zoom-in">＋ 放大</button>
           <button type="button" data-star-action="zoom-out">－ 缩小</button>
           <button type="button" data-star-action="reset">⌖ 重置视角</button>
+          <button type="button" data-star-action="layout">✦ 力导向布局</button>
+          <label class="star-search"><input type="search" data-star-search placeholder="搜索知识点并聚焦" aria-label="搜索知识点并聚焦" /></label>
         </div>
         <p class="star-hint">拖动旋转 · 滚轮 / 双指缩放 · 点击节点查看知识点 · 共 ${graph.nodes.length} 个知识点 / ${(graph.edges || []).length} 条先修关联</p>` : ''}
         ${course.id === 'deep-learning' ? `<section class="obs-viz-strip-section" id="learn-viz-strip">
@@ -1763,7 +1788,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
           if (controlsEl) controlsEl.classList.add('hidden');
           $$('.star-fallback-node', stageEl).forEach((b) => b.classList.toggle('selected', b.dataset.fallbackNode === startNode.id));
         }
-        bindStarControls(controlsEl, ctrl);
+        bindStarControls(controlsEl, ctrl, graph.nodes);
       });
     }
     const ask = $('#learn-course-ask');
@@ -1825,6 +1850,10 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
             ${sec.note ? `<div class="learn-note">${learnInline(sec.note)}</div>` : ''}
           </section>`).join('')}
         </article>
+        <section class="learn-teacher-blocks obs-glass" id="lesson-teacher-blocks" data-learn-anchor="teacher-blocks" aria-label="教师补充课程块" hidden></section>
+        ${course.id === 'deep-learning' && idx === 5 ? `<section class="card nb-section obs-glass" id="lesson-notebook" data-learn-anchor="notebook" aria-label="Notebook 多单元格实验">
+          <div data-notebook-slot></div>
+        </section>` : ''}
         <section class="card learn-keypoints obs-glass" data-learn-anchor="keypoints">
           <div class="obs-eyebrow">这一节记住三件事</div>
           <ul>${lesson.keyPoints.map((k) => `<li>${learnInline(k)}</li>`).join('')}</ul>
@@ -1834,6 +1863,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
           ${lesson.quiz.map((q, qi) => `<div class="card learn-quiz-card obs-glass" data-quiz-card="${qi}">
             <div class="learn-quiz-q"><span>${qi + 1}</span><b>${learnInline(q.q)}</b></div>
             <div class="learn-quiz-options">${q.options.map((opt, oi) => `<button type="button" class="learn-option" data-quiz-opt="${oi}">${String.fromCharCode(65 + oi)}. ${learnInline(opt)}</button>`).join('')}</div>
+            ${Array.isArray(q.hints) && q.hints.length ? `<div class="learn-quiz-hint-row"><button type="button" class="link-btn learn-quiz-hintbtn" data-quiz-hint>💡 给一个提示（0/${q.hints.length}）</button><div class="learn-quiz-hints" data-quiz-hints hidden></div></div>` : ''}
             <div class="learn-quiz-explain" hidden></div>
           </div>`).join('')}
         </section>
@@ -1851,6 +1881,36 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
     bindLearnHeader();
     renderMathInDom(appEl);
     highlightCodeIn(appEl);
+    const notebookSlot = $('[data-notebook-slot]', appEl);
+    if (notebookSlot) {
+      mountNotebookLab(notebookSlot, {
+        storageKey: `studyflow.notebook.${course.id}.${idx}`,
+        runCode: (payload) => api('/api/learn/run-code', { method: 'POST', body: payload }),
+        authed: !!state.me,
+        toast,
+      });
+    }
+    // v0.23.0：教师课程块（按课程 + 课时发布），异步插入课时页，不阻塞正文渲染
+    const teacherBlocksSlot = $('[data-learn-anchor="teacher-blocks"]', appEl);
+    if (teacherBlocksSlot) {
+      api(`/api/learn/course-blocks/${encodeURIComponent(course.id)}/${idx}`).then((res) => {
+        const blocks = Array.isArray(res && res.blocks) ? res.blocks : [];
+        if (!blocks.length || !teacherBlocksSlot.isConnected) { teacherBlocksSlot.hidden = true; return; }
+        teacherBlocksSlot.hidden = false;
+        teacherBlocksSlot.innerHTML = `<div class="ltb-head"><div><div class="obs-eyebrow">教师补充 · 课程块</div><h2>${esc(course.lessons[idx]?.title || '')} · 教师补充内容</h2></div><span class="ltb-version">第 ${Number(res.versionNo) || 1} 版</span></div>
+          <div class="ltb-blocks">${blocks.map((b) => {
+            if (b.type === 'heading') return `<h3 class="ltb-heading">${learnInline(b.text || '')}</h3>`;
+            if (b.type === 'bullets') return `<ul class="ltb-bullets">${(b.items || []).map((x) => `<li>${learnInline(x)}</li>`).join('')}</ul>`;
+            if (b.type === 'tip') return `<div class="learn-note ltb-tip">${learnInline(b.text || '')}</div>`;
+            if (b.type === 'code') return `<div class="learn-code ltb-code"><div class="learn-code-head"><span>${esc(b.label || '示例代码')}</span><div class="learn-code-actions"><button type="button" data-learn-copy="${esc(b.code || '')}">复制代码</button><button type="button" class="learn-run-btn" data-learn-run="${esc(b.code || '')}" data-learn-lang="${esc(b.lang || 'python')}">▶ 运行代码</button></div></div><pre><code>${esc(b.code || '')}</code></pre></div>`;
+            return `<p class="ltb-paragraph">${learnInline(b.text || '')}</p>`;
+          }).join('')}</div>`;
+        renderMathInDom(teacherBlocksSlot);
+        highlightCodeIn(teacherBlocksSlot);
+        $$('[data-learn-copy]', teacherBlocksSlot).forEach((b) => b.addEventListener('click', () => copyText(b.dataset.learnCopy, '代码已复制')));
+        $$('[data-learn-run]', teacherBlocksSlot).forEach((b) => b.addEventListener('click', () => openCodeRunner(b.dataset.learnRun || '', b.dataset.learnLang || 'python')));
+      }).catch(() => { teacherBlocksSlot.hidden = true; });
+    }
     // v0.21.0：从 AI 回答的课程引用点进来时（?sec=sec-2 / intro / keypoints / quiz），定位并高亮对应小节
     try {
       const secAnchor = new URLSearchParams((location.hash.split('?')[1] || '')).get('sec');
@@ -1887,6 +1947,21 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       const stEl = $('#learn-quiz-state');
       let done2 = false;
       let wrongTries = 0;
+      const hintBtn = $('[data-quiz-hint]', card);
+      const hintsEl = $('[data-quiz-hints]', card);
+      const hints = Array.isArray(q.hints) ? q.hints.filter(Boolean) : [];
+      let hintIdx = 0;
+      if (hintBtn && hints.length) hintBtn.addEventListener('click', () => {
+        if (done2 || hintIdx >= hints.length) return;
+        const div = document.createElement('div');
+        div.className = 'learn-quiz-hint';
+        div.innerHTML = `<b>提示 ${hintIdx + 1}</b>${learnInline(hints[hintIdx])}`;
+        hintsEl.appendChild(div);
+        hintsEl.hidden = false;
+        hintIdx += 1;
+        hintBtn.disabled = hintIdx >= hints.length;
+        hintBtn.textContent = hintIdx >= hints.length ? `提示已全部显示（${hints.length}/${hints.length}）` : `💡 再给一个提示（${hintIdx}/${hints.length}）`;
+      });
       const feedbackOf = (oi) => (Array.isArray(q.optionFeedback) && typeof q.optionFeedback[oi] === 'string' && q.optionFeedback[oi].trim()) || '';
       const fullExplainHtml = (prefix = '') => `<div class="learn-quiz-full"><b>${prefix || '完整解析'}</b>${esc(q.explain)}</div>`;
       const revealFullExplain = () => {
@@ -1899,6 +1974,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
         if (done2 || btn.disabled) return;
         if (oi === q.answer) {
           done2 = true; solved += 1;
+          if (hintBtn) hintBtn.disabled = true;
           setLessonQuiz(course.id, idx, solved, lesson.quiz.length);
           opts.forEach((b, bi) => { b.disabled = true; if (bi === q.answer) b.classList.add('correct'); });
           explain.hidden = false;
@@ -2030,6 +2106,8 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       <button type="button" data-star-action="zoom-in">＋ 放大</button>
       <button type="button" data-star-action="zoom-out">－ 缩小</button>
       <button type="button" data-star-action="reset">⌖ 重置视角</button>
+      <button type="button" data-star-action="layout">✦ 力导向布局</button>
+      <label class="star-search"><input type="search" data-star-search placeholder="搜索知识点并聚焦" aria-label="搜索知识点并聚焦" /></label>
     </div>`;
   }
   async function renderStudentAnalysis() {
@@ -2180,7 +2258,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
         if (controlsEl) controlsEl.classList.add('hidden');
         $$('.star-fallback-node', stageEl).forEach((b) => b.classList.toggle('selected', b.dataset.fallbackNode === initialNode.id));
       }
-      bindStarControls(controlsEl, ctrl);
+      bindStarControls(controlsEl, ctrl, graph.nodes);
     });
     const aiBtn = $('#ana-ai-btn');
     if (aiBtn) aiBtn.addEventListener('click', () => {
@@ -2384,7 +2462,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
         if (controlsEl) controlsEl.classList.add('hidden');
         $$('.star-fallback-node', stageEl).forEach((b) => b.classList.toggle('selected', b.dataset.fallbackNode === initialNode.id));
       }
-      bindStarControls(controlsEl, ctrl);
+      bindStarControls(controlsEl, ctrl, graph.nodes);
     });
     const sel = $('#analysis-class-select');
     if (sel) sel.addEventListener('change', () => {
@@ -3027,10 +3105,24 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
               <div class="card-head"><h2>学习提示</h2></div>
               <p class="small muted" style="line-height:1.9">· 视频课时需要看完（进度 100%）才会被计入任务点；<br/>· 点「去学习」会在学习端打开对应课程；<br/>· 老师发起签到时，可按投屏提示输入签到码 / 扫码，或按投屏手势在班级页绘制手势、在范围内打开定位签到；<br/>· 老师随机分组后，可在「我的分组」查看自己所在小组与成员；<br/>· 随堂测验提交后立即出分，达到及格线即自动完成对应任务点，不可重复作答；<br/>· 作业提交后、老师批改前可反复修改；老师批改达到及格线后自动完成「作业及格」任务点；<br/>· 正式考试由 SurveyKing 引擎计时判分：点「进入考试」即开始计时，交卷立即出分并展示逐题得分与正确答案，达到及格线自动完成「考试及格」任务点；<br/>· 课堂投票每人一票，投完即时看到各选项得票，匿名投票不展示谁投了什么；课堂抢答由老师发起，点击「抢答！」按提交顺序获得名次；主题讨论支持点赞、置顶与精华。</p>
             </div>
+
+            <div class="card" data-panel-card="interact" data-panel-order="5" data-panel-section="whiteboard" id="student-whiteboard-card">
+              <div class="card-head"><h2>课堂白板</h2><span class="hint">全班共享 · 可画可清空</span></div>
+              <div data-ce-whiteboard></div>
+            </div>
+            <div class="card" data-panel-card="interact" data-panel-order="6" data-panel-section="competition" id="student-competition-card">
+              <div class="card-head"><h2>知识竞赛</h2><span class="hint">倒计时 · 答对 + 速度得分</span></div>
+              <div data-ce-competition></div>
+            </div>
+            <div class="card" data-panel-card="interact" data-panel-order="7" data-panel-section="hand" id="student-hand-card">
+              <div class="card-head"><h2>举手提问</h2><span class="hint">老师端实时可见</span></div>
+              <div data-ce-hands></div>
+            </div>
           </aside>
         </div>
       </main>`;
       mountPanelCards();
+      mountClassroomExtras(appEl, { classId: Number(id), role: 'student', api, toast });
       const studentSections = {
         study: {
           ariaLabel: '学习与作业分区', default: 'courses',
@@ -3052,6 +3144,9 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
             { key: 'rush', label: '课堂抢答', count: rushes.length, dot: !!activeRush },
             { key: 'group', label: '我的分组' },
             { key: 'discussion', label: '主题讨论', count: (d.discussions || []).length },
+            { key: 'whiteboard', label: '课堂白板' },
+            { key: 'competition', label: '知识竞赛' },
+            { key: 'hand', label: '举手提问' },
           ],
         },
         checkin: {
@@ -3065,7 +3160,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       const studentFocusMap = {
         chat: ['interact', 'chat'], notice: ['study', 'notices'], live: ['study', 'live'], resources: ['study', 'resources'],
         discussion: ['interact', 'discussion'], courses: ['study', 'courses'], quiz: ['study', 'quiz'], exam: ['study', 'exam'],
-        homework: ['study', 'homework'], rush: ['interact', 'rush'], poll: ['interact', 'poll'], group: ['interact', 'group'],
+        homework: ['study', 'homework'], rush: ['interact', 'rush'], poll: ['interact', 'poll'], group: ['interact', 'group'], whiteboard: ['interact', 'whiteboard'], competition: ['interact', 'competition'], hand: ['interact', 'hand'],
         signin: ['checkin', 'records'], records: ['checkin', 'records'], tips: ['checkin', 'tips'],
       };
       const studentTabStorageKey = 'xt-tab-student-' + id;
@@ -4768,6 +4863,237 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
     }));
   }
 
+  // ------------------------------------------------------------------ v0.23.0 教师课程块编辑器（参考 LearnHouse 块式课程，原创实现）
+  function blankCourseBlock(type = 'paragraph') {
+    if (type === 'heading') return { type, text: '新的小节标题' };
+    if (type === 'bullets') return { type, items: ['第一条要点'] };
+    if (type === 'tip') return { type, text: '给学员的学习提示' };
+    if (type === 'code') return { type, code: 'print("hello studyflow")', lang: 'python', label: '示例代码' };
+    return { type: 'paragraph', text: '写一段补充讲解…' };
+  }
+  async function renderCourseBlockEditor(params = new URLSearchParams()) {
+    clearTimer();
+    disposeHeroOrbs();
+    disposeTutor3d();
+    disposeDeepViz();
+    disposeDeepScenes();
+    disposeDeepToolbox();
+    setObsTheme(true);
+    window.scrollTo(0, 0);
+    const courseList = BUILTIN_COURSES;
+    let courseId = params.get('course') || (courseList[0] && courseList[0].id) || 'deep-learning';
+    let course = courseList.find((c) => c.id === courseId) || courseList[0];
+    courseId = course ? course.id : 'deep-learning';
+    let lessonIdx = Number(params.get('lesson') || 0);
+    if (!Number.isInteger(lessonIdx) || lessonIdx < 0 || lessonIdx >= (course.lessons || []).length) lessonIdx = 0;
+    let blocks = [];
+    let versions = [];
+    let loading = true;
+    let saving = false;
+    const typeLabels = { heading: '标题', paragraph: '段落', bullets: '要点列表', tip: '提示', code: '代码示例' };
+    const courseOptions = courseList.map((c) => `<option value="${esc(c.id)}"${c.id === courseId ? ' selected' : ''}>${esc(c.title)}</option>`).join('');
+    const lessonOptions = (course.lessons || []).map((l, i) => `<option value="${i}"${i === lessonIdx ? ' selected' : ''}>第 ${i + 1} 课 · ${esc(l.title)}</option>`).join('');
+    appEl.innerHTML = `${topbar()}
+      <main class="page cbe-page obs-page">
+        <div class="learn-crumb"><a class="obs-back" href="#/teacher">← 回到教学工作台</a><span>课程块编辑器</span></div>
+        <header class="cbe-head obs-glass">
+          <div>
+            <div class="obs-eyebrow">课程块编辑器 · 教师端</div>
+            <h1>给内置课时加可发布的补充块</h1>
+            <p class="sub">参考块式课程结构：把补充讲解、要点、提示和可运行代码块单独组织，按课程 + 课时发布；学员在课时页正文后直接看到，版本历史可随时恢复。</p>
+          </div>
+          <div class="cbe-selectors">
+            <label><span>课程</span><select class="input" id="cbe-course">${courseOptions}</select></label>
+            <label><span>课时</span><select class="input" id="cbe-lesson">${lessonOptions}</select></label>
+          </div>
+        </header>
+        <div class="cbe-layout">
+          <section class="cbe-main obs-glass">
+            <div class="cbe-main-head"><div><b data-cbe-title>${esc(course.title)} · 第 ${lessonIdx + 1} 课</b><span data-cbe-sub>${esc((course.lessons[lessonIdx] || {}).title || '')}</span></div><a class="link-btn" data-cbe-preview href="#/learn/${esc(courseId)}/${lessonIdx}" target="_blank" rel="noopener">预览学员页面 ↗</a></div>
+            <div class="cbe-blocks" id="cbe-blocks"></div>
+            <div class="cbe-addbar"><span>添加块：</span>${Object.keys(typeLabels).map((t) => `<button type="button" class="dv-btn" data-cbe-add="${t}">＋ ${typeLabels[t]}</button>`).join('')}</div>
+            <div class="cbe-savebar">
+              <input class="input" id="cbe-note" maxlength="200" placeholder="版本说明（可选），例如：补充反向传播手算例子" />
+              <button type="button" class="dv-btn primary" id="cbe-save">发布新版本</button>
+              <span class="cbe-save-status" id="cbe-save-status" role="status"></span>
+            </div>
+          </section>
+          <aside class="cbe-side obs-glass">
+            <div class="cbe-side-head"><div><div class="obs-eyebrow">版本历史</div><h2>发布记录</h2></div><span class="tag grey" id="cbe-version-count">0 版</span></div>
+            <div id="cbe-versions" class="cbe-versions"></div>
+          </aside>
+        </div>
+      </main>`;
+    bindTopbar();
+    const courseSel = $('#cbe-course');
+    const lessonSel = $('#cbe-lesson');
+    if (courseSel) courseSel.addEventListener('change', () => {
+      const c = courseList.find((x) => x.id === courseSel.value);
+      const li = c && c.lessons && c.lessons.length ? 0 : 0;
+      location.hash = `#/teacher/course-editor?course=${encodeURIComponent(courseSel.value)}&lesson=${li}`;
+    });
+    if (lessonSel) lessonSel.addEventListener('change', () => {
+      location.hash = `#/teacher/course-editor?course=${encodeURIComponent(courseId)}&lesson=${Number(lessonSel.value) || 0}`;
+    });
+
+    function blockFieldHtml(b, i) {
+      if (b.type === 'heading') return `<label class="cbe-field"><span>标题文字</span><input class="input" data-cbe-field="text" data-cbe-idx="${i}" value="${esc(b.text || '')}" maxlength="120" placeholder="小节标题" /></label>`;
+      if (b.type === 'paragraph') return `<label class="cbe-field"><span>段落正文（支持 KaTeX 公式与行内代码）</span><textarea class="input" data-cbe-field="text" data-cbe-idx="${i}" rows="4" maxlength="1200" placeholder="写一段补充讲解…">${esc(b.text || '')}</textarea></label>`;
+      if (b.type === 'tip') return `<label class="cbe-field"><span>提示文字</span><textarea class="input" data-cbe-field="text" data-cbe-idx="${i}" rows="2" maxlength="500" placeholder="给学员的学习提示">${esc(b.text || '')}</textarea></label>`;
+      if (b.type === 'bullets') return `<label class="cbe-field"><span>要点列表（每行一条，最多 10 条）</span><textarea class="input" data-cbe-field="items" data-cbe-idx="${i}" rows="4" maxlength="2200" placeholder="每行写一条要点">${esc((b.items || []).join('\n'))}</textarea></label>`;
+      return `<div class="cbe-code-fields"><div class="cbe-code-row"><label class="cbe-field"><span>代码块标题</span><input class="input" data-cbe-field="label" data-cbe-idx="${i}" value="${esc(b.label || '示例代码')}" maxlength="80" /></label><label class="cbe-field cbe-lang-field"><span>语言</span><select class="input" data-cbe-field="lang" data-cbe-idx="${i}">${['python', 'javascript', 'c', 'cpp', 'bash'].map((l) => `<option value="${l}"${(b.lang || 'python') === l ? ' selected' : ''}>${l}</option>`).join('')}</select></label></div><label class="cbe-field"><span>代码（学员课时页可复制 / 运行）</span><textarea class="input cbe-code-input" data-cbe-field="code" data-cbe-idx="${i}" rows="6" maxlength="5000" spellcheck="false">${esc(b.code || '')}</textarea></label></div>`;
+    }
+    function paintVersions() {
+      const el = $('#cbe-versions');
+      const cnt = $('#cbe-version-count');
+      if (cnt) cnt.textContent = `${versions.length} 版`;
+      if (!el) return;
+      if (!versions.length) { el.innerHTML = '<div class="cbe-empty">还没有发布记录。编辑左侧块后点「发布新版本」，这里会出现可恢复的版本。</div>'; return; }
+      el.innerHTML = versions.map((v, i) => `<div class="cbe-version${i === 0 ? ' latest' : ''}">
+        <div class="cbe-version-top"><b>v${v.versionNo}</b>${i === 0 ? '<span class="tag teal">当前</span>' : ''}<span>${esc(fmtDateTime(v.createdAt))}</span></div>
+        <p>${esc(v.note || '无版本说明')}</p>
+        <div class="cbe-version-foot"><span>${esc(v.createdByName || '教师')}</span>${i === 0 ? '' : `<button type="button" class="link-btn" data-cbe-restore="${v.id}">恢复此版本</button>`}</div>
+      </div>`).join('');
+    }
+    function paintBlocks() {
+      const box = $('#cbe-blocks');
+      if (!box) return;
+      if (loading) { box.innerHTML = '<div class="cbe-empty">正在读取课程块…</div>'; return; }
+      if (!blocks.length) { box.innerHTML = '<div class="cbe-empty">这一课还没有教师补充块。点下方「＋ 标题 / 段落 / 要点列表 / 提示 / 代码示例」添加第一块，发布后学员即可看到。</div>'; paintVersions(); return; }
+      box.innerHTML = blocks.map((b, i) => `<article class="cbe-block" data-cbe-block="${i}" data-cbe-type="${esc(b.type)}">
+        <div class="cbe-block-head">
+          <span class="cbe-block-no">块 ${i + 1}</span>
+          <select class="input cbe-type-select" data-cbe-type-select="${i}" aria-label="块 ${i + 1} 类型">${Object.keys(typeLabels).map((t) => `<option value="${t}"${b.type === t ? ' selected' : ''}>${typeLabels[t]}</option>`).join('')}</select>
+          <div class="cbe-block-actions"><button type="button" class="dv-btn" data-cbe-up="${i}" ${i === 0 ? 'disabled' : ''} title="上移">↑</button><button type="button" class="dv-btn" data-cbe-down="${i}" ${i === blocks.length - 1 ? 'disabled' : ''} title="下移">↓</button><button type="button" class="dv-btn" data-cbe-del="${i}">删除</button></div>
+        </div>
+        <div class="cbe-block-body">${blockFieldHtml(b, i)}</div>
+      </article>`).join('');
+      paintVersions();
+    }
+    function readDomBlocks() {
+      const out = [];
+      $$('[data-cbe-block]', appEl).forEach((el) => {
+        const type = (el.querySelector('[data-cbe-type-select]')?.value) || el.dataset.cbeType || 'paragraph';
+        const b = { type };
+        const textEl = el.querySelector('[data-cbe-field="text"]');
+        if (textEl) b.text = textEl.value;
+        const itemsEl = el.querySelector('[data-cbe-field="items"]');
+        if (itemsEl) b.items = itemsEl.value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+        const codeEl = el.querySelector('[data-cbe-field="code"]');
+        if (codeEl) b.code = codeEl.value;
+        const labelEl = el.querySelector('[data-cbe-field="label"]');
+        if (labelEl) b.label = labelEl.value;
+        const langEl = el.querySelector('[data-cbe-field="lang"]');
+        if (langEl) b.lang = langEl.value;
+        out.push(b);
+      });
+      if (!out.length && blocks.length) return blocks;
+      return out;
+    }
+    function setStatus(msg, kind = '') {
+      const el = $('#cbe-save-status');
+      if (!el) return;
+      el.textContent = msg || '';
+      el.className = `cbe-save-status${kind ? ` is-${kind}` : ''}`;
+    }
+    const cbeRoot = $('.cbe-page', appEl);
+    cbeRoot.addEventListener('click', async (ev) => {
+      const add = ev.target.closest('[data-cbe-add]');
+      if (add) {
+        blocks = readDomBlocks();
+        if (blocks.length >= 30) { toast('课程块最多 30 个', 'error'); return; }
+        blocks.push(blankCourseBlock(add.dataset.cbeAdd));
+        paintBlocks();
+        setStatus(`已添加「${typeLabels[add.dataset.cbeAdd] || add.dataset.cbeAdd}」块，记得点「发布新版本」。`, '');
+        const cards = $$('[data-cbe-block]', appEl);
+        if (cards.length) cards[cards.length - 1].scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return;
+      }
+      const up = ev.target.closest('[data-cbe-up]');
+      if (up) {
+        blocks = readDomBlocks();
+        const i = Number(up.dataset.cbeUp);
+        if (i > 0) { [blocks[i - 1], blocks[i]] = [blocks[i], blocks[i - 1]]; paintBlocks(); }
+        return;
+      }
+      const down = ev.target.closest('[data-cbe-down]');
+      if (down) {
+        blocks = readDomBlocks();
+        const i = Number(down.dataset.cbeDown);
+        if (i < blocks.length - 1) { [blocks[i + 1], blocks[i]] = [blocks[i], blocks[i + 1]]; paintBlocks(); }
+        return;
+      }
+      const del = ev.target.closest('[data-cbe-del]');
+      if (del) {
+        blocks = readDomBlocks();
+        const i = Number(del.dataset.cbeDel);
+        blocks.splice(i, 1); paintBlocks(); setStatus('已删除一个块，发布后生效。', '');
+        return;
+      }
+      const restore = ev.target.closest('[data-cbe-restore]');
+      if (restore) {
+        if (saving) return;
+        saving = true;
+        try {
+          const r = await api(`/api/teacher/course-blocks/${encodeURIComponent(courseId)}/${lessonIdx}/versions/${Number(restore.dataset.cbeRestore)}/restore`, { method: 'POST', body: {} });
+          blocks = Array.isArray(r.blocks) ? r.blocks : [];
+          versions = Array.isArray(r.versions) ? r.versions : [];
+          paintBlocks(); toast(r.message || '已恢复版本', 'ok');
+        } catch (e) { toast(e.message || '恢复失败', 'error'); }
+        finally { saving = false; }
+        return;
+      }
+      const save = ev.target.closest('#cbe-save');
+      if (save) {
+        if (saving) return;
+        const payloadBlocks = readDomBlocks();
+        const noteEl = $('#cbe-note');
+        saving = true; save.disabled = true; save.textContent = '发布中…';
+        setStatus('正在发布新版本…', '');
+        try {
+          const r = await api(`/api/teacher/course-blocks/${encodeURIComponent(courseId)}/${lessonIdx}`, { method: 'PUT', body: { blocks: payloadBlocks, note: noteEl ? noteEl.value : '' } });
+          blocks = Array.isArray(r.blocks) ? r.blocks : payloadBlocks;
+          versions = Array.isArray(r.versions) ? r.versions : [];
+          if (noteEl) noteEl.value = '';
+          paintBlocks(); setStatus(r.message || '已发布', 'ok'); toast(r.message || '课程块已发布', 'ok');
+        } catch (e) {
+          setStatus(e.message || '发布失败', 'error'); toast(e.message || '发布失败', 'error');
+        } finally { saving = false; save.disabled = false; save.textContent = '发布新版本'; }
+      }
+    });
+    cbeRoot.addEventListener('input', (ev) => {
+      const field = ev.target.closest('[data-cbe-field]');
+      if (!field) return;
+      const idx = Number(field.dataset.cbeIdx);
+      if (!blocks[idx]) return;
+      const key = field.dataset.cbeField;
+      if (key === 'items') blocks[idx].items = field.value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+      else blocks[idx][key] = field.value;
+    });
+    cbeRoot.addEventListener('change', (ev) => {
+      const sel = ev.target.closest('[data-cbe-type-select]');
+      if (sel) {
+        blocks = readDomBlocks();
+        const i = Number(sel.dataset.cbeTypeSelect);
+        blocks[i] = blankCourseBlock(sel.value);
+        paintBlocks();
+      }
+    });
+
+    try {
+      const r = await api(`/api/teacher/course-blocks/${encodeURIComponent(courseId)}/${lessonIdx}`);
+      blocks = Array.isArray(r.blocks) ? r.blocks : [];
+      versions = Array.isArray(r.versions) ? r.versions : [];
+      loading = false;
+      paintBlocks();
+    } catch (e) {
+      loading = false;
+      blocks = [];
+      paintBlocks();
+      toast(e.message || '读取课程块失败', 'error');
+    }
+  }
+
   async function renderTeacherHome() {
     clearTimer();
     try {
@@ -4807,6 +5133,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
             <a href="${esc(state.links.exam)}" target="_blank" rel="noopener">${thIcon('exam')}<span>考试引擎</span><span class="th-arr">↗</span></a>
             <a href="#/analysis">${thIcon('chart')}<span>学习分析</span><span class="th-arr">→</span></a>
             <a href="#/learn">${thIcon('book')}<span>内置课程</span><span class="th-arr">→</span></a>
+            <a href="#/teacher/course-editor">${thIcon('edit')}<span>课程块编辑</span><span class="th-arr">→</span></a>
             <a href="#/resources">${thIcon('book')}<span>开放资源</span><span class="th-arr">↗</span></a>
             <button type="button" class="th-side-logout" id="th-logout-btn">${thIcon('close')}<span>退出登录</span></button>
           </nav>
@@ -7129,9 +7456,23 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
           </div>
         </aside>
       </div>
+
+          <div class="card" id="teacher-whiteboard-card" data-panel-card="interact" data-panel-order="5" data-panel-section="whiteboard">
+            <div class="card-head"><h2>课堂白板</h2><span class="hint">全班共享 · 可画可清空</span></div>
+            <div data-ce-whiteboard></div>
+          </div>
+          <div class="card" id="teacher-competition-card" data-panel-card="interact" data-panel-order="6" data-panel-section="competition">
+            <div class="card-head"><h2>知识竞赛</h2><span class="hint">倒计时 · 计分 · 实时排行榜</span></div>
+            <div data-ce-competition></div>
+          </div>
+          <div class="card" id="teacher-hand-card" data-panel-card="interact" data-panel-order="7" data-panel-section="hand">
+            <div class="card-head"><h2>举手队列</h2><span class="hint">学员举手后实时出现</span></div>
+            <div data-ce-hands></div>
+          </div>
     </main>`;
 
     mountPanelCards();
+    mountClassroomExtras(appEl, { classId: Number(id), role: 'teacher', api, toast, quizzes: d.quizzes || [] });
     const teacherSections = {
       teach: {
         ariaLabel: '教学与作业分区', default: 'courses',
@@ -7155,6 +7496,9 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
           { key: 'rush', label: '课堂抢答', count: rushes.length, dot: !!activeRush },
           { key: 'group', label: '随机分组', count: groupSets.length },
           { key: 'discussion', label: '主题讨论', count: discs.length },
+          { key: 'whiteboard', label: '课堂白板' },
+          { key: 'competition', label: '知识竞赛' },
+          { key: 'hand', label: '举手队列' },
         ],
       },
       learn: {
@@ -7172,7 +7516,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       ai: ['learn', 'ai'], signin: ['interact', 'signin'], quiz: ['teach', 'quiz'], homework: ['teach', 'homework'],
       course: ['teach', 'courses'], resources: ['teach', 'resources'], notice: ['interact', 'notice'], chat: ['interact', 'chat'],
       discussion: ['interact', 'discussion'], member: ['learn', 'members'], analytics: ['learn', 'warning'], live: ['interact', 'live'],
-      poll: ['interact', 'poll'], rush: ['interact', 'rush'], group: ['interact', 'group'], exam: ['teach', 'exam'],
+      poll: ['interact', 'poll'], rush: ['interact', 'rush'], group: ['interact', 'group'], whiteboard: ['interact', 'whiteboard'], competition: ['interact', 'competition'], hand: ['interact', 'hand'], exam: ['teach', 'exam'],
       bank: ['teach', 'bank'], weak: ['learn', 'weak'], feed: ['learn', 'feed'],
     };
     const tabStorageKey = 'xt-tab-teacher-' + id;
@@ -8153,6 +8497,23 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       if (a.prompt) return `<button type="button" class="ai-memory-action primary" data-memory-prompt="${esc(a.prompt)}"><b>${esc(a.label || '让导师带我')}</b><small>${esc(a.detail || '')}</small></button>`;
       return `<a class="ai-memory-action" href="${esc(a.href || '#/student')}"><b>${esc(a.label || '下一步')}</b><small>${esc(a.detail || '')}</small></a>`;
     }).join('');
+    const mp = memory.masteryPath;
+    const tracing = memory.tracing;
+    const pathHtml = mp && Array.isArray(mp.steps) && mp.steps.length ? `<div class="ai-mastery-path" data-mastery-path aria-label="掌握路径">
+      <div class="ai-mastery-head"><span class="ai-memory-kicker">掌握路径</span><b>${esc(mp.next?.name || mp.steps[0].name)}</b><em>${esc(mp.next?.evidenceLabel || mp.steps[0].evidenceLabel || '')}证据</em></div>
+      <ol class="ai-mastery-steps">${mp.steps.slice(0, 4).map((st, i) => `<li class="${st.blocked ? 'blocked' : ''}${st.state === 'mastered' ? ' mastered' : ''}">
+        <a href="${esc(st.href || '#/learn/deep-learning')}"><i>${i + 1}</i><span><b>${esc(st.name)}</b><small>${st.blocked ? `先修未就绪：${esc((mp.items.find((x) => x.id === st.id)?.prerequisites || []).filter((p) => !p.mastered).map((p) => p.name).join('、') || '先修')}` : `${esc(st.evidenceLabel || '')}证据 · 预测掌握 ${Number(st.mastery) || 0}%${st.reviewDue ? ' · 到期复习' : ''}`}</small></span></a>
+      </li>`).join('')}</ol>
+      <div class="ai-mastery-foot">
+        ${mp.summary?.moduleChecksReady ? `<span class="tag teal">模块综合检查 ${mp.summary.moduleChecksReady} 个可做</span>` : ''}
+        ${mp.summary?.dueReviews ? `<span class="tag amber">到期复习 ${mp.summary.dueReviews} 项</span>` : ''}
+        ${mp.next?.evidenceExpect ? `<span class="ai-mastery-expect">${esc(mp.next.evidenceLabel || '')}证据标准：${esc(mp.next.evidenceExpect)}</span>` : ''}
+      </div>
+    </div>` : '';
+    const tracingHtml = tracing && Array.isArray(tracing.recommendations) && tracing.recommendations.length ? `<div class="ai-tracing" data-knowledge-tracing aria-label="知识追踪预测">
+      <div class="ai-tracing-head"><span class="ai-memory-kicker">知识追踪 · ${esc(tracing.model || 'BKT')}</span><span>平均预测掌握 ${Number(tracing.summary?.averageMastery) || 0}% · ${Number(tracing.summary?.practiced) || 0} 个知识点有练习记录</span></div>
+      <div class="ai-tracing-list">${tracing.recommendations.slice(0, 4).map((r) => `<a class="ai-tracing-row" href="${esc(r.href || '#/student/wrong-book')}"><span>${esc(r.name)}</span><div class="ai-tracing-bar"><i style="width:${Math.max(0, Math.min(100, Number(r.predictedMastery) || 0))}%"></i></div><b>${Number(r.predictedMastery) || 0}%</b></a>`).join('')}</div>
+    </div>` : '';
     const factRows = [weak, mistakes].filter(Boolean).map((f) => `<div class="ai-memory-fact"><span>${esc(f.label)}</span><p>${esc(f.text || '')}</p></div>`).join('');
     const evidence = l1.length ? `<details class="ai-memory-evidence">
       <summary>查看记忆依据 · ${l1.length} 条原始记录</summary>
@@ -8169,10 +8530,13 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
         <div class="ai-memory-meta">
           <span class="tag grey">薄弱 ${Number(counts.weakKps) || 0}</span>
           <span class="tag grey">待攻克 ${Number(counts.pendingWrong) || 0}</span>
+          ${counts.dueReviews ? `<span class="tag amber">到期复习 ${Number(counts.dueReviews)}</span>` : ''}
           <button type="button" class="link-btn ai-memory-refresh" data-memory-refresh>重建记忆</button>
         </div>
       </div>
       ${factRows ? `<div class="ai-memory-facts">${factRows}</div>` : ''}
+      ${pathHtml}
+      ${tracingHtml}
       ${actionsHtml ? `<div class="ai-memory-actions">${actionsHtml}</div>` : ''}
       ${evidence}
     </section>`;
@@ -9059,6 +9423,8 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
     const aiRoute = /^#\/assistant(?:\?(.*))?$/.exec(hash);
     if (aiRoute) return renderAssistant(new URLSearchParams(aiRoute[1] || ''));
     const isTeacher = state.me.role === 'teacher';
+    const cbeRoute = /^#\/teacher\/course-editor(?:\?(.*))?$/.exec(hash);
+    if (isTeacher && cbeRoute) return renderCourseBlockEditor(new URLSearchParams(cbeRoute[1] || ''));
     if (isTeacher) {
       // 防止把学员本地缓存的 hash 带到教师端
       const m = /^#\/teacher\/class\/(\d+)(?:\?(.*))?$/.exec(hash);

@@ -3,7 +3,7 @@
    - 纯原生 SVG / Canvas / HTML 交互，无外部依赖；数据为教学演示用的确定性模型，不冒充真实模型指标
    - 统一暴露 disposeDeepViz()，切页时释放所有计时器 / 动画帧 / 监听器 */
 
-import { ATTENTION_TOKENS, ATTENTION_STEPS, attentionForward } from './dl-attention.js';
+import { ATTENTION_TOKENS, ATTENTION_STEPS, attentionForward, transformerForward, nextWordDistribution, TRANSFORMER_STEPS } from './dl-attention.js';
 
 export const DL_LABS = [
   { key: 'neuron', title: '神经元与激活函数', short: '拖动输入 · 切换激活 · 看前向传播', hint: '拖动两个输入，切换 ReLU / Sigmoid / Tanh，观察隐藏层与输出概率如何跟着变。' },
@@ -554,8 +554,13 @@ function setupCNN(root) {
             <button type="button" class="dv-btn" data-scan-step>单步</button>
           </div>
         </div>
+        <div class="dv-cnn-pipeline" aria-label="CNN 处理流程"><span>输入 7×7</span><i>→</i><span>卷积 3×3</span><i>→</i><span>ReLU</span><i>→</i><span>最大池化 2×2</span></div>
         <div class="dv-readout-row"><span data-out="scan-status">点「单步」或让卷积核自动扫描</span></div>
-        <p class="dv-note">卷积核每滑到一处，就把覆盖的 3×3 像素与核逐项相乘再求和，结果写进右侧特征图；正值为翡翠色，负值为琥珀色。</p>
+        <div class="dv-cnn-detail" data-cnn-detail>
+          <div class="dv-cnn-detail-head"><b data-cnn-detail-title>卷积手算 · 点击任意输出像素</b><div class="dv-cnn-tabs" role="group" aria-label="CNN 细节视图"><button type="button" class="active" data-cnn-view="conv">卷积手算</button><button type="button" data-cnn-view="relu">ReLU 激活</button><button type="button" data-cnn-view="pool">2×2 最大池化</button></div></div>
+          <div class="dv-cnn-detail-body" data-cnn-detail-body></div>
+        </div>
+        <p class="dv-note">卷积核每滑到一处，就把覆盖的 3×3 像素与核逐项相乘再求和，结果写进右侧特征图；正值为翡翠色，负值为琥珀色。点击任意输出像素可查看逐项手算、ReLU 与最大池化。</p>
       </div>
     </div>`;
   const inputGridEl = root.querySelector('[data-input-grid]');
@@ -581,6 +586,9 @@ function setupCNN(root) {
   let scanTimer = 0;
   let painting = false;
   let paintValue = 1;
+  let detailView = 'conv';
+  const detailTitleEl = root.querySelector('[data-cnn-detail-title]');
+  const detailBodyEl = root.querySelector('[data-cnn-detail-body]');
   function loadPattern(name) {
     grid = Array.from({ length: 7 }, () => Array(7).fill(0));
     if (name === 'edge') {
@@ -612,6 +620,76 @@ function setupCNN(root) {
       vals.push(row);
     }
     return { vals, size: outSize };
+  }
+  function windowCalc(or, oc) {
+    const k = kernels[kernel].k;
+    const rows = [];
+    let sum = 0;
+    for (let kr = 0; kr < 3; kr++) {
+      const cells = [];
+      for (let kc = 0; kc < 3; kc++) {
+        const ir = or * stride + kr - pad, ic = oc * stride + kc - pad;
+        const inBounds = ir >= 0 && ir < 7 && ic >= 0 && ic < 7;
+        const x = inBounds ? grid[ir][ic] : 0;
+        const w = k[kr][kc];
+        const prod = x * w;
+        sum += prod;
+        cells.push({ ir, ic, x, w, prod, inBounds });
+      }
+      rows.push(cells);
+    }
+    return { rows, sum, relu: Math.max(0, sum), kernelLabel: kernelsMeta[kernel] };
+  }
+  function fmtCnn(v, d = 2) { return `${v >= 0 ? '' : ''}${Number(v).toFixed(d)}`; }
+  function renderDetail() {
+    if (!detailBodyEl) return;
+    const { vals, size } = computeOutputs();
+    const total = size * size;
+    if (!total) { detailBodyEl.innerHTML = '<p class="dv-note">当前配置没有输出像素。</p>'; return; }
+    const cur = Math.max(0, Math.min(total - 1, scanIdx));
+    const or = Math.floor(cur / size), oc = cur % size;
+    const v = vals[or]?.[oc] ?? 0;
+    if (detailTitleEl) detailTitleEl.textContent = `输出 (${or}, ${oc}) · 卷积手算`;
+    if (detailView === 'conv') {
+      const wc = windowCalc(or, oc);
+      const cellsHtml = wc.rows.map((row) => `<tr>${row.map((c) => `<td class="${c.inBounds ? '' : 'out'}" title="输入 (${c.ir},${c.ic})"><span class="dv-cnn-mx">${c.inBounds ? fmtCnn(c.x, 1) : '0*'}</span><i>×</i><span class="dv-cnn-mw">${fmtCnn(c.w, 1)}</span><em>= ${fmtCnn(c.prod, 2)}</em></td>`).join('')}</tr>`).join('');
+      detailBodyEl.innerHTML = `<div class="dv-cnn-math"><table class="dv-cnn-math-grid"><tbody>${cellsHtml}</tbody></table>
+        <div class="dv-cnn-math-sum"><span>Σ 逐项乘积 = <b data-cnn-sum>${fmtCnn(wc.sum, 2)}</b></span><span>ReLU(${fmtCnn(wc.sum, 2)}) = <b data-cnn-relu>${fmtCnn(wc.relu, 2)}</b></span><span>卷积核：${wc.kernelLabel}${pad ? ' · 补零' : ''}${stride === 2 ? ' · 步幅 2' : ''}</span></div>
+        <p class="dv-cnn-math-note">每个格子 = 输入像素 × 卷积核权重（* 表示补零位置取 0），9 项相加得到输出 ${fmtCnn(v, 2)}；负值经 ReLU 截断为 0。</p></div>`;
+    } else if (detailView === 'relu') {
+      let maxAbs = 0.001;
+      vals.forEach((row) => row.forEach((x) => { maxAbs = Math.max(maxAbs, Math.abs(x)); }));
+      detailBodyEl.innerHTML = `<div class="dv-cnn-detail-grid" style="--cols:${size}">${vals.map((row, r) => row.map((x, c) => {
+        const t = Math.min(1, Math.abs(x) / maxAbs);
+        const color = x > 0 ? `rgba(10,138,114,${0.12 + t * 0.68})` : 'rgba(120,130,140,0.14)';
+        return `<span class="dv-cnn-detail-cell${r === or && c === oc ? ' active' : ''}" style="background:${color}" title="ReLU(${fmtCnn(x, 2)})">${x > 0 ? fmtCnn(x, 1) : '0'}</span>`;
+      }).join('')).join('')}</div>
+        <p class="dv-cnn-math-note">ReLU(x) = max(0, x)：负值全部归零，正值保留；当前选中的输出 (${or}, ${oc}) 激活后为 <b data-cnn-relu>${fmtCnn(Math.max(0, v), 2)}</b>。这样网络只保留被卷积核「认可」的响应。</p>`;
+    } else {
+      const outSize = Math.max(1, Math.floor(size / 2));
+      const pooled = [];
+      for (let r = 0; r < outSize; r++) {
+        const row = [];
+        for (let c = 0; c < outSize; c++) {
+          let m = -Infinity;
+          for (let dr = 0; dr < 2; dr++) for (let dc = 0; dc < 2; dc++) {
+            const rr = r * 2 + dr, cc = c * 2 + dc;
+            if (rr < size && cc < size) m = Math.max(m, Math.max(0, vals[rr][cc]));
+          }
+          row.push(m === -Infinity ? 0 : m);
+        }
+        pooled.push(row);
+      }
+      let maxAbs = 0.001;
+      pooled.forEach((row) => row.forEach((x) => { maxAbs = Math.max(maxAbs, x); }));
+      detailBodyEl.innerHTML = `<div class="dv-cnn-pool-row"><div><b>ReLU 特征图 ${size}×${size}</b><div class="dv-cnn-detail-grid compact" style="--cols:${size}">${vals.map((row, r) => row.map((x, c) => `<span class="dv-cnn-detail-cell${r === or && c === oc ? ' active' : ''}">${x > 0 ? fmtCnn(x, 1) : '0'}</span>`).join('')).join('')}</div></div>
+        <div class="dv-cnn-pool-arrow">2×2 取最大 →</div>
+        <div><b>最大池化 ${outSize}×${outSize}</b><div class="dv-cnn-detail-grid compact" style="--cols:${outSize}">${pooled.map((row, r) => row.map((x, c) => {
+          const t = Math.min(1, x / maxAbs);
+          return `<span class="dv-cnn-detail-cell" style="background:rgba(10,138,114,${0.12 + t * 0.68})">${x ? fmtCnn(x, 1) : '0'}</span>`;
+        }).join('')).join('')}</div></div></div>
+        <p class="dv-cnn-math-note">2×2 最大池化在每块 2×2 区域里取最大值（步幅 2），把 ${size}×${size} 特征图压成 ${outSize}×${outSize}，保留最强响应并减少后续计算量。</p>`;
+    }
   }
   function renderInput() {
     inputGridEl.innerHTML = grid.map((row, r) => row.map((v, c) => `<button type="button" class="dv-cell" data-cell="${r},${c}" title="输入 (${r},${c}) = ${shorten(v)}" style="--v:${v}"></button>`).join('')).join('');
@@ -648,6 +726,7 @@ function setupCNN(root) {
     const v = vals[or]?.[oc];
     out.windowLabel.textContent = `卷积核 ${kernelsMeta[kernel]} · 步幅 ${stride} · ${pad ? '补零' : '不补零'}`;
     out.status.textContent = `窗口 (${or}, ${oc}) → 输出 ${v != null ? shorten(v) : '—'} · 已选 ${scanIdx + 1} / ${vals.length * vals[0].length}`;
+    renderDetail();
   }
   function stopScan() { scanning = false; if (scanTimer) { stopEvery(scanTimer); scanTimer = 0; } root.querySelector('[data-scan-toggle]').textContent = '开始扫描'; }
   function startScan() {
@@ -699,10 +778,175 @@ function setupCNN(root) {
     scanIdx = (scanIdx + 1) % (size * size);
     highlightScan();
   });
+  $$(root, '[data-cnn-view]').forEach((b) => on(b, 'click', () => {
+    detailView = b.dataset.cnnView;
+    $$(root, '[data-cnn-view]').forEach((x) => x.classList.toggle('active', x === b));
+    renderDetail();
+  }));
   loadPattern('edge');
   renderAll();
   if (scanning) startScan(); else { root.querySelector('[data-scan-toggle]').textContent = '开始扫描'; }
   return () => { if (scanTimer) stopEvery(scanTimer); cleanup(); };
+}
+
+function setupTransformerLab(root) {
+  if (!root) return () => {};
+  const { on, cleanup } = baseHelpers(root);
+  const tokens = ATTENTION_TOKENS;
+  let queryIdx = 2;
+  let causal = true;
+  let step = TRANSFORMER_STEPS.length - 1;
+  let temperature = 1;
+  let topK = 0;
+  let topP = 1;
+  const fmt = (v, d = 2) => (Number.isFinite(v) ? v.toFixed(d) : '—');
+  const pct = (v) => Math.round((Number(v) || 0) * 100);
+  const vecHtml = (vec, cls = '') => `<span class="dv-attn-vec ${cls}">${vec.map((v) => {
+    const alpha = Math.min(1, Math.max(0.18, Math.abs(Number(v)) / 3.2));
+    return `<i style="opacity:${(0.35 + alpha * 0.65).toFixed(2)}">${fmt(v, 2)}</i>`;
+  }).join('')}</span>`;
+  root.innerHTML = `
+    <div class="dv-lab dv-transformer" aria-label="Transformer 全链路实验：多头注意力、残差 LayerNorm、FFN 与下一词采样">
+      <div class="dv-tr-head">
+        <div><span class="dv-tr-kicker">Transformer 块 · 全链路</span><b>从多头注意力到下一词概率</b></div>
+        <span class="dv-tr-badge">真实小模型计算</span>
+      </div>
+      <div class="dv-tr-steps" role="tablist" aria-label="Transformer 前向步骤">
+        ${TRANSFORMER_STEPS.map((st, i) => `<button type="button" class="dv-tr-step${i === step ? ' active' : ''}" data-tr-step="${i}" role="tab" aria-selected="${i === step}"><span>${i + 1}</span>${st.label}</button>`).join('')}
+      </div>
+      <div class="dv-tr-controls">
+        <div class="dv-tr-tokens" role="group" aria-label="选择当前词">
+          ${tokens.map((t, i) => `<button type="button" class="dv-tr-token${i === queryIdx ? ' active' : ''}" data-tr-token="${i}">${t}</button>`).join('')}
+        </div>
+        <label class="dv-switch"><input type="checkbox" data-tr-causal checked /><span>因果掩码</span></label>
+      </div>
+      <div class="dv-tr-panel" data-tr-panel></div>
+      <div class="dv-tr-sampling">
+        <div class="dv-tr-sampling-head"><b>下一词采样</b><span data-tr-sample-summary></span></div>
+        <div class="dv-tr-samplers">
+          <label><span>温度 T <b data-tr-out="temp">1.00</b></span><input type="range" data-tr-temp min="0.2" max="2" step="0.05" value="1" /></label>
+          <label><span>top-k</span><select data-tr-topk><option value="0" selected>全部</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="5">5</option></select></label>
+          <label><span>top-p <b data-tr-out="topp">1.00</b></span><input type="range" data-tr-topp min="0.5" max="1" step="0.05" value="1" /></label>
+        </div>
+        <div class="dv-tr-probs" data-tr-probs></div>
+      </div>
+      <div class="dv-tr-pager">
+        <button type="button" class="dv-btn" data-tr-prev>← 上一步</button>
+        <span class="dv-tr-indicator" data-tr-indicator></span>
+        <button type="button" class="dv-btn" data-tr-next>下一步 →</button>
+      </div>
+      <p class="dv-note" data-tr-note></p>
+    </div>`;
+  const panel = root.querySelector('[data-tr-panel]');
+  const probsEl = root.querySelector('[data-tr-probs]');
+  const noteEl = root.querySelector('[data-tr-note]');
+  const summaryEl = root.querySelector('[data-tr-sample-summary]');
+  const indicatorEl = root.querySelector('[data-tr-indicator]');
+  const tempEl = root.querySelector('[data-tr-temp]');
+  const topkEl = root.querySelector('[data-tr-topk]');
+  const toppEl = root.querySelector('[data-tr-topp]');
+  const tempOut = root.querySelector('[data-tr-out="temp"]');
+  const toppOut = root.querySelector('[data-tr-out="topp"]');
+  const stepBtns = [...root.querySelectorAll('[data-tr-step]')];
+  const tokenBtns = [...root.querySelectorAll('[data-tr-token]')];
+  const prevBtn = root.querySelector('[data-tr-prev]');
+  const nextBtn = root.querySelector('[data-tr-next]');
+
+  function stepHtml(f, dist) {
+    const st = TRANSFORMER_STEPS[step];
+    if (step === 0) {
+      return `<div class="dv-tr-step-title"><b>${st.label}</b><span>${st.formula}</span></div>
+        <p class="dv-tr-desc">每个词先查嵌入表变成 4 维向量；当前词「${tokens[queryIdx]}」的向量会一路经过注意力、残差和 FFN，最后用来预测下一个词。</p>
+        <div class="dv-attn-embed-grid">${tokens.map((t, i) => `<div class="dv-attn-embed-row${i === queryIdx ? ' active' : ''}"><span>${t}${i === queryIdx ? ' · 当前词' : ''}</span>${vecHtml(f.embeddings[i], 'x')}</div>`).join('')}</div>`;
+    }
+    if (step === 1) {
+      return `<div class="dv-tr-step-title"><b>${st.label}</b><span>${st.formula}</span></div>
+        <p class="dv-tr-desc">两个头各自计算 Q/K/V 和注意力权重，再把两头的 context 拼接（8 维）经过输出矩阵 W_O 投回 4 维。</p>
+        <div class="dv-tr-heads">${f.mha.heads.map((h) => `<div class="dv-tr-head-card"><div class="dv-tr-head-label" style="--hc:${h.color}"><i></i>${h.label}</div>
+          <div class="dv-tr-bars">${tokens.map((t, i) => `<div class="${causal && i > queryIdx ? 'masked' : ''}${i === queryIdx ? ' active' : ''}"><span>${t}</span><div><i style="width:${pct(h.weights[i])}%"></i></div><b>${pct(h.weights[i])}%</b></div>`).join('')}</div>
+          <div class="dv-tr-ctx"><span>context</span>${vecHtml(h.context)}</div></div>`).join('')}</div>
+        <div class="dv-tr-merge"><span>concat（8 维）</span>${vecHtml(f.mha.concat, 'concat')}<span>→ W_O → 输出（4 维）</span>${vecHtml(f.mha.output, 'out')}</div>`;
+    }
+    if (step === 2) {
+      return `<div class="dv-tr-step-title"><b>${st.label}</b><span>${st.formula}</span></div>
+        <p class="dv-tr-desc">把注意力输出加回输入（残差连接），再做 LayerNorm，让数值稳定、梯度更容易传回去。</p>
+        <div class="dv-tr-vectors">
+          <div><span>输入 x「${tokens[queryIdx]}」</span>${vecHtml(f.embedding, 'x')}</div>
+          <div><span>多头注意力输出</span>${vecHtml(f.mha.output, 'mha')}</div>
+          <div><span>x + MHA(x)</span>${vecHtml(f.residual1, 'res')}</div>
+          <div><span>LayerNorm → x₁</span>${vecHtml(f.norm1, 'norm')}</div>
+        </div>`;
+    }
+    if (step === 3) {
+      return `<div class="dv-tr-step-title"><b>${st.label}</b><span>${st.formula}</span></div>
+        <p class="dv-tr-desc">FFN 先把 4 维升到 6 维并过 ReLU，再压回 4 维；它不混合词，只对当前词的表征做非线性加工。</p>
+        <div class="dv-tr-vectors">
+          <div><span>输入 x₁</span>${vecHtml(f.norm1, 'norm')}</div>
+          <div><span>线性层 4→6 + ReLU</span>${vecHtml(f.ffnHidden, 'hidden')}</div>
+          <div><span>线性层 6→4</span>${vecHtml(f.ffnOut, 'ffn')}</div>
+        </div>`;
+    }
+    if (step === 4) {
+      return `<div class="dv-tr-step-title"><b>${st.label}</b><span>${st.formula}</span></div>
+        <p class="dv-tr-desc">FFN 输出再加回 x₁ 并过 LayerNorm，得到这个 Transformer block 的最终隐状态 h，准备送给输出头预测下一词。</p>
+        <div class="dv-tr-vectors">
+          <div><span>x₁</span>${vecHtml(f.norm1, 'norm')}</div>
+          <div><span>FFN(x₁)</span>${vecHtml(f.ffnOut, 'ffn')}</div>
+          <div><span>x₁ + FFN(x₁)</span>${vecHtml(f.residual2, 'res')}</div>
+          <div><span>LayerNorm → h</span>${vecHtml(f.norm2, 'norm')}</div>
+        </div>`;
+    }
+    const top = dist.probs.indexOf(Math.max(...dist.probs));
+    return `<div class="dv-tr-step-title"><b>${st.label}</b><span>${st.formula}</span></div>
+      <p class="dv-tr-desc">隐状态 h 经过输出头得到 5 个候选词的 logits；温度、top-k、top-p 只改变采样分布，不改变模型已经算出的 logits。</p>
+      <div class="dv-tr-logits"><div><span>logits</span>${vecHtml(f.logits, 'logit')}</div>
+        <div><span>当前采样</span><b class="dv-tr-topword">「${tokens[top]}」</b><em>${(dist.probs[top] * 100).toFixed(1)}%</em></div></div>
+      <div class="dv-tr-table-scroll"><table class="dv-attn-table"><thead><tr><th>候选词</th><th>logit / T</th><th>采样概率</th><th>是否保留</th></tr></thead><tbody>
+        ${tokens.map((t, i) => `<tr class="${dist.filtered[i] ? 'masked' : ''}${i === top ? ' active' : ''}"><td>${t}</td><td>${fmt(f.logits[i] / dist.temperature, 2)}</td><td><b>${(dist.probs[i] * 100).toFixed(1)}%</b></td><td>${dist.filtered[i] ? '被 top-k / top-p 过滤' : '候选'}</td></tr>`).join('')}
+      </tbody></table></div>`;
+  }
+  function render() {
+    const f = transformerForward(queryIdx, causal);
+    const dist = nextWordDistribution(f.logits, { temperature, topK, topP });
+    const st = TRANSFORMER_STEPS[step];
+    stepBtns.forEach((b, i) => { b.classList.toggle('active', i === step); b.setAttribute('aria-selected', i === step ? 'true' : 'false'); });
+    tokenBtns.forEach((b, i) => b.classList.toggle('active', i === queryIdx));
+    if (indicatorEl) indicatorEl.textContent = `步骤 ${step + 1} / ${TRANSFORMER_STEPS.length} · ${st.label}`;
+    if (prevBtn) prevBtn.disabled = step === 0;
+    if (nextBtn) nextBtn.disabled = step === TRANSFORMER_STEPS.length - 1;
+    panel.innerHTML = stepHtml(f, dist);
+    if (tempOut) tempOut.textContent = temperature.toFixed(2);
+    if (toppOut) toppOut.textContent = topP.toFixed(2);
+    const topIdx = dist.probs.indexOf(Math.max(...dist.probs));
+    if (summaryEl) summaryEl.textContent = `T=${temperature.toFixed(2)} · top-k=${topK || '全部'} · top-p=${topP.toFixed(2)} → 最高「${tokens[topIdx]}」${(dist.probs[topIdx] * 100).toFixed(1)}%`;
+    probsEl.innerHTML = tokens.map((t, i) => `<div class="dv-tr-prob-row${i === topIdx ? ' top' : ''}${dist.filtered[i] ? ' filtered' : ''}">
+      <span>${t}</span><div class="dv-tr-prob-bar"><i style="width:${pct(dist.probs[i])}%"></i></div><b>${(dist.probs[i] * 100).toFixed(1)}%</b>
+    </div>`).join('');
+    if (step === 5) {
+      noteEl.textContent = `当前「${tokens[queryIdx]}」后面最可能是「${tokens[topIdx]}」（${(dist.probs[topIdx] * 100).toFixed(1)}%）。把温度调低会让分布更尖，top-k / top-p 会直接过滤掉低概率候选。`;
+    } else {
+      noteEl.textContent = `正在看 Transformer block 的第 ${step + 1} 步：${st.label}。${causal ? '因果掩码已打开，未来词不会影响当前词。' : '因果掩码已关闭，当前词能看到整句。'}`;
+    }
+    try {
+      window.dispatchEvent(new CustomEvent('sf-transformer-sync', {
+        detail: { queryIdx, causal, step: st.key, temperature, topK, topP, topWord: tokens[topIdx], topProb: dist.probs[topIdx] },
+      }));
+    } catch { /* ignore */ }
+  }
+  on(root, 'click', (ev) => {
+    const stepBtn = ev.target.closest('[data-tr-step]');
+    if (stepBtn) { step = Number(stepBtn.dataset.trStep); render(); return; }
+    const tokBtn = ev.target.closest('[data-tr-token]');
+    if (tokBtn) { queryIdx = Number(tokBtn.dataset.trToken); if (step < 1) step = 5; render(); }
+  });
+  on(prevBtn, 'click', () => { if (step > 0) { step -= 1; render(); } });
+  on(nextBtn, 'click', () => { if (step < TRANSFORMER_STEPS.length - 1) { step += 1; render(); } });
+  on(root.querySelector('[data-tr-causal]'), 'change', (ev) => { causal = ev.target.checked; render(); });
+  on(tempEl, 'input', () => { temperature = Math.max(0.2, Math.min(2, Number(tempEl.value) || 1)); render(); });
+  on(toppEl, 'input', () => { topP = Math.max(0.5, Math.min(1, Number(toppEl.value) || 1)); render(); });
+  on(topkEl, 'change', () => { topK = Math.max(0, Number(topkEl.value) || 0); render(); });
+  render();
+  return () => { cleanup(); };
 }
 
 function setupAttention(root) {
@@ -745,7 +989,10 @@ function setupAttention(root) {
         </div>
         <p class="dv-note" data-note></p>
       </div>
-    </div>`;
+    </div>
+    <div class="dv-transformer-wrap" data-transformer-lab></div>`;
+  const transformerRoot = root.querySelector('[data-transformer-lab]');
+  const cleanupTransformer = transformerRoot ? setupTransformerLab(transformerRoot) : () => {};
   const arcsG = root.querySelector('.dv-attn-arcs');
   const tokensG = root.querySelector('.dv-attn-tokens');
   const barsEl = root.querySelector('[data-bars]');
@@ -929,6 +1176,7 @@ function setupAttention(root) {
   return () => {
     stopAuto();
     clearTimeout(syncTimer);
+    try { cleanupTransformer(); } catch { /* ignore */ }
     cleanup();
     dispatchSync(true);
   };

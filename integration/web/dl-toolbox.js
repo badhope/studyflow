@@ -44,10 +44,30 @@ function fmtGB(bytes) {
 
 /* ---------------- 工具 01：真实前向 / 反向传播的 MLP 二分类训练场 ---------------- */
 function makeDataset(kind) {
-  const seed = kind === 'moons' ? 11 : kind === 'xor' ? 23 : 37;
+  const seed = kind === 'moons' ? 11 : kind === 'xor' ? 23 : kind === 'spiral' ? 41 : kind === 'gaussian' ? 53 : 37;
   const rng = seededRandom(`studyflow-toolbox-${seed}`);
   const pts = [];
-  if (kind === 'moons') {
+  if (kind === 'spiral') {
+    for (let cls = 0; cls < 2; cls++) {
+      for (let i = 0; i < 60; i++) {
+        const r = 0.12 + (i / 60) * 1.18;
+        const angle = (i / 60) * 3.45 + cls * Math.PI + (rng() - 0.5) * 0.16;
+        const x = Math.cos(angle) * r + (rng() - 0.5) * 0.07;
+        const y = Math.sin(angle) * r + (rng() - 0.5) * 0.07;
+        pts.push({ x, y, label: cls });
+      }
+    }
+  } else if (kind === 'gaussian') {
+    for (let cls = 0; cls < 2; cls++) {
+      const cx = cls === 0 ? -0.62 : 0.62, cy = cls === 0 ? -0.42 : 0.42;
+      for (let i = 0; i < 60; i++) {
+        const u1 = Math.max(1e-6, rng()), u2 = rng();
+        const z0 = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+        const z1 = Math.sqrt(-2 * Math.log(u1)) * Math.sin(2 * Math.PI * u2);
+        pts.push({ x: Math.max(-1.45, Math.min(1.45, cx + z0 * 0.34)), y: Math.max(-1.45, Math.min(1.45, cy + z1 * 0.34)), label: cls });
+      }
+    }
+  } else if (kind === 'moons') {
     for (let cls = 0; cls < 2; cls++) {
       for (let i = 0; i < 60; i++) {
         const t = ((i + 0.5) / 60) * Math.PI;
@@ -84,10 +104,10 @@ function makeDataset(kind) {
 }
 
 /* TensorFlow.js 真实训练：2 隐藏层 MLP + Adam / Momentum / SGD */
-function makeMlpModel(TF, hidden, activation) {
+function makeMlpModel(TF, hidden, activation, inputDim = 2) {
   const model = TF.sequential();
   model.add(TF.layers.dense({
-    units: hidden, activation, inputShape: [2],
+    units: hidden, activation, inputShape: [Math.max(1, Number(inputDim) || 2)],
     kernelInitializer: TF.initializers.glorotUniform({ seed: 7 }),
   }));
   model.add(TF.layers.dense({
@@ -116,10 +136,32 @@ function setupCanvas(cv, w, h) {
   return { ctx, w, h };
 }
 
-function drawMlpStage(cv, model, data, TF) {
+function expandMlpFeatures(x, y, features) {
+  const names = Array.isArray(features) && features.length ? features : ['x1', 'x2'];
+  return names.map((f) => {
+    if (f === 'x1sq') return x * x;
+    if (f === 'x2sq') return y * y;
+    if (f === 'x1x2') return x * y;
+    if (f === 'x2') return y;
+    return x;
+  });
+}
+function buildMlpFeatureMatrix(rawX, N, features) {
+  const dim = Array.isArray(features) && features.length ? features.length : 2;
+  const out = new Float32Array(N * dim);
+  for (let i = 0; i < N; i++) {
+    const v = expandMlpFeatures(rawX[i * 2], rawX[i * 2 + 1], features);
+    for (let d = 0; d < dim; d++) out[i * dim + d] = v[d];
+  }
+  return out;
+}
+
+function drawMlpStage(cv, model, data, TF, features = ['x1', 'x2']) {
   const { ctx, w, h } = setupCanvas(cv, 560, 400);
   const mapX = (x) => ((x + 1.5) / 3) * w;
   const mapY = (y) => ((1.5 - y) / 3) * h;
+  const featNames = Array.isArray(features) && features.length ? features : ['x1', 'x2'];
+  const featDim = featNames.length;
   ctx.fillStyle = '#f7f5ec';
   ctx.fillRect(0, 0, w, h);
   const cols = 42, rows = 30;
@@ -128,15 +170,17 @@ function drawMlpStage(cv, model, data, TF) {
   let probs = null;
   if (model && data && TF) {
     try {
-      const coords = new Float32Array(cols * rows * 2);
+      const coords = new Float32Array(cols * rows * featDim);
       for (let r = 0; r < rows; r++) {
         for (let c = 0; c < cols; c++) {
-          const idx = (r * cols + c) * 2;
-          coords[idx] = -1.5 + ((c + 0.5) / cols) * 3;
-          coords[idx + 1] = 1.5 - ((r + 0.5) / rows) * 3;
+          const idx = (r * cols + c) * featDim;
+          const gx = -1.5 + ((c + 0.5) / cols) * 3;
+          const gy = 1.5 - ((r + 0.5) / rows) * 3;
+          const v = expandMlpFeatures(gx, gy, featNames);
+          for (let d = 0; d < featDim; d++) coords[idx + d] = v[d];
         }
       }
-      probs = TF.tidy(() => TF.sigmoid(model.predict(TF.tensor2d(coords, [cols * rows, 2]))).dataSync());
+      probs = TF.tidy(() => TF.sigmoid(model.predict(TF.tensor2d(coords, [cols * rows, featDim]))).dataSync());
     } catch { probs = null; }
   }
   for (let r = 0; r < rows; r++) {
@@ -187,25 +231,35 @@ function drawMlpLoss(cv, history) {
     ctx.fillText('点击「开始训练」，损失曲线会出现在这里', padL + 6, h / 2 + 4);
     return;
   }
-  const maxLoss = Math.max(0.1, ...history.map((d) => d.loss));
+  const maxLoss = Math.max(0.1, ...history.map((d) => Math.max(d.loss || 0, d.testLoss || 0)));
   const maxStep = Math.max(1, ...history.map((d) => d.step));
   ctx.fillStyle = 'rgba(20, 52, 46, .5)';
   ctx.font = '11px system-ui, sans-serif';
   ctx.fillText(maxLoss.toFixed(2), 4, padT + 9);
   ctx.fillText('0', 20, padT + ph);
-  ctx.beginPath();
-  history.forEach((d, i) => {
-    const x = padL + (d.step / maxStep) * pw;
-    const y = padT + (1 - Math.min(1, d.loss / maxLoss)) * ph;
-    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-  });
-  ctx.strokeStyle = '#0f8f7a'; ctx.lineWidth = 2.4; ctx.lineJoin = 'round'; ctx.lineCap = 'round'; ctx.stroke();
+  const drawLine = (key, color, width) => {
+    ctx.beginPath();
+    let any = false;
+    history.forEach((d, i) => {
+      if (!Number.isFinite(d[key])) return;
+      const x = padL + (d.step / maxStep) * pw;
+      const y = padT + (1 - Math.min(1, d[key] / maxLoss)) * ph;
+      if (!any) { ctx.moveTo(x, y); any = true; } else ctx.lineTo(x, y);
+    });
+    if (!any) return;
+    ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineJoin = 'round'; ctx.lineCap = 'round'; ctx.stroke();
+  };
+  drawLine('loss', '#0f8f7a', 2.4);
+  drawLine('testLoss', '#d97a2b', 1.8);
   const last = history[history.length - 1];
   const lx = padL + (last.step / maxStep) * pw;
   const ly = padT + (1 - Math.min(1, last.loss / maxLoss)) * ph;
   ctx.beginPath(); ctx.arc(lx, ly, 4, 0, Math.PI * 2); ctx.fillStyle = '#0f8f7a'; ctx.fill();
   ctx.fillStyle = 'rgba(20, 52, 46, .55)';
-  ctx.fillText('loss', padL, 11);
+  ctx.fillText('训练 loss', padL, 11);
+  ctx.fillStyle = '#b56a1f';
+  ctx.fillText('测试 loss', padL + 66, 11);
+  ctx.fillStyle = 'rgba(20, 52, 46, .55)';
   ctx.fillText(`step ${last.step}`, Math.max(padL, w - padR - 66), h - 5);
 }
 
@@ -218,6 +272,8 @@ function initMlpTool(root, on) {
   const outStep = $('[data-mlp-out="epoch"]', scope);
   const outLoss = $('[data-mlp-out="loss"]', scope);
   const outAcc = $('[data-mlp-out="acc"]', scope);
+  const outTestLoss = $('[data-mlp-out="testloss"]', scope);
+  const outTestAcc = $('[data-mlp-out="testacc"]', scope);
   const outStatus = $('[data-mlp-out="status"]', scope);
   const startBtn = $('[data-mlp-action="start"]', scope);
   const resetBtn = $('[data-mlp-action="reset"]', scope);
@@ -227,18 +283,27 @@ function initMlpTool(root, on) {
     activation: $('[data-mlp="activation"]', scope),
     optimizer: $('[data-mlp="optimizer"]', scope),
     lr: $('[data-mlp="lr"]', scope),
+    l2: $('[data-mlp="l2"]', scope),
+    batch: $('[data-mlp="batch"]', scope),
   };
-  let model = null, optimizer = null, xTensor = null, yTensor = null, data = null;
+  const featureEls = $$('[data-mlp-feature]', scope);
+  let featureNames = ['x1', 'x2'];
+  let model = null, optimizer = null, xTrain = null, yTrain = null, xTest = null, yTest = null, data = null;
   let step = 0, targetSteps = 500, running = false, raf = 0, lastTick = 0;
   let lossHistory = [];
-  let lastLoss = 0, lastAcc = 0;
+  let lastLoss = 0, lastAcc = 0, lastTestLoss = 0, lastTestAcc = 0;
 
+  const readFeatures = () => {
+    let names = featureEls.filter((el) => el.checked).map((el) => el.value);
+    if (!names.length) {
+      names = ['x1'];
+      featureEls.forEach((el) => { el.checked = el.value === 'x1'; });
+    }
+    return names;
+  };
   const disposeModel = () => {
-    try { optimizer?.dispose?.(); } catch { /* ignore */ }
-    try { xTensor?.dispose?.(); } catch { /* ignore */ }
-    try { yTensor?.dispose?.(); } catch { /* ignore */ }
-    try { model?.dispose?.(); } catch { /* ignore */ }
-    optimizer = null; xTensor = null; yTensor = null; model = null;
+    [optimizer, xTrain, yTrain, xTest, yTest, model].forEach((obj) => { try { obj?.dispose?.(); } catch { /* ignore */ } });
+    optimizer = null; xTrain = null; yTrain = null; xTest = null; yTest = null; model = null;
   };
   const stop = () => {
     if (running && model && step > 0) { try { syncMetrics(); redraw(); } catch { /* ignore */ } }
@@ -250,15 +315,32 @@ function initMlpTool(root, on) {
     if (outStep) outStep.textContent = String(step);
     if (outLoss) outLoss.textContent = step ? lastLoss.toFixed(3) : '—';
     if (outAcc) outAcc.textContent = step ? `${Math.round(lastAcc * 100)}%` : '—';
+    if (outTestLoss) outTestLoss.textContent = step ? lastTestLoss.toFixed(3) : '—';
+    if (outTestAcc) outTestAcc.textContent = step ? `${Math.round(lastTestAcc * 100)}%` : '—';
   };
   const redraw = () => {
-    if (stageCv) drawMlpStage(stageCv, model, data, TF);
+    if (stageCv) drawMlpStage(stageCv, model, data, TF, featureNames);
     if (lossCv) drawMlpLoss(lossCv, lossHistory);
+  };
+  const buildTensors = () => {
+    const dim = featureNames.length;
+    const N = data.N;
+    const Xall = buildMlpFeatureMatrix(data.X, N, featureNames);
+    const trIdx = [], teIdx = [];
+    for (let i = 0; i < N; i++) { if (i % 4 === 3) teIdx.push(i); else trIdx.push(i); }
+    const xtr = new Float32Array(trIdx.length * dim), ytr = new Float32Array(trIdx.length);
+    const xte = new Float32Array(teIdx.length * dim), yte = new Float32Array(teIdx.length);
+    trIdx.forEach((idx, i) => { ytr[i] = data.y[idx]; for (let d = 0; d < dim; d++) xtr[i * dim + d] = Xall[idx * dim + d]; });
+    teIdx.forEach((idx, i) => { yte[i] = data.y[idx]; for (let d = 0; d < dim; d++) xte[i * dim + d] = Xall[idx * dim + d]; });
+    xTrain = TF.tensor2d(xtr, [trIdx.length, dim]); yTrain = TF.tensor2d(ytr, [trIdx.length, 1]);
+    xTest = TF.tensor2d(xte, [teIdx.length, dim]); yTest = TF.tensor2d(yte, [teIdx.length, 1]);
+    data.trainN = trIdx.length; data.testN = teIdx.length;
   };
   const reset = () => {
     stop(); disposeModel();
+    featureNames = readFeatures();
     data = makeDataset(config.dataset.value);
-    step = 0; targetSteps = 500; lossHistory = []; lastLoss = 0; lastAcc = 0;
+    step = 0; targetSteps = 500; lossHistory = []; lastLoss = 0; lastAcc = 0; lastTestLoss = 0; lastTestAcc = 0;
     if (!TF) {
       if (outStatus) outStatus.textContent = 'TensorFlow.js 未加载，训练场暂不可用；请刷新页面重试。';
       if (startBtn) startBtn.disabled = true;
@@ -268,32 +350,54 @@ function initMlpTool(root, on) {
     if (startBtn) startBtn.disabled = false;
     const hidden = Number(config.hidden.value) || 8;
     const act = config.activation.value || 'tanh';
-    model = makeMlpModel(TF, hidden, act);
+    buildTensors();
+    model = makeMlpModel(TF, hidden, act, featureNames.length);
     optimizer = makeMlpOptimizer(TF, config.optimizer.value, Number(config.lr.value) || 0.05);
-    xTensor = TF.tensor2d(new Float32Array(data.X), [data.N, 2]);
-    yTensor = TF.tensor2d(new Float32Array(data.y), [data.N, 1]);
-    if (outStatus) outStatus.textContent = 'TensorFlow.js 已就绪；点击「开始训练」后模型从随机权重开始学习。';
+    if (outStatus) outStatus.textContent = `TensorFlow.js 已就绪：特征 ${featureNames.join(' + ')}，训练 ${data.trainN} 条 / 测试 ${data.testN} 条；点击「开始训练」。`;
     if (startBtn) startBtn.textContent = '开始训练';
     updateMetrics(); redraw();
   };
+  const evalSet = (xT, yT) => TF.tidy(() => {
+    const logits = model.apply(xT);
+    const lossVal = Number(TF.losses.sigmoidCrossEntropy(yT, logits).mean().dataSync()[0]);
+    const probs = TF.sigmoid(logits).dataSync();
+    const labels = yT.dataSync();
+    let correct = 0;
+    for (let i = 0; i < probs.length; i++) if ((probs[i] >= 0.5 ? 1 : 0) === labels[i]) correct++;
+    return { lossVal, acc: correct / Math.max(1, probs.length) };
+  });
   const syncMetrics = () => {
-    const res = TF.tidy(() => {
-      const logits = model.apply(xTensor);
-      const lossVal = Number(TF.losses.sigmoidCrossEntropy(yTensor, logits).mean().dataSync()[0]);
-      const probs = TF.sigmoid(logits).dataSync();
-      let correct = 0;
-      for (let i = 0; i < data.N; i++) if ((probs[i] >= 0.5 ? 1 : 0) === data.y[i]) correct++;
-      return { lossVal, acc: correct / data.N };
-    });
-    lastLoss = res.lossVal; lastAcc = res.acc;
-    if (step === 1 || step % 5 === 0) lossHistory.push({ step, loss: lastLoss });
+    const tr = evalSet(xTrain, yTrain);
+    const te = evalSet(xTest, yTest);
+    lastLoss = tr.lossVal; lastAcc = tr.acc; lastTestLoss = te.lossVal; lastTestAcc = te.acc;
+    if (step === 1 || step % 5 === 0) lossHistory.push({ step, loss: lastLoss, testLoss: lastTestLoss });
     updateMetrics();
   };
   const trainOnce = () => {
+    const batchSize = Number(config.batch.value) || 0;
+    let xb = xTrain, yb = yTrain, xbT = null, ybT = null, idxT = null;
+    if (batchSize > 0 && batchSize < data.trainN) {
+      const idx = new Int32Array(batchSize);
+      for (let i = 0; i < batchSize; i++) idx[i] = Math.floor(Math.random() * data.trainN);
+      idxT = TF.tensor1d(idx, 'int32');
+      xbT = TF.gather(xTrain, idxT); ybT = TF.gather(yTrain, idxT);
+      xb = xbT; yb = ybT;
+    }
+    const l2 = Number(config.l2.value) || 0;
     optimizer.minimize(() => {
-      const logits = model.apply(xTensor);
-      return TF.losses.sigmoidCrossEntropy(yTensor, logits).mean();
+      const logits = model.apply(xb);
+      let loss = TF.losses.sigmoidCrossEntropy(yb, logits).mean();
+      if (l2 > 0) {
+        let reg = TF.scalar(0);
+        for (const layer of model.layers) {
+          const ws = typeof layer.getWeights === 'function' ? layer.getWeights() : [];
+          if (ws && ws[0]) reg = reg.add(TF.sum(ws[0].square()));
+        }
+        loss = loss.add(reg.mul(l2));
+      }
+      return loss;
     }, false);
+    try { idxT?.dispose?.(); xbT?.dispose?.(); ybT?.dispose?.(); } catch { /* ignore */ }
     step += 1;
     if (step === 1 || step % 5 === 0) syncMetrics();
   };
@@ -310,7 +414,7 @@ function initMlpTool(root, on) {
   };
   const finish = () => {
     stop();
-    if (outStatus) outStatus.textContent = `已完成 ${step} 步训练。可以继续训练、换配置重置，或换一个数据集观察决策边界。`;
+    if (outStatus) outStatus.textContent = `已完成 ${step} 步训练（特征 ${featureNames.join(' + ')}）。可以继续训练、换配置重置，或换数据集 / 特征观察决策边界与测试损失。`;
   };
   const start = () => {
     if (!TF) return;
@@ -319,12 +423,13 @@ function initMlpTool(root, on) {
     if (step >= targetSteps) targetSteps += 300;
     running = true; lastTick = 0;
     if (startBtn) startBtn.textContent = '暂停训练';
-    if (outStatus) outStatus.textContent = 'TensorFlow.js 正在用全部样本做梯度下降，观察决策边界与损失变化。';
+    if (outStatus) outStatus.textContent = `TensorFlow.js 正在训练（batch=${Number(config.batch.value) ? Number(config.batch.value) : '全量'}，L2=${Number(config.l2.value) || 0}）：绿色为训练损失，橙色为测试损失。`;
     raf = requestAnimationFrame(tick);
   };
   on(startBtn, 'click', () => { if (running) { stop(); if (startBtn) startBtn.textContent = '继续训练'; if (outStatus) outStatus.textContent = '已暂停；点击「继续训练」接着跑。'; } else start(); });
   on(resetBtn, 'click', reset);
   Object.values(config).forEach((el) => on(el, 'change', reset));
+  featureEls.forEach((el) => on(el, 'change', reset));
   reset();
   return {
     cleanup: () => { stop(); disposeModel(); },
@@ -332,6 +437,11 @@ function initMlpTool(root, on) {
       step,
       loss: step ? lastLoss.toFixed(3) : '—',
       acc: step ? `${Math.round(lastAcc * 100)}%` : '—',
+      testloss: step ? lastTestLoss.toFixed(3) : '—',
+      testacc: step ? `${Math.round(lastTestAcc * 100)}%` : '—',
+      features: featureNames.join('+'),
+      l2: config.l2 ? config.l2.value : '0',
+      batch: config.batch ? config.batch.value : '0',
       running,
       engine: 'tensorflow.js',
     }),
@@ -597,23 +707,34 @@ export function mountDeepLearningToolbox(root) {
               <div><span>训练步数</span><b data-mlp-out="epoch">0</b></div>
               <div><span>训练损失</span><b data-mlp-out="loss">—</b></div>
               <div><span>训练准确率</span><b data-mlp-out="acc">—</b></div>
+              <div><span>测试损失</span><b data-mlp-out="testloss">—</b></div>
+              <div><span>测试准确率</span><b data-mlp-out="testacc">—</b></div>
             </div>
             <div class="dl-mlp-loss-wrap"><canvas class="dl-mlp-loss-canvas" data-mlp-canvas="loss" aria-label="训练损失曲线"></canvas></div>
           </div>
           <aside class="dl-mlp-controls">
-            <label class="dl-field"><span>数据集</span><select data-mlp="dataset"><option value="moons">双月形（弯曲边界）</option><option value="circles">同心圆（环形边界）</option><option value="xor">异或棋盘（四块分布）</option></select></label>
+            <label class="dl-field"><span>数据集</span><select data-mlp="dataset"><option value="moons">双月形（弯曲边界）</option><option value="circles">同心圆（环形边界）</option><option value="xor">异或棋盘（四块分布）</option><option value="spiral">双螺旋（交织螺旋）</option><option value="gaussian">双高斯团（两个簇）</option></select></label>
+            <div class="dl-field"><span>输入特征（至少选 1 个）</span><div class="dl-mlp-features" role="group" aria-label="输入特征开关">
+              <label><input type="checkbox" data-mlp-feature value="x1" checked /><span>x₁</span></label>
+              <label><input type="checkbox" data-mlp-feature value="x2" checked /><span>x₂</span></label>
+              <label><input type="checkbox" data-mlp-feature value="x1sq" /><span>x₁²</span></label>
+              <label><input type="checkbox" data-mlp-feature value="x2sq" /><span>x₂²</span></label>
+              <label><input type="checkbox" data-mlp-feature value="x1x2" /><span>x₁x₂</span></label>
+            </div></div>
             <div class="dl-field-grid">
               <label class="dl-field"><span>隐藏层宽度</span><select data-mlp="hidden"><option value="4">4</option><option value="8" selected>8</option><option value="16">16</option></select></label>
               <label class="dl-field"><span>激活函数</span><select data-mlp="activation"><option value="relu">ReLU</option><option value="tanh" selected>Tanh</option><option value="sigmoid">Sigmoid</option></select></label>
               <label class="dl-field"><span>优化器</span><select data-mlp="optimizer"><option value="adam" selected>Adam</option><option value="momentum">SGD + Momentum</option><option value="sgd">朴素 SGD</option></select></label>
               <label class="dl-field"><span>学习率</span><select data-mlp="lr"><option value="0.001">0.001</option><option value="0.01">0.01</option><option value="0.05" selected>0.05</option><option value="0.1">0.1</option><option value="0.3">0.3</option></select></label>
+              <label class="dl-field"><span>L2 正则</span><select data-mlp="l2"><option value="0" selected>关闭</option><option value="0.0001">0.0001</option><option value="0.001">0.001</option><option value="0.01">0.01</option></select></label>
+              <label class="dl-field"><span>批大小 batch</span><select data-mlp="batch"><option value="0" selected>全量 120</option><option value="16">16</option><option value="32">32</option><option value="64">64</option></select></label>
             </div>
             <div class="dl-mlp-buttons">
               <button type="button" class="dl-primary-btn" data-mlp-action="start">开始训练</button>
               <button type="button" class="dl-ghost-btn" data-mlp-action="reset">重置</button>
             </div>
             <p class="dl-mlp-status" data-mlp-out="status" role="status">配置已就绪；点击「开始训练」后模型从随机权重开始学习。</p>
-            <p class="dl-mlp-note">更换任意配置都会重置网络。先试 Tanh + Adam，再切到 ReLU 或朴素 SGD，观察损失曲线是否更慢或震荡。</p>
+            <p class="dl-mlp-note">更换任意配置都会重置网络。先试 Tanh + Adam，再切到 ReLU / 朴素 SGD，或换双螺旋、打开 x₁² / x₁x₂ 特征、调大 L2 正则，观察训练与测试损失曲线（绿色 = 训练，橙色 = 测试）是否更慢、更稳或过拟合。</p>
           </aside>
         </div>
       </section>

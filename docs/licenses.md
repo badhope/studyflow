@@ -64,6 +64,12 @@
 | ClassQuiz | github.com/mawoka-myblock/ClassQuiz | MPL-2.0 | 仅参考，不引入 |
 | BigBlueButton | github.com/bigbluebutton/bigbluebutton | LGPL（官网） | 仅参考，不替换 LiveKit/SRS |
 
+## v0.23.0 新增原创模块（未引入第三方代码）
+
+- 前端：`notebook-lab.js`、`classroom-extras.js`，以及扩展的 `dl-attention.js` / `dl-viz.js` / `dl-scenes.js` / `dl-toolbox.js` / `tutor-3d.js`。
+- 服务端：`knowledge-tracing.js`（BKT-Lite 原创实现）、`mastery-path.js`、`course-blocks.js`。
+- 设计启发来自 DeepTutor（Apache-2.0）、Oppia（Apache-2.0）、Transformer Explainer（MIT）、CNN Explainer（MIT）、TensorFlow Playground（Apache-2.0）、llm-viz（MIT）、3d-force-graph（MIT）、pyKT（MIT）、LearnHouse（AGPL-3.0，仅参考不复制）、JupyterLite（BSD-3-Clause）、ClassQuiz（MPL-2.0）、BigBlueButton（LGPL，仅参考）与 TensorSpace（Apache-2.0）；所有代码均为原创实现，未复制第三方源码。
+
 ## 已排除（GPL / AGPL / 需商业授权，未克隆）
 
 | 项目 | 原因 |

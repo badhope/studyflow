@@ -238,7 +238,7 @@ function composeLearnerMemory(input = {}) {
   });
 
   return {
-    version: 'v0.22.0',
+    version: 'v0.23.0',
     generatedAt,
     className: input.className || '',
     classId: input.classId == null ? null : Number(input.classId),
@@ -249,8 +249,12 @@ function composeLearnerMemory(input = {}) {
       recentMistakes: pendingMistakes.length,
       mastered: progress.masteredCount,
       totalNodes: progress.totalNodes,
+      dueReviews: input.masteryPath?.summary?.dueReviews || 0,
+      knowledgeTracing: input.tracing?.summary?.averageMastery || 0,
     },
     layers: { l1, l2, l3 },
+    masteryPath: input.masteryPath || null,
+    tracing: input.tracing || null,
     nextActions: nextActions.slice(0, 3),
   };
 }
@@ -263,6 +267,17 @@ function buildLearnerMemoryPrompt(memory) {
   lines.push('## 导师长期记忆（由平台学习记录自动汇总，可审计，不是猜测）');
   lines.push(`- 记忆生成时间：${memory.generatedAt || ''}`);
   for (const fact of l2) lines.push(`- ${fact.label}：${fact.text}`);
+  const mp = memory.masteryPath;
+  if (mp && mp.next) {
+    const due = mp.summary && mp.summary.dueReviews ? `；到期复习 ${mp.summary.dueReviews} 项` : '';
+    const checks = mp.summary && mp.summary.moduleChecksReady ? `；可做综合检查 ${mp.summary.moduleChecksReady} 个模块` : '';
+    lines.push(`- 掌握路径下一步：${clean(mp.next.name, 30)}（${mp.next.evidenceLabel || '概念型'}证据：${clean(mp.next.evidenceExpect || '', 50)}）${due}${checks}`);
+  }
+  const tr = memory.tracing;
+  if (tr && Array.isArray(tr.recommendations) && tr.recommendations.length) {
+    const r0 = tr.recommendations[0];
+    lines.push(`- 知识追踪预测（${tr.model || 'BKT'}）：优先补「${clean(r0.name, 24)}」，预测掌握度 ${Number(r0.predictedMastery) || 0}%；平均预测掌握度 ${tr.summary?.averageMastery || 0}%。`);
+  }
   lines.push('- 使用规则：只在与本轮问题相关时自然引用其中 1 条（例如“根据你最近的错题记录…”），不要一次罗列全部记忆，不要向学生暴露内部编号或表名；记忆与当前知识图谱冲突时，以「知识图谱与当前掌握情况」和本轮课程原文为准；没有记录支撑时不要编造学习历史。');
   return lines.join('\n');
 }

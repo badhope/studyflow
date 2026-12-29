@@ -1,7 +1,8 @@
-/* 学习不通 StudyFlow · v0.22.0 注意力分步实验室的确定性小模型
-   - 参考 Transformer Explainer 的「Q/K/V → 缩放点积 → Softmax → 加权输出」可点击步骤
+/* 学习不通 StudyFlow · v0.22.0 / v0.23.0 注意力与 Transformer 全链路教学小模型
+   - v0.22：参考 Transformer Explainer 的「Q/K/V → 缩放点积 → Softmax → 加权输出」可点击步骤
+   - v0.23：补齐多头注意力、残差 + LayerNorm、FFN、下一词 logits 与 temperature / top-k / top-p 采样
    - 纯前端、零依赖的 4 维教学玩具向量：所有数值在浏览器里真实计算，不冒充 GPT-2 权重
-   - dl-viz.js（2D 注意力实验室）与 dl-scenes.js（3D 注意力光束）共用同一份 tokens 与权重，保证联动一致 */
+   - dl-viz.js（2D 实验室）与 dl-scenes.js（3D 层栈/光束）共用同一份 tokens 与权重，保证联动一致 */
 
 export const ATTENTION_TOKENS = ['小猫', '坐在', '垫子', '上', '打呼噜'];
 
@@ -90,4 +91,207 @@ export function attentionForward(queryIdx = 4, causal = false) {
 /** 只取某个 query 词的权重（3D 场景联动用）。 */
 export function attentionWeights(queryIdx = 4, causal = false) {
   return attentionForward(queryIdx, causal).weights;
+}
+
+
+/* ==========================================================================
+   v0.23.0：多头注意力 + 残差 / LayerNorm + FFN + 下一词概率采样
+   —— 参考 Transformer Explainer 的 Attention/MLP/Linear+Softmax/Temperature 分层
+   —— 仍是教学小模型（4 维向量 + 2 个头 + 5 个词），但每一步都在浏览器真实计算
+   ========================================================================== */
+
+export const ATTENTION_HEADS = [
+  {
+    id: 'h1', label: '头 1 · 句法与位置', color: '#0d9478',
+    WQ, WK, WV,
+  },
+  {
+    id: 'h2', label: '头 2 · 语义与状态', color: '#b56a1f',
+    WQ: [
+      [0.15, 0.75, 0.20, 0.05],
+      [0.70, 0.10, 0.15, 0.25],
+      [0.30, 0.25, 0.45, 0.40],
+      [-0.10, 0.40, 0.55, 0.30],
+    ],
+    WK: [
+      [0.55, 0.15, 0.25, 0.10],
+      [0.10, 0.65, 0.20, 0.30],
+      [0.25, 0.20, 0.60, 0.15],
+      [0.20, 0.45, 0.15, 0.55],
+    ],
+    WV: [
+      [0.55, 0.20, 0.15, 0.15],
+      [0.15, 0.60, 0.20, 0.10],
+      [0.20, 0.25, 0.55, 0.20],
+      [0.10, 0.35, 0.25, 0.55],
+    ],
+  },
+];
+
+// 多头拼接后的输出投影（8 维 → 4 维）；数值保持温和，残差后由 LayerNorm 归一化
+export const WO = [
+  [0.45, 0.20, 0.15, 0.10],
+  [0.15, 0.45, 0.10, 0.15],
+  [0.10, 0.15, 0.45, 0.20],
+  [0.20, 0.10, 0.15, 0.40],
+  [0.15, 0.20, 0.10, 0.15],
+  [0.05, 0.25, 0.15, 0.10],
+  [0.20, 0.05, 0.30, 0.15],
+  [0.10, 0.15, 0.10, 0.35],
+];
+
+// FFN：4 → 6（ReLU）→ 4，教学用的小型前馈网络
+export const FFN_W1 = [
+  [0.65, -0.20, 0.45, 0.15, 0.35, 0.10],
+  [0.10, 0.55, 0.25, -0.15, 0.40, 0.30],
+  [0.35, 0.15, 0.50, 0.45, 0.10, 0.25],
+  [0.20, 0.40, 0.15, 0.35, 0.30, 0.45],
+];
+export const FFN_B1 = [0.05, 0.0, 0.1, 0.0, 0.05, 0.1];
+export const FFN_W2 = [
+  [0.50, 0.10, 0.35, 0.20],
+  [0.15, 0.45, 0.10, 0.30],
+  [0.30, 0.15, 0.40, 0.10],
+  [0.20, 0.30, 0.15, 0.35],
+  [0.15, 0.10, 0.25, 0.20],
+  [0.25, 0.35, 0.10, 0.15],
+];
+export const FFN_B2 = [0.0, 0.05, 0.0, 0.05];
+
+// 下一词输出头：把 4 维隐状态映射到 5 个候选 token 的 logits（教学用固定权重）
+export const NEXT_TOKEN_LOGITS_BIAS = [0.25, 0.10, 0.15, 0.35, 1.0];
+export const NEXT_TOKEN_OUT = [
+  [0.40, 0.15, 0.20, 0.10, 0.35],
+  [0.10, 0.45, 0.15, 0.95, 0.05],
+  [0.30, 0.10, 0.45, 0.20, 0.30],
+  [0.20, 0.35, 0.10, 0.45, 1.00],
+];
+
+export const TRANSFORMER_STEPS = [
+  { key: 'embed', label: '嵌入', short: 'Token → 向量', formula: 'X ∈ R^{5×4}' },
+  { key: 'mha', label: '多头注意力', short: '2 个头并行', formula: 'head₁ / head₂ → concat → W_O' },
+  { key: 'addnorm1', label: '残差 + LayerNorm', short: 'x + MHA(x)', formula: 'x₁ = LN(x + MHA(x))' },
+  { key: 'ffn', label: 'FFN', short: '4 → 6 → 4', formula: 'FFN(x₁) = ReLU(x₁W₁+b₁)W₂+b₂' },
+  { key: 'addnorm2', label: '残差 + LayerNorm', short: 'x₁ + FFN(x₁)', formula: 'h = LN(x₁ + FFN(x₁))' },
+  { key: 'next', label: '下一词概率', short: 'logits → 采样', formula: 'p = softmax(logits / T)' },
+];
+
+function addVec(a, b) { return a.map((v, i) => v + b[i]); }
+function meanStd(v) {
+  const mean = v.reduce((s, x) => s + x, 0) / (v.length || 1);
+  const variance = v.reduce((s, x) => s + (x - mean) * (x - mean), 0) / (v.length || 1);
+  return { mean, std: Math.sqrt(variance + 1e-6) };
+}
+export function layerNorm(v, gamma, beta) {
+  const { mean, std } = meanStd(v);
+  return v.map((x, i) => ((x - mean) / std) * (gamma ? gamma[i] : 1) + (beta ? beta[i] : 0));
+}
+function relu(v) { return v.map((x) => Math.max(0, x)); }
+function linear(x, W, b) {
+  const out = new Array(W[0].length).fill(0);
+  for (let r = 0; r < x.length; r++) for (let c = 0; c < out.length; c++) out[c] += x[r] * W[r][c];
+  if (b) for (let c = 0; c < out.length; c++) out[c] += b[c] || 0;
+  return out;
+}
+
+function softmaxRow(scores, maskFuture = -1) {
+  let max = -Infinity;
+  for (let i = 0; i < scores.length; i++) {
+    if (maskFuture >= 0 && i > maskFuture) continue;
+    if (scores[i] > max) max = scores[i];
+  }
+  if (!Number.isFinite(max)) max = 0;
+  const exps = scores.map((s, i) => ((maskFuture >= 0 && i > maskFuture) ? 0 : Math.exp(s - max)));
+  const denom = exps.reduce((a, b) => a + b, 0) || 1;
+  return { weights: exps.map((e) => e / denom), denom, max };
+}
+
+/** 多头注意力：对每个头独立算 Q/K/V → 缩放点积 → 因果掩码 → Softmax → 加权 Value，再拼接并投影。 */
+export function multiHeadAttention(queryIdx = 2, causal = false) {
+  const qIdx = Math.max(0, Math.min(ATTENTION_TOKENS.length - 1, Number(queryIdx) || 0));
+  const n = ATTENTION_EMBEDDINGS.length;
+  const d = ATTENTION_EMBEDDINGS[0].length;
+  const sqrtD = Math.sqrt(d);
+  const heads = ATTENTION_HEADS.map((spec) => {
+    const Q = ATTENTION_EMBEDDINGS.map((x) => project(x, spec.WQ));
+    const K = ATTENTION_EMBEDDINGS.map((x) => project(x, spec.WK));
+    const V = ATTENTION_EMBEDDINGS.map((x) => project(x, spec.WV));
+    const q = Q[qIdx];
+    const rawScores = K.map((k) => dot(q, k) / sqrtD);
+    const maskedScores = rawScores.map((s, i) => ((causal && i > qIdx) ? -Infinity : s));
+    const { weights, denom, max } = softmaxRow(maskedScores);
+    const context = new Array(d).fill(0);
+    for (let j = 0; j < n; j++) for (let c = 0; c < d; c++) context[c] += weights[j] * V[j][c];
+    return {
+      id: spec.id, label: spec.label, color: spec.color, WQ: spec.WQ, WK: spec.WK, WV: spec.WV,
+      Q, K, V, rawScores, maskedScores, weights, context, denom, maxScore: max,
+    };
+  });
+  const concat = heads.flatMap((h) => h.context);
+  const output = linear(concat, WO).map((v) => v * 0.35);
+  return { queryIdx: qIdx, causal, heads, concat, output, d, sqrtD };
+}
+
+/** 单个 Transformer block 的前向：多头注意力 → 残差 + LN → FFN → 残差 + LN。 */
+export function transformerForward(queryIdx = 2, causal = false) {
+  const qIdx = Math.max(0, Math.min(ATTENTION_TOKENS.length - 1, Number(queryIdx) || 0));
+  const x = ATTENTION_EMBEDDINGS[qIdx].slice();
+  const mha = multiHeadAttention(qIdx, causal);
+  const residual1 = addVec(x, mha.output);
+  const norm1 = layerNorm(residual1);
+  const hiddenPre = linear(norm1, FFN_W1, FFN_B1);
+  const hidden = relu(hiddenPre);
+  const ffnOut = linear(hidden, FFN_W2, FFN_B2).map((v) => v * 0.5);
+  const residual2 = addVec(norm1, ffnOut);
+  const norm2 = layerNorm(residual2);
+  const logits = NEXT_TOKEN_OUT[0].map((_, c) => {
+    let s = NEXT_TOKEN_LOGITS_BIAS[c];
+    for (let r = 0; r < norm2.length; r++) s += norm2[r] * NEXT_TOKEN_OUT[r][c];
+    return s;
+  });
+  return {
+    tokens: ATTENTION_TOKENS, queryIdx: qIdx, causal, embedding: x, embeddings: ATTENTION_EMBEDDINGS,
+    mha, residual1, norm1, ffnHiddenPre: hiddenPre, ffnHidden: hidden, ffnOut, residual2, norm2, logits,
+  };
+}
+
+/**
+ * 温度 / top-k / top-p 采样分布（真实计算）：
+ * - temperature 缩放 logits 后再做数值稳定 Softmax；
+ * - topK > 0 只保留分数最高的 K 个词；
+ * - topP ∈ (0,1] 按概率从高到低保留累计质量刚达到 p 的最小集合。
+ * 被过滤的词概率为 0，返回 filtered 标记，UI 可据此置灰。
+ */
+export function nextWordDistribution(logits, { temperature = 1, topK = 0, topP = 1 } = {}) {
+  const t = Math.max(0.05, Math.min(4, Number(temperature) || 1));
+  const k = Math.max(0, Math.min(logits.length, Math.round(Number(topK) || 0)));
+  const p = Math.max(0.05, Math.min(1, Number(topP) || 1));
+  const scaled = logits.map((v) => v / t);
+  const base = softmaxRow(scaled);
+  const order = base.weights.map((w, i) => ({ i, w })).sort((a, b) => b.w - a.w || a.i - b.i);
+  const keep = new Set();
+  if (!k && p >= 0.999) {
+    for (const x of order) keep.add(x.i);
+  } else {
+    let cum = 0;
+    for (let r = 0; r < order.length; r++) {
+      if (k && r >= k) break;
+      keep.add(order[r].i);
+      cum += order[r].w;
+      if (r + 1 >= order.length || (p < 0.999 && cum >= p)) break;
+    }
+  }
+  // 过滤后按保留集合重新做一次温度 Softmax，保证概率和为 1
+  const filteredLogits = scaled.map((v, i) => (keep.has(i) ? v : -Infinity));
+  const { weights } = softmaxRow(filteredLogits.map((v) => (Number.isFinite(v) ? v : -1e9)));
+  const finalWeights = weights.map((w, i) => (keep.has(i) ? w : 0));
+  const denom = finalWeights.reduce((s, w) => s + w, 0) || 1;
+  const probs = finalWeights.map((w) => w / denom);
+  return {
+    temperature: t, topK: k, topP: p, probs,
+    baseProbs: base.weights,
+    kept: [...keep].sort((a, b) => a - b),
+    filtered: logits.map((_, i) => !keep.has(i)),
+    order: order.map((x) => x.i),
+  };
 }
