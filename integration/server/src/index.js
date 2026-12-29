@@ -37,6 +37,7 @@ const {
   DEFAULT_COURSE_ID, GUIDANCE_MODES, normalizeTutorConfig, validateTutorConfigInput, rowToTutorConfig,
   getCourse, courseOptions, computeTutorSnapshot, resolveFocus, buildStarterQuestions, buildTutorPromptBlock,
 } = require('./tutor');
+const { retrieveCourseContext } = require('./course-search');
 const HUB_VERSION = require('../package.json').version;
 const SCHEMA_VERSION = '1';
 const DEFAULT_SESSION_SECRET = 'studyflow-hub-local-secret-change-me';
@@ -6799,7 +6800,7 @@ async function buildStudentAssistantContext(user, requestedClassId, opts = {}) {
     lines.push('当前尚未加入任何班级。可提醒学员联系任课教师加入教学班。');
     const tut = await buildStudentTutorBlock(user, null, opts);
     if (tut.block) lines.push('', tut.block);
-    return { context: lines.join('\n').slice(0, 13500), label: '你的学习数据', classId: null, className: '' };
+    return { context: lines.join('\n').slice(0, 15000), label: '你的学习数据', classId: null, className: '', references: tut.references || [] };
   }
   const targetId = target ? Number(target.id) : null;
   const coursesCount = new Set();
@@ -6994,8 +6995,8 @@ async function buildStudentAssistantContext(user, requestedClassId, opts = {}) {
   }
   const tut = await buildStudentTutorBlock(user, targetId, opts);
   if (tut.block) lines.push('', tut.block);
-  const context = lines.join('\n').slice(0, 13500);
-  return { context, label: target ? `你的学习数据 · ${ctxText(target.name, 20)}` : '你的学习数据', classId: target ? targetId : null, className: target ? target.name : '' };
+  const context = lines.join('\n').slice(0, 15000);
+  return { context, label: target ? `你的学习数据 · ${ctxText(target.name, 20)}` : '你的学习数据', classId: target ? targetId : null, className: target ? target.name : '', references: tut.references || [] };
 }
 
 async function loadClassTutorConfig(classId) {
@@ -7037,10 +7038,17 @@ async function resolveStudentTutorScope(user, requestedClassId) {
 
 async function buildStudentTutorBlock(user, requestedClassId, opts = {}) {
   const scope = await resolveStudentTutorScope(user, requestedClassId);
-  const block = scope.config.enabled
+  let block = scope.config.enabled
     ? buildTutorPromptBlock(scope.config, scope.snapshot, { className: scope.cls ? scope.cls.name : '', focusNode: opts.focusNode || null })
     : '## AI 学习导师\n- 任课教师暂未启用 AI 学习导师；请按普通课程问答帮助学生，不要声称已按导师模式带学。';
-  return { block, scope };
+  // v0.21.0：从当前课程知识库检索与本次提问相关的原文片段，供 AI 导师引用并作为回答依据
+  const retrieval = retrieveCourseContext(scope.course ? scope.course.id : '', opts.query || '', {
+    focusNode: opts.focusNode || null,
+    lesson: scope.snapshot && scope.snapshot.nextStep ? scope.snapshot.nextStep.lesson : 0,
+    previousQuery: opts.previousQuery || '',
+  });
+  if (retrieval.block) block += `\n\n${retrieval.block}`;
+  return { block, scope, references: retrieval.refs || [] };
 }
 
 async function buildTeacherAssistantContext(user, requestedClassId) {
@@ -7360,12 +7368,17 @@ app.post('/api/assistant/conversations/:id/messages', auth(), async (req, res) =
   if (!message) return res.status(400).json({ error: '请输入问题' });
   if (message.length > 4000) return res.status(400).json({ error: '单条提问请控制在 4000 字以内' });
   const requestedClass = Object.prototype.hasOwnProperty.call(req.body || {}, 'classId') ? req.body.classId : conv.class_id;
-  const built = await buildAssistantContext(user, requestedClass, { focusNode: typeof req.body?.focusNode === 'string' ? req.body.focusNode.slice(0, 32) : null });
   const prior = await q(
     'SELECT role, content FROM integration_ai_message WHERE conversation_id=? ORDER BY id DESC LIMIT 12', [conv.id]);
   const history = prior.reverse()
     .filter((m) => m.role === 'user' || m.role === 'assistant')
     .map((m) => ({ role: m.role, content: m.content }));
+  const previousUserQuery = [...history].reverse().find((m) => m.role === 'user')?.content || '';
+  const built = await buildAssistantContext(user, requestedClass, {
+    focusNode: typeof req.body?.focusNode === 'string' ? req.body.focusNode.slice(0, 32) : null,
+    query: message,
+    previousQuery: previousUserQuery,
+  });
   let title = conv.title;
   if (!title || title === '新的对话') {
     const clean = message.replace(/\s+/g, ' ');
@@ -7413,6 +7426,7 @@ app.post('/api/assistant/conversations/:id/messages', auth(), async (req, res) =
     mock: !!st.mock, model: st.model || '', online: !!st.online,
     contextLabel: built.label, className: built.className || '', classId: built.classId,
     conversationTitle: title,
+    ...(Array.isArray(built.references) && built.references.length ? { references: built.references } : {}),
     ...(actionRow ? { action: actionRow } : {}),
   } });
   if (!st.online) {
@@ -7475,6 +7489,7 @@ app.post('/api/assistant/conversations/:id/messages', auth(), async (req, res) =
   if (fullText.trim()) {
     try {
       const metaOut = { mock: !!st.mock, model: actualModel || st.model || '', contextLabel: built.label, classId: built.classId, actionId: actionRow ? actionRow.id : undefined, aborted: clientClosed || undefined, error: upstreamErr || undefined };
+      if (Array.isArray(built.references) && built.references.length) metaOut.references = built.references;
       await q('INSERT INTO integration_ai_message (conversation_id, role, content, meta) VALUES (?,?,?,?)',
         [conv.id, 'assistant', fullText, JSON.stringify(metaOut)]);
       await q('UPDATE integration_ai_conversation SET updated_at=NOW() WHERE id=?', [conv.id]);

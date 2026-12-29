@@ -42,6 +42,7 @@
 | katex | `integration/web/vendor/katex/`（katex.min.js / katex.min.css / 20 个 woff2 字体） | github.com/KaTeX/KaTeX | 0.19.4 | MIT | 可闭源商用，保留 `integration/web/vendor/katex/LICENSE`；课程与 AI 回答的数学公式排版 |
 | three-addons（Three.js r160 examples/jsm 后处理） | `integration/web/vendor/three-addons/`（EffectComposer / RenderPass / UnrealBloomPass / OutputPass 等 10 个模块） | github.com/mrdoob/three.js r160 examples/jsm | r160 | MIT | 可闭源商用，保留 `integration/web/vendor/three.LICENSE` 与 `three-addons/LICENSE`；桌面端 3D Bloom 后处理（UnrealBloomPass 含保持透明画布 alpha 的本地补丁） |
 | numpy（生产容器运行时） | 生产 `studyflow-integration` 容器 Alpine `py3-numpy` 包，不随仓库分发 | alpine pkgs / numpy.org | 2.5.5 | BSD-3-Clause | 仅作为课程代码在线运行的 Python 运行库安装在服务器容器内；不修改源码、不内嵌分发 |
+| minisearch | `integration/server/node_modules/minisearch`（生产随镜像分发；`package-lock.json` 锁定） | github.com/lucaong/minisearch | 7.3.0 | MIT | 可闭源商用；AI 导师课程知识库全文检索（中文二元分词 + 英文标识符子词切分、BM25 打分）；上游 `LICENSE.txt` 随 node_modules 包保留 |
 
 ## 已排除（GPL / AGPL / 需商业授权，未克隆）
 
@@ -66,4 +67,4 @@
 - [x] 所有上游仓库的 LICENSE 文件随源码一起保留
 - [x] 对外产品未移除 SurveyKing / PlayEdu 的版权与许可声明
 - [x] `apps/ai-engine/LICENSE` 与 `NOTICE` 随源码保留；重构实现保留 SciFlow 原版权与来源说明
-- [x] `integration/web/vendor/` 下 `marked.LICENSE`、`DOMPurify.LICENSE`、`dayjs.LICENSE`、`eventsource-parser/LICENSE`、`three.LICENSE`、`seedrandom.LICENSE`、`escape-html.LICENSE`、`hls.LICENSE`、`tfjs.LICENSE`、`echarts.LICENSE`、`highlight.LICENSE`、`codemirror.LICENSE`、`katex/LICENSE`、`three-addons/LICENSE` 随前端保留；`integration/server/package-lock.json` 与 `apps/ai-engine/package-lock.json` 随仓库保留
+- [x] `integration/web/vendor/` 下 `marked.LICENSE`、`DOMPurify.LICENSE`、`dayjs.LICENSE`、`eventsource-parser/LICENSE`、`three.LICENSE`、`seedrandom.LICENSE`、`escape-html.LICENSE`、`hls.LICENSE`、`tfjs.LICENSE`、`echarts.LICENSE`、`highlight.LICENSE`、`codemirror.LICENSE`、`katex/LICENSE`、`three-addons/LICENSE` 随前端保留；`integration/server/package-lock.json` 与 `apps/ai-engine/package-lock.json` 随仓库保留；`integration/server/node_modules/minisearch/LICENSE.txt`（MIT）随生产镜像保留

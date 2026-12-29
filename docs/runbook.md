@@ -394,3 +394,14 @@ v0.3.0 教师首页课程中心改版：教师登录后的首页改为学习通�
 - **3D Bloom**：`sf-postfx.js` + `vendor/three-addons/`（Three.js r160 官方 EffectComposer / UnrealBloomPass / OutputPass）；`hero-orb.js` / `tutor-3d.js` / `dl-scenes.js` 桌面端（≥760px、非 coarse、≥4 核）启用，手机端不加载 addon。vendored `UnrealBloomPass.js` 的 `blendMaterial` 使用 CustomBlending（RGB One/One，alpha Zero/One）保持透明画布背景。
 - **PWA**：缓存名 `studyflow-v0.20.0-1`，PRECACHE 64 条（新增 KaTeX JS/CSS/20 字体、three-addons 11 条、`/sf-postfx.js`）。
 - **验收与文档**：`docs/v020-study-deepening.md`；线上 `GET /api/health` 应返回 `0.20.0` / `schemaVersion 1`；生产真实域名冒烟 12 / 12；截图见 `docs/screenshots/v20/`。
+
+
+### 8.12 v0.21.0 AI 导师课程知识库检索（RAG）
+
+- **依赖**：`integration/server` 新增 `minisearch@^7.3.0`（MIT）；生产 `studyflow-integration` 镜像需同步 `/app/server/node_modules/minisearch` 与 `server/package*.json`，AI 引擎 `context.js` 的 `MAX_CONTEXT_CHARS` 由 14000 调到 15500。
+- **检索**：`src/course-search.js` 从 `web/builtin-courses.js` 建档（4 门课 118 个片段：导语 / 小节 / 本节要点 / 自测解析），中文二元分词 + 英文 / 代码标识符整词与子词切分，过滤疑问词；`buildStudentTutorBlock` 调用 `retrieveCourseContext(courseId, query, { focusNode, lesson, previousQuery })`，把 1~3 段原文（整块 ≤1600 字）附到平台上下文；追问检索不到时沿用上一轮学员问题，再兜底聚焦课时导语 / 要点。
+- **SSE / 落库**：`POST /api/assistant/conversations/:id/messages` 首个 `meta` 事件带 `references`（`courseId / lesson / lessonTitle / heading / kind / anchor / preview`）；助手消息落库 `meta.references`，历史接口原样返回；不新增表 / 字段 / 迁移 / 环境变量。
+- **前端**：助手气泡下方 `render` 引用卡片，点击 `#/learn/<courseId>/<lesson>?sec=<anchor>`；课时页小节 `data-learn-anchor="intro|sec-N|keypoints|quiz"` 在 180ms / 900ms 即时定位，`.is-cited` 绿色边框 + 脉冲高亮。
+- **测试**：`integration/server` `npm test`（7 项课程检索单测）；`apps/ai-engine` `npm test` 已改为直接执行 `node test/engine.test.js`（规避 Node v22.24 `node --test` 子进程 IPC 偶发错误），应稳定 12 / 12。
+- **上线验证**：`GET /api/health` → `0.21.0 / schemaVersion 1`；`/sw.js` 缓存名 `studyflow-v0.21.0-2`（64 条）；生产冒烟 `prod_v21_smoke.py` 10 / 10；`prod_v20_smoke.py` 回归 12 / 12；详验收与截图见 `docs/v021-course-rag.md`。
+- **部署踩坑**：AI 引擎容器默认以 `node` 用户运行，root 所有的 `src/context.js` 覆盖需 `docker exec -u 0 studyflow-ai-engine-1 sh -c "tar -xzf ..."`；integration 容器为 root 直接解包。

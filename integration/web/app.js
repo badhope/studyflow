@@ -1797,7 +1797,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       <main class="page learn-page learn-reader-page obs-page obs-reader-page">
         <div class="learn-crumb"><a class="obs-back" href="#/learn/${course.id}">← 课程知识星图 · ${esc(course.title)}</a><span>第 ${idx + 1} / ${course.lessons.length} 课</span></div>
         <div class="learn-progress-line"><div class="bar"><i style="width:${pct}%"></i></div><span>${done.length} / ${course.lessons.length} 已学完</span></div>
-        <header class="learn-reader-head">
+        <header class="learn-reader-head" data-learn-anchor="intro">
           <div class="obs-eyebrow">第 ${idx + 1} 课 · 约 ${lesson.minutes} 分钟</div>
           <h1>${esc(lesson.title)}</h1>
           <p class="sub">${learnInline(lesson.intro)}</p>
@@ -1817,7 +1817,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
           <div class="dl-viz-slot" data-dl-viz="${idx}"></div>
         </section>` : ''}
         <article class="learn-article">
-          ${lesson.sections.map((sec) => `<section class="learn-section">
+          ${lesson.sections.map((sec, si) => `<section class="learn-section" data-learn-anchor="sec-${si}">
             <h2>${esc(sec.heading)}</h2>
             ${(sec.paragraphs || []).map((p) => `<p>${learnInline(p)}</p>`).join('')}
             ${sec.bullets && sec.bullets.length ? `<ul>${sec.bullets.map((b) => `<li>${learnInline(b)}</li>`).join('')}</ul>` : ''}
@@ -1825,11 +1825,11 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
             ${sec.note ? `<div class="learn-note">${learnInline(sec.note)}</div>` : ''}
           </section>`).join('')}
         </article>
-        <section class="card learn-keypoints obs-glass">
+        <section class="card learn-keypoints obs-glass" data-learn-anchor="keypoints">
           <div class="obs-eyebrow">这一节记住三件事</div>
           <ul>${lesson.keyPoints.map((k) => `<li>${learnInline(k)}</li>`).join('')}</ul>
         </section>
-        <section class="learn-quiz" aria-label="随堂自测">
+        <section class="learn-quiz" aria-label="随堂自测" data-learn-anchor="quiz">
           <div class="learn-quiz-head"><div><div class="obs-eyebrow">随堂自测</div><h2>先想一想，再点选项</h2></div><span class="learn-quiz-hint" id="learn-quiz-state">共 ${lesson.quiz.length} 题</span></div>
           ${lesson.quiz.map((q, qi) => `<div class="card learn-quiz-card obs-glass" data-quiz-card="${qi}">
             <div class="learn-quiz-q"><span>${qi + 1}</span><b>${learnInline(q.q)}</b></div>
@@ -1851,6 +1851,20 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
     bindLearnHeader();
     renderMathInDom(appEl);
     highlightCodeIn(appEl);
+    // v0.21.0：从 AI 回答的课程引用点进来时（?sec=sec-2 / intro / keypoints / quiz），定位并高亮对应小节
+    try {
+      const secAnchor = new URLSearchParams((location.hash.split('?')[1] || '')).get('sec');
+      if (secAnchor) {
+        const target = appEl.querySelector(`[data-learn-anchor="${secAnchor.replace(/"/g, '')}"]`);
+        if (target) {
+          target.classList.add('is-cited');
+          const jumpToCited = () => { try { if (target.isConnected) target.scrollIntoView({ behavior: 'auto', block: 'center' }); } catch { /* ignore */ } };
+          // 180ms 先定位，900ms 再校正一次：3D 剧场 / 公式字体撑开高度后依然能对准被引用的小节
+          setTimeout(jumpToCited, 180);
+          setTimeout(jumpToCited, 900);
+        }
+      }
+    } catch { /* 忽略非法 sec 参数 */ }
     const sceneSlot = $('.dl-3d-stage[data-dl-scene]', appEl);
     if (sceneSlot) {
       mountDeepLearningScene(sceneSlot, idx).then((ctrl) => {
@@ -8395,6 +8409,28 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
     </div>`;
   }
 
+  // v0.21.0：AI 回答下方的课程原文引用（服务端检索内置课程后返回，点击可回看对应课时）
+  function aiRefsHtml(refs) {
+    if (!Array.isArray(refs) || !refs.length) return '';
+    const kindLabel = (k) => (k === 'keypoints' ? '本节要点' : k === 'quiz' ? '自测解析' : k === 'intro' ? '导语' : '');
+    const items = refs.slice(0, 3).map((r) => {
+      const lessonNo = Number(r.lesson) + 1;
+      const kl = kindLabel(r.kind);
+      const title = r.lessonTitle || r.heading || '';
+      const sub = r.kind === 'section' && r.heading && r.heading !== r.lessonTitle ? ` · ${r.heading}` : '';
+      const anchor = r.anchor ? `?sec=${encodeURIComponent(r.anchor)}` : '';
+      return `<a class="ai-ref" href="#/learn/${esc(r.courseId)}/${Number(r.lesson) || 0}${anchor}">
+        <span class="ai-ref-head"><span class="ai-ref-kicker">第 ${lessonNo} 课${kl ? ` · ${esc(kl)}` : ''}</span><span class="ai-ref-go">回看原文 →</span></span>
+        <span class="ai-ref-title">${esc(title)}${esc(sub)}</span>
+        ${r.preview ? `<span class="ai-ref-preview">${esc(r.preview)}</span>` : ''}
+      </a>`;
+    }).join('');
+    return `<div class="ai-refs" aria-label="参考课程原文">
+      <div class="ai-refs-title"><span class="ai-refs-mark">文</span>参考课程原文<span class="ai-refs-count">${refs.length} 条</span></div>
+      <div class="ai-refs-list">${items}</div>
+    </div>`;
+  }
+
   function aiMessageHtml(m, isLive = false, overrideMeta = null) {
     if (m.role === 'user') {
       return `<div class="ai-msg user">
@@ -8414,6 +8450,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       <div class="ai-msg-main">
         <div class="ai-msg-name">学习不通 AI${!meta.mock && meta.model ? ` · ${esc(meta.model)}` : ''}</div>
         <div class="ai-bubble">${body}</div>
+        ${aiRefsHtml(meta.references)}
         ${meta.action ? aiActionHtml(meta.action, isLive) : ''}
         ${tags.length ? `<div class="ai-msg-tags">${tags.map((t) => `<span>${esc(t)}</span>`).join('')}</div>` : ''}
       </div>
@@ -8681,6 +8718,11 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
             if (lastMsg) lastMsg.meta = { ...(lastMsg.meta || {}), action: evt.meta.action };
             paintAiThread();
           }
+          if (Array.isArray(evt.meta.references) && evt.meta.references.length) {
+            const lastMsg = aiState.messages[aiState.messages.length - 1];
+            if (lastMsg) lastMsg.meta = { ...(lastMsg.meta || {}), references: evt.meta.references };
+            paintAiThread();
+          }
           paintAiConversations();
           paintAiStatus();
         }
@@ -8924,7 +8966,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
     const liveMatch = /^#\/live\/(\d+)$/.exec(hash);
     if (liveMatch) return renderLivePage(Number(liveMatch[1]));
     if (hash === '#/resources') return renderResourcesPage();
-    const learnMatch = /^#\/learn(?:\/([a-z0-9-]+)(?:\/(\d+|toolbox))?)?$/.exec(hash);
+    const learnMatch = /^#\/learn(?:\/([a-z0-9-]+)(?:\/(\d+|toolbox))?(?:\?[^#]*)?)?$/.exec(hash);
     if (learnMatch) return renderLearnPage(learnMatch[1] || '', learnMatch[2] == null ? '' : learnMatch[2]);
     if (!state.me) { renderLogin(); return; }
     const analysisRoute = /^#\/analysis(?:\?(.*))?$/.exec(hash);
@@ -8974,7 +9016,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       route();
     } catch {
       const bootHash = location.hash || '';
-      const bootLearn = /^#\/learn(?:\/([a-z0-9-]+)(?:\/(\d+|toolbox))?)?$/.exec(bootHash);
+      const bootLearn = /^#\/learn(?:\/([a-z0-9-]+)(?:\/(\d+|toolbox))?(?:\?[^#]*)?)?$/.exec(bootHash);
       if (bootLearn) renderLearnPage(bootLearn[1] || '', bootLearn[2] == null ? '' : bootLearn[2]);
       else if (bootHash === '#/resources') renderResourcesPage();
       else renderLogin();
