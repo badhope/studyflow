@@ -42,6 +42,7 @@ const { composeLearnerMemory, buildLearnerMemoryPrompt } = require('./learner-me
 const { composeKnowledgeTracing } = require('./knowledge-tracing');
 const { composeMasteryPath } = require('./mastery-path');
 const { normalizeCourseBlocks, BLOCK_TYPES } = require('./course-blocks');
+const { normalizeCompetitionQuestion, normalizeSelection, selectionToMask, maskToSelection, isSelectionCorrect } = require('./competition');
 const HUB_VERSION = require('../package.json').version;
 const SCHEMA_VERSION = '1';
 const DEFAULT_SESSION_SECRET = 'studyflow-hub-local-secret-change-me';
@@ -655,6 +656,30 @@ async function ensureSchema() {
       PRIMARY KEY (competition_id, user_id, question_idx),
       KEY idx_comp_user (competition_id, user_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·课堂知识竞赛作答（v0.23.0）'`,
+    `CREATE TABLE IF NOT EXISTS integration_breakout (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      class_id INT UNSIGNED NOT NULL,
+      teacher_id INT NOT NULL,
+      group_set_id INT UNSIGNED NOT NULL DEFAULT 0,
+      title VARCHAR(120) NOT NULL,
+      topic VARCHAR(500) NOT NULL DEFAULT '',
+      duration_min INT NOT NULL DEFAULT 10,
+      groups_json JSON NOT NULL,
+      status VARCHAR(16) NOT NULL DEFAULT 'open' COMMENT 'open / closed',
+      created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+      closed_at DATETIME(3) NULL,
+      KEY idx_class_status (class_id, status)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·课堂分组讨论室（v0.24.0）'`,
+    `CREATE TABLE IF NOT EXISTS integration_breakout_message (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      breakout_id INT UNSIGNED NOT NULL,
+      group_index INT NOT NULL,
+      user_id INT NOT NULL,
+      user_role VARCHAR(16) NOT NULL DEFAULT 'student',
+      content VARCHAR(500) NOT NULL,
+      created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+      KEY idx_breakout_group (breakout_id, group_index, id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·分组讨论组内消息（v0.24.0）'`,
     `CREATE TABLE IF NOT EXISTS integration_schema_meta (
       k VARCHAR(32) NOT NULL PRIMARY KEY,
       v VARCHAR(64) NOT NULL,
@@ -4585,17 +4610,7 @@ async function listHandsForClass(classId, { status = 'raised', currentUserId = n
   }));
 }
 function compQuestionSnapshot(q) {
-  if (!q || typeof q !== 'object') return null;
-  const options = Array.isArray(q.options) ? q.options.map((x) => String(x == null ? '' : x).slice(0, 300)).filter(Boolean) : [];
-  if (options.length < 2 || options.length > 8) return null;
-  const ans = Number(q.answer);
-  if (!Number.isInteger(ans) || ans < 0 || ans >= options.length) return null;
-  return {
-    q: String(q.q || q.stem || '未命名题目').slice(0, 600),
-    options,
-    answer: ans,
-    explain: String(q.explain || q.analysis || '').slice(0, 500),
-  };
+  return normalizeCompetitionQuestion(q);
 }
 async function competitionLeaderboard(compId) {
   const rows = await q(
@@ -4625,7 +4640,7 @@ async function competitionSummary(row, { includeQuestions = false } = {}) {
     currentIdx, finished: currentIdx >= count,
     totalDurationSec: count * (Number(row.seconds_per_q) || 20),
     leaderboard: await competitionLeaderboard(row.id),
-    questions: includeQuestions ? questions.map((q, i) => ({ idx: i, q: q.q, options: q.options })) : undefined,
+    questions: includeQuestions ? questions.map((q, i) => ({ idx: i, q: q.q, options: q.options, multi: !!q.multi })) : undefined,
   };
 }
 
@@ -4697,7 +4712,7 @@ app.post('/api/teacher/classes/:id/competitions', auth('teacher'), async (req, r
   let rawQuestions = [];
   try { rawQuestions = typeof quizRow.questions === 'string' ? JSON.parse(quizRow.questions) : (quizRow.questions || []); } catch { rawQuestions = []; }
   const questions = (Array.isArray(rawQuestions) ? rawQuestions : []).map(compQuestionSnapshot).filter(Boolean).slice(0, 12);
-  if (!questions.length) return res.status(400).json({ error: '该测验没有可用于竞赛的单选题目（竞赛只支持单选/判断类题目）' });
+  if (!questions.length) return res.status(400).json({ error: '该测验没有可用于竞赛的题目（支持单选、多选与判断题）' });
   const secondsPerQ = Math.max(10, Math.min(60, Math.round(Number(req.body && req.body.secondsPerQ) || 20)));
   const title = String((req.body && req.body.title) || `知识竞赛 · ${quizRow.title}`).replace(/\s+/g, ' ').trim().slice(0, 120) || '课堂知识竞赛';
   await q("UPDATE integration_competition SET status='closed', ended_at=NOW() WHERE class_id=? AND status='open'", [access.cls.id]);
@@ -4719,11 +4734,12 @@ app.get('/api/teacher/classes/:id/competitions', auth('teacher'), async (req, re
 app.get('/api/student/classes/:id/competition', auth('student'), async (req, res) => {
   const access = await assertClassAccess(req.params.id, req.user);
   if (!access.ok) return res.status(access.status).json({ error: access.msg });
-  const row = await q1("SELECT * FROM integration_competition WHERE class_id=? AND status='open' ORDER BY id DESC LIMIT 1", [access.cls.id]);
+  // 返回最近一场竞赛（进行中或刚结束），关闭后学员仍能看到自己的总分与榜单
+  const row = await q1("SELECT * FROM integration_competition WHERE class_id=? ORDER BY id DESC LIMIT 1", [access.cls.id]);
   if (!row) return res.json({ competition: null });
   const comp = await competitionSummary(row, { includeQuestions: true });
   const myAnswers = await q('SELECT question_idx, option_idx, correct, elapsed_ms, score FROM integration_competition_answer WHERE competition_id=? AND user_id=? ORDER BY question_idx', [row.id, req.user.uid]);
-  comp.myAnswers = myAnswers.map((a) => ({ questionIdx: a.question_idx, optionIdx: a.option_idx, correct: !!Number(a.correct), elapsedMs: a.elapsed_ms, score: a.score }));
+  comp.myAnswers = myAnswers.map((a) => ({ questionIdx: a.question_idx, optionIdx: a.option_idx, optionIdxs: maskToSelection(a.option_idx), correct: !!Number(a.correct), elapsedMs: a.elapsed_ms, score: a.score }));
   comp.myTotal = comp.myAnswers.reduce((s, a) => s + Number(a.score || 0), 0);
   comp.myUserId = req.user.uid;
   res.json({ competition: comp });
@@ -4737,12 +4753,16 @@ app.post('/api/student/classes/:id/competitions/:cid/answer', auth('student'), a
   let questions = [];
   try { questions = typeof row.questions_json === 'string' ? JSON.parse(row.questions_json) : (row.questions_json || []); } catch { questions = []; }
   const qIdx = Number(req.body && req.body.questionIdx);
-  const optionIdx = Number(req.body && req.body.optionIdx);
   if (!Number.isInteger(qIdx) || qIdx < 0 || qIdx >= questions.length) return res.status(400).json({ error: '题号不正确' });
   const quizQuestion = questions[qIdx];
-  if (!Number.isInteger(optionIdx) || optionIdx < 0 || optionIdx >= quizQuestion.options.length) return res.status(400).json({ error: '选项不正确' });
+  const multi = !!quizQuestion.multi;
+  const answers = Array.isArray(quizQuestion.answers) ? quizQuestion.answers : [Number(quizQuestion.answer)];
+  const selection = normalizeSelection(req.body, quizQuestion.options.length, multi);
+  if (selection.error) return res.status(400).json({ error: selection.error });
+  const mask = selectionToMask(selection.optionIdxs);
+  const answerPayload = multi ? answers : answers[0];
   const existing = await q1('SELECT * FROM integration_competition_answer WHERE competition_id=? AND user_id=? AND question_idx=?', [row.id, req.user.uid, qIdx]);
-  if (existing) return res.json({ ok: true, already: true, correct: !!Number(existing.correct), score: existing.score, optionIdx: existing.option_idx, answer: quizQuestion.answer, explain: quizQuestion.explain || '', alreadyAnswered: true });
+  if (existing) return res.json({ ok: true, already: true, correct: !!Number(existing.correct), score: existing.score, optionIdx: existing.option_idx, optionIdxs: maskToSelection(existing.option_idx), answer: answerPayload, answers, multi, explain: quizQuestion.explain || '', alreadyAnswered: true });
   const sec = Number(row.seconds_per_q) || 20;
   const startedMs = dbTimeMs(row.started_at) || Date.now();
   const nowMs = Date.now();
@@ -4751,20 +4771,20 @@ app.post('/api/student/classes/:id/competitions/:cid/answer', auth('student'), a
   if (nowMs < qStart - 1500) return res.status(400).json({ error: '这道题还没有开始' });
   if (nowMs > qEnd + 1500) return res.status(400).json({ error: '这道题的作答时间已结束' });
   const elapsedMs = Math.max(0, Math.min(sec * 1000, nowMs - qStart));
-  const correct = optionIdx === Number(quizQuestion.answer);
+  const correct = isSelectionCorrect(selection.optionIdxs, answers);
   const score = correct ? 100 + Math.round(50 * (1 - elapsedMs / (sec * 1000))) : 0;
   try {
     await q(
       'INSERT INTO integration_competition_answer (competition_id, user_id, question_idx, option_idx, correct, elapsed_ms, score) VALUES (?,?,?,?,?,?,?)',
-      [row.id, req.user.uid, qIdx, optionIdx, correct ? 1 : 0, elapsedMs, score]);
+      [row.id, req.user.uid, qIdx, mask, correct ? 1 : 0, elapsedMs, score]);
   } catch (e) {
     const dup = await q1('SELECT * FROM integration_competition_answer WHERE competition_id=? AND user_id=? AND question_idx=?', [row.id, req.user.uid, qIdx]);
-    if (dup) return res.json({ ok: true, already: true, correct: !!Number(dup.correct), score: dup.score, optionIdx: dup.option_idx, answer: quizQuestion.answer, explain: quizQuestion.explain || '', alreadyAnswered: true });
+    if (dup) return res.json({ ok: true, already: true, correct: !!Number(dup.correct), score: dup.score, optionIdx: dup.option_idx, optionIdxs: maskToSelection(dup.option_idx), answer: answerPayload, answers, multi, explain: quizQuestion.explain || '', alreadyAnswered: true });
     throw e;
   }
   const lb = await competitionLeaderboard(row.id);
   const total = await q1('SELECT COALESCE(SUM(score),0) AS total FROM integration_competition_answer WHERE competition_id=? AND user_id=?', [row.id, req.user.uid]);
-  res.json({ ok: true, correct, score, elapsedMs, answer: quizQuestion.answer, explain: quizQuestion.explain || '', totalScore: Number(total && total.total) || 0, leaderboard: lb });
+  res.json({ ok: true, correct, score, elapsedMs, optionIdxs: selection.optionIdxs, optionIdx: mask, answer: answerPayload, answers, multi, explain: quizQuestion.explain || '', totalScore: Number(total && total.total) || 0, leaderboard: lb });
 });
 app.post('/api/teacher/competitions/:id/close', auth('teacher'), async (req, res) => {
   const rid = Number(req.params.id);
@@ -4777,6 +4797,151 @@ app.post('/api/teacher/competitions/:id/close', auth('teacher'), async (req, res
   res.json({ ok: true, competition: await competitionSummary(fresh), message: '竞赛已结束，排行榜已保留' });
 });
 
+// ---------------------------------------------------------------------------
+// v0.24.0 课堂分组讨论室（参考 BigBlueButton 的 breakout rooms，原创实现）
+// 基于最近一次随机分组快照，支持话题、倒计时、组内消息与教师监控/关闭
+// ---------------------------------------------------------------------------
+function parseBreakoutGroups(raw) {
+  try {
+    const v = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    return Array.isArray(v) ? v.filter((g) => g && Array.isArray(g.members)) : [];
+  } catch { return []; }
+}
+function breakoutBase(row, nowMs = Date.now()) {
+  const groups = parseBreakoutGroups(row.groups_json);
+  const durationMin = Math.max(1, Math.min(60, Number(row.duration_min) || 10));
+  const createdMs = dbTimeMs(row.created_at) || nowMs;
+  const remainingSec = row.status === 'open' ? Math.max(0, Math.ceil((createdMs + durationMin * 60000 - nowMs) / 1000)) : 0;
+  return {
+    id: row.id, classId: row.class_id, groupSetId: Number(row.group_set_id) || 0,
+    title: row.title || '分组讨论', topic: row.topic || '', durationMin, status: row.status || 'open',
+    createdAt: row.created_at, closedAt: row.closed_at || null, remainingSec,
+    totalGroups: groups.length, totalStudents: groups.reduce((n, g) => n + (g.members?.length || 0), 0),
+  };
+}
+async function breakoutGroupMessages(breakoutId, groupIndex, limit = 80) {
+  const rows = await q(
+    `SELECT m.id, m.user_id, m.user_role, m.content, m.created_at, u.name AS user_name
+       FROM integration_breakout_message m LEFT JOIN users u ON u.id=m.user_id
+      WHERE m.breakout_id=? AND m.group_index=? ORDER BY m.id DESC LIMIT ?`,
+    [Number(breakoutId), Number(groupIndex), Math.max(1, Math.min(120, Number(limit) || 80))]);
+  return rows.reverse().map((m) => ({
+    id: m.id, userId: m.user_id, name: m.user_name || (m.user_role === 'teacher' ? '教师' : '学员'),
+    role: m.user_role === 'teacher' ? 'teacher' : 'student', content: m.content || '', createdAt: m.created_at,
+  }));
+}
+async function teacherBreakoutView(row, nowMs = Date.now()) {
+  const base = breakoutBase(row, nowMs);
+  const groups = parseBreakoutGroups(row.groups_json);
+  const rows = await q(
+    `SELECT m.id, m.group_index, m.user_id, m.user_role, m.content, m.created_at, u.name AS user_name
+       FROM integration_breakout_message m LEFT JOIN users u ON u.id=m.user_id
+      WHERE m.breakout_id=? ORDER BY m.id DESC LIMIT 300`, [Number(row.id)]);
+  const byGroup = new Map();
+  for (const m of rows.reverse()) {
+    if (!byGroup.has(Number(m.group_index))) byGroup.set(Number(m.group_index), []);
+    byGroup.get(Number(m.group_index)).push({
+      id: m.id, userId: m.user_id, name: m.user_name || (m.user_role === 'teacher' ? '教师' : '学员'),
+      role: m.user_role === 'teacher' ? 'teacher' : 'student', content: m.content || '', createdAt: m.created_at,
+    });
+  }
+  return {
+    ...base,
+    groups: groups.map((g) => {
+      const list = byGroup.get(Number(g.index)) || [];
+      return { index: Number(g.index), name: g.name || `第 ${g.index} 组`, members: g.members || [], messageCount: list.length, messages: list.slice(-30) };
+    }),
+  };
+}
+async function studentBreakoutView(row, uid, nowMs = Date.now()) {
+  const base = breakoutBase(row, nowMs);
+  const groups = parseBreakoutGroups(row.groups_json);
+  const myGroup = groups.find((g) => (g.members || []).some((m) => Number(m.id) === Number(uid))) || null;
+  const myGroupIndex = myGroup ? Number(myGroup.index) : null;
+  return {
+    ...base,
+    myGroupIndex,
+    myGroup: myGroup ? { index: myGroupIndex, name: myGroup.name || `第 ${myGroupIndex} 组`, members: myGroup.members || [] } : null,
+    messages: myGroupIndex != null ? await breakoutGroupMessages(row.id, myGroupIndex, 80) : [],
+    canPost: row.status === 'open' && myGroupIndex != null,
+  };
+}
+
+app.get('/api/classes/:id/breakout', auth(), async (req, res) => {
+  const access = await assertClassAccess(req.params.id, req.user);
+  if (!access.ok) return res.status(access.status).json({ error: access.msg });
+  const row = await q1('SELECT * FROM integration_breakout WHERE class_id=? ORDER BY id DESC LIMIT 1', [access.cls.id]);
+  if (!row) return res.json({ breakout: null });
+  if (req.user.role === 'teacher') return res.json({ breakout: await teacherBreakoutView(row) });
+  res.json({ breakout: await studentBreakoutView(row, req.user.uid) });
+});
+
+app.post('/api/teacher/classes/:id/breakouts', auth('teacher'), async (req, res) => {
+  const access = await assertClassAccess(req.params.id, req.user);
+  if (!access.ok) return res.status(access.status).json({ error: access.msg });
+  const gsRow = await q1('SELECT * FROM integration_group_set WHERE class_id=? ORDER BY id DESC LIMIT 1', [access.cls.id]);
+  const groups = gsRow ? parseGroups(gsRow.groups_json) : [];
+  if (!gsRow || !groups.length) return res.status(400).json({ error: '请先在「随机分组」里生成一次分组，再开启分组讨论' });
+  const durationMin = Math.max(1, Math.min(60, Math.round(Number(req.body && req.body.durationMin) || 10)));
+  const topic = String((req.body && req.body.topic) || '').replace(/\s+/g, ' ').trim().slice(0, 500) || '围绕本节知识点在小组内讨论，把结论发到组内消息。';
+  const title = String((req.body && req.body.title) || `分组讨论 · ${groups.length} 组`).replace(/\s+/g, ' ').trim().slice(0, 120) || '分组讨论';
+  await q("UPDATE integration_breakout SET status='closed', closed_at=NOW() WHERE class_id=? AND status='open'", [access.cls.id]);
+  const r = await q(
+    "INSERT INTO integration_breakout (class_id, teacher_id, group_set_id, title, topic, duration_min, groups_json, status) VALUES (?,?,?,?,?,?,?,'open')",
+    [access.cls.id, req.user.uid, gsRow.id, title, topic, durationMin, JSON.stringify(groups)]);
+  await addEvent({ userId: req.user.uid, role: 'teacher', classId: access.cls.id, eventType: 'breakout_start', payload: { breakoutId: r.insertId, title, durationMin, groupCount: groups.length } });
+  const row = await q1('SELECT * FROM integration_breakout WHERE id=?', [r.insertId]);
+  res.json({ ok: true, breakout: await teacherBreakoutView(row), message: `分组讨论「${title}」已开启（${groups.length} 组，${durationMin} 分钟）` });
+});
+
+app.get('/api/teacher/classes/:id/breakouts', auth('teacher'), async (req, res) => {
+  const access = await assertClassAccess(req.params.id, req.user);
+  if (!access.ok) return res.status(access.status).json({ error: access.msg });
+  const rows = await q('SELECT * FROM integration_breakout WHERE class_id=? ORDER BY id DESC LIMIT 6', [access.cls.id]);
+  const breakouts = [];
+  for (const row of rows) {
+    const base = breakoutBase(row);
+    const cnt = await q1('SELECT COUNT(*) AS n FROM integration_breakout_message WHERE breakout_id=?', [row.id]);
+    breakouts.push({ ...base, messageCount: Number(cnt && cnt.n) || 0 });
+  }
+  res.json({ classId: access.cls.id, breakouts });
+});
+
+app.post('/api/classes/:id/breakout/:bid/messages', auth(), async (req, res) => {
+  const access = await assertClassAccess(req.params.id, req.user);
+  if (!access.ok) return res.status(access.status).json({ error: access.msg });
+  const row = await q1('SELECT * FROM integration_breakout WHERE id=? AND class_id=?', [Number(req.params.bid), access.cls.id]);
+  if (!row) return res.status(404).json({ error: '讨论室不存在' });
+  if (row.status !== 'open') return res.status(400).json({ error: '这次讨论已结束，不能再发消息' });
+  const content = String((req.body && req.body.content) || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  if (!content) return res.status(400).json({ error: '消息不能为空' });
+  const groups = parseBreakoutGroups(row.groups_json);
+  let groupIndex;
+  if (req.user.role === 'teacher') {
+    groupIndex = Number(req.body && req.body.groupIndex);
+    if (!groups.some((g) => Number(g.index) === groupIndex)) return res.status(400).json({ error: '请选择要查看或回复的讨论组' });
+  } else {
+    const mine = groups.find((g) => (g.members || []).some((m) => Number(m.id) === Number(req.user.uid)));
+    if (!mine) return res.status(400).json({ error: '你不在这次分组名单里，暂时不能发言' });
+    groupIndex = Number(mine.index);
+  }
+  await q(
+    'INSERT INTO integration_breakout_message (breakout_id, group_index, user_id, user_role, content) VALUES (?,?,?,?,?)',
+    [row.id, groupIndex, req.user.uid, req.user.role === 'teacher' ? 'teacher' : 'student', content]);
+  res.json({ ok: true, groupIndex, messages: await breakoutGroupMessages(row.id, groupIndex, 80), message: '已发送' });
+});
+
+app.post('/api/teacher/breakouts/:id/close', auth('teacher'), async (req, res) => {
+  const row = await q1('SELECT * FROM integration_breakout WHERE id=?', [Number(req.params.id)]);
+  if (!row) return res.status(404).json({ error: '讨论室不存在' });
+  const access = await assertClassAccess(row.class_id, req.user);
+  if (!access.ok) return res.status(access.status).json({ error: access.msg });
+  await q("UPDATE integration_breakout SET status='closed', closed_at=NOW() WHERE id=?", [row.id]);
+  await addEvent({ userId: req.user.uid, role: 'teacher', classId: row.class_id, eventType: 'breakout_close', payload: { breakoutId: row.id } });
+  const fresh = await q1('SELECT * FROM integration_breakout WHERE id=?', [row.id]);
+  res.json({ ok: true, breakout: await teacherBreakoutView(fresh), message: '分组讨论已结束，组内消息已保留' });
+});
+
 app.get('/api/teacher/courses', auth('teacher'), async (req, res) => {
   const rows = await q('SELECT id, title, short_desc, thumb, class_hour, is_required FROM courses WHERE deleted_at IS NULL ORDER BY id');
   for (const c of rows) c.hours = await getCourseHours(c.id, null);
@@ -4787,7 +4952,9 @@ app.get('/api/teacher/courses', auth('teacher'), async (req, res) => {
 // v0.23.0 教师课程块编辑器与版本历史（参考 LearnHouse 的块式课程，原创实现）
 // ---------------------------------------------------------------------------
 function validateCourseLesson(courseId, lessonIdx) {
-  const course = getCourse(courseId);
+  // 注意：getCourse() 对未知 id 会回退到默认课程，这里必须用 courseOptions() 严格判断课程是否存在
+  const known = courseOptions().some((c) => c.id === String(courseId));
+  const course = known ? getCourse(courseId) : null;
   if (!course) return { error: '课程不存在' };
   const idx = Number(lessonIdx);
   const lessons = Array.isArray(course.lessons) ? course.lessons : [];

@@ -1,10 +1,10 @@
 /**
- * v0.23.0 教师课程块（参考 LearnHouse 的 block 数据结构，原创实现）
- * 支持：heading / paragraph / bullets / tip / code 五类块；限制长度与数量，保存前统一规范化。
+ * v0.24.0 教师课程块（参考 LearnHouse 的 block 数据结构，原创实现）
+ * 支持：heading / paragraph / bullets / tip / code / quiz 六类块；限制长度与数量，保存前统一规范化。
  * 纯函数模块，便于单测；数据库与版本快照在 index.js 中处理。
  */
 
-const BLOCK_TYPES = ['heading', 'paragraph', 'bullets', 'tip', 'code'];
+const BLOCK_TYPES = ['heading', 'paragraph', 'bullets', 'tip', 'code', 'quiz'];
 const MAX_BLOCKS = 30;
 
 function cleanText(v, max) {
@@ -38,6 +38,18 @@ function normalizeCourseBlock(raw, idx = 0) {
     if (!code) return null;
     const lang = ['python', 'javascript', 'c', 'cpp', 'bash'].includes(raw.lang) ? raw.lang : 'python';
     return { type, code, lang, label: cleanText(raw.label, 80) || '示例代码', id: cleanText(raw.id, 32) || `b${idx + 1}` };
+  }
+  if (type === 'quiz') {
+    const question = cleanText(raw.question != null ? raw.question : raw.text, 400);
+    let options = raw.options;
+    if (typeof options === 'string') options = options.split(/\r?\n/);
+    if (!Array.isArray(options)) options = [];
+    options = options.map((x) => cleanText(x, 160)).filter(Boolean).slice(0, 6);
+    if (!question || options.length < 2) return null;
+    const ans = Number(raw.answer);
+    const answer = Number.isInteger(ans) && ans >= 0 && ans < options.length ? ans : 0;
+    const explain = cleanText(raw.explain, 500);
+    return { type, question, options, answer, explain, id: cleanText(raw.id, 32) || `b${idx + 1}` };
   }
   return null;
 }

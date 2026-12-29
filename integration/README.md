@@ -261,6 +261,7 @@ Docker 下不需要单独启动：`deploy/docker-compose.yml` 的 `core` profile
 ## v0.23.0 更新
 
 - 新增 `web/notebook-lab.js`（多单元格 Notebook）、`web/classroom-extras.js`（课堂白板 / 举手 / 知识竞赛）与 `server/src/knowledge-tracing.js`（BKT-Lite）、`mastery-path.js`、`course-blocks.js`。
+- v0.24.0 新增 `web/dl-cnn.js`（TinyCNN 完整前向）、`web/notebook-format.js`（.ipynb nbformat 4.5 导入导出）、`server/src/competition.js`（竞赛单选 / 多选 / 判断判分与位掩码）、`server/src/knowledge-tracing.js` 的 Logistic-KT + 时间切分评估、课程块 `quiz` 类型、分组讨论室（`integration_breakout` / `integration_breakout_message`）与星图节点拖动（`tutor-3d.js`）。
 - 深度学习课程：第 4 课 CNN 手算 / ReLU / 最大池化钻取；第 5 课 Transformer 全链路（多头、残差+LayerNorm、FFN、下一词 logits 与温度/top-k/top-p 采样）与 3D 层块/阶段时间线；第 6 课多单元格 Notebook（沙箱运行 + 本地保存）；工具箱 MLP 训练场补双螺旋/双高斯、特征开关、L2、batch、测试集指标。
 - AI 导师：`/api/assistant/memory` 新增 `masteryPath` 与 `tracing`；AI 页展示掌握路径与知识追踪卡片；14 道深度学习自测题补渐进提示 `hints`。
 - 教师端：`#/teacher/course-editor` 课程块编辑器（5 类块、发布版本、版本历史与恢复），学员课时页展示已发布补充块。

@@ -1,7 +1,9 @@
-/* 学习不通 StudyFlow · v0.23.0 多单元格 Notebook 实验（参考 JupyterLite 的 unit / 执行计数 / 输出保存）
+/* 学习不通 StudyFlow · v0.24.0 多单元格 Notebook 实验（参考 JupyterLite 的单元 / 执行计数 / 输出保存 / .ipynb 文件）
    - 纯原生 DOM，不引第三方 notebook 运行时；代码执行走学习不通现有 /api/learn/run-code 沙箱
-   - 每个单元保存语言、代码、输出、状态与执行计数到浏览器 localStorage；可增删/上下移动/运行全部/重置样例 */
+   - 支持代码 / Markdown 单元、增删、上下移动、单步/全部运行、重置样例
+   - 每个单元保存语言、类型、代码、输出、状态与执行计数到 localStorage；支持标准 .ipynb 导出与导入 */
 import escapeHtml from './vendor/escape-html.esm.js';
+import { buildIpynb, parseIpynb } from './notebook-format.js';
 
 const esc = (s) => escapeHtml(s == null ? '' : s);
 
@@ -48,7 +50,17 @@ print('precision = %.2f recall = %.2f' % (precision, recall))`,
 ];
 
 function cloneDefaultCells() {
-  return DEFAULT_CELLS.map((c) => ({ ...c, output: null, count: 0 }));
+  return DEFAULT_CELLS.map((c) => ({ ...c, type: 'code', output: null, count: 0 }));
+}
+
+function mdToHtml(src) {
+  const raw = String(src == null ? '' : src);
+  try {
+    const html = window.marked && typeof window.marked.parse === 'function'
+      ? window.marked.parse(raw, { gfm: true, breaks: true })
+      : `<pre>${esc(raw)}</pre>`;
+    return window.DOMPurify ? window.DOMPurify.sanitize(html) : html;
+  } catch { return esc(raw); }
 }
 
 function loadState(storageKey) {
@@ -58,6 +70,7 @@ function loadState(storageKey) {
     const parsed = JSON.parse(raw);
     if (parsed && Array.isArray(parsed.cells) && parsed.cells.length) {
       return parsed.cells.map((c) => ({
+        type: c.type === 'markdown' ? 'markdown' : 'code',
         lang: ['python', 'javascript', 'c', 'cpp'].includes(c.lang) ? c.lang : 'python',
         code: String(c.code || ''), output: c.output && typeof c.output === 'object' ? c.output : null,
         count: Number(c.count) || 0,
@@ -87,8 +100,12 @@ export function mountNotebookLab(container, opts = {}) {
         <div><div class="obs-eyebrow">Notebook · 多单元实验</div><h2>把训练流程拆成可逐格运行的 Notebook</h2>
           <p>每个单元独立运行，输出与执行计数保存在当前浏览器；运行环境是学习不通代码沙箱（Python 标准库 / NumPy、JavaScript、C / C++）。</p></div>
         <div class="nb-head-actions">
-          <button type="button" class="dv-btn" data-nb-add>＋ 添加单元</button>
+          <button type="button" class="dv-btn" data-nb-add>＋ 代码</button>
+          <button type="button" class="dv-btn" data-nb-add-md>＋ Markdown</button>
           <button type="button" class="dv-btn primary" data-nb-all>▶ 运行全部</button>
+          <button type="button" class="dv-btn" data-nb-export>导出 .ipynb</button>
+          <button type="button" class="dv-btn" data-nb-import>导入 .ipynb</button>
+          <input type="file" accept=".ipynb,application/json" data-nb-import-input hidden />
           <button type="button" class="dv-btn" data-nb-reset>重置样例</button>
         </div>
       </div>
@@ -100,6 +117,7 @@ export function mountNotebookLab(container, opts = {}) {
   const cellsEl = container.querySelector('[data-nb-cells]');
   const statusEl = container.querySelector('[data-nb-status]');
   const allBtn = container.querySelector('[data-nb-all]');
+  const importInput = container.querySelector('[data-nb-import-input]');
 
   function setStatus(msg, kind = '') {
     if (!statusEl) return;
@@ -120,30 +138,33 @@ export function mountNotebookLab(container, opts = {}) {
       ${err ? `<div class="nb-out-label">标准错误 / 提示</div><pre class="nb-out-err">${esc(err)}</pre>` : ''}`;
   }
   function cellHtml(cell, idx) {
+    const isMd = cell.type === 'markdown';
     const countLabel = cell.count ? `[${cell.count}]` : '[ ]';
-    return `<article class="nb-cell" data-nb-cell="${idx}">
+    return `<article class="nb-cell${isMd ? ' is-md' : ''}" data-nb-cell="${idx}">
       <div class="nb-cell-head">
-        <span class="nb-count" title="执行计数">In ${esc(countLabel)}</span>
-        <select class="nb-lang" data-nb-lang aria-label="单元 ${idx + 1} 语言">
+        <span class="nb-count${isMd ? ' md' : ''}" title="${isMd ? 'Markdown 说明单元' : '执行计数'}">${isMd ? 'M↓' : `In ${esc(countLabel)}`}</span>
+        <select class="nb-type" data-nb-type aria-label="单元 ${idx + 1} 类型"><option value="code"${isMd ? '' : ' selected'}>代码</option><option value="markdown"${isMd ? ' selected' : ''}>Markdown</option></select>
+        ${isMd ? '' : `<select class="nb-lang" data-nb-lang aria-label="单元 ${idx + 1} 语言">
           ${Object.keys(langLabels).map((l) => `<option value="${l}"${cell.lang === l ? ' selected' : ''}>${langLabels[l]}</option>`).join('')}
-        </select>
-        <span class="nb-cell-no">单元 ${idx + 1}</span>
+        </select>`}
+        <span class="nb-cell-no">单元 ${idx + 1}${isMd ? ' · Markdown' : ''}</span>
         <div class="nb-cell-actions">
-          <button type="button" class="nb-btn run" data-nb-run="${idx}">▶ 运行</button>
+          ${isMd ? '' : `<button type="button" class="nb-btn run" data-nb-run="${idx}">▶ 运行</button>`}
           <button type="button" class="nb-btn" data-nb-up="${idx}" ${idx === 0 ? 'disabled' : ''} title="上移">↑</button>
           <button type="button" class="nb-btn" data-nb-down="${idx}" ${idx === cells.length - 1 ? 'disabled' : ''} title="下移">↓</button>
           <button type="button" class="nb-btn danger" data-nb-del="${idx}" title="删除单元">删除</button>
         </div>
       </div>
-      <textarea class="nb-code" data-nb-code="${idx}" spellcheck="false" aria-label="单元 ${idx + 1} 代码">${esc(cell.code)}</textarea>
-      <div class="nb-output" data-nb-out="${idx}">${outputHtml(cell)}</div>
+      <textarea class="nb-code${isMd ? ' nb-md' : ''}" data-nb-code="${idx}" spellcheck="false" aria-label="单元 ${idx + 1} ${isMd ? 'Markdown' : '代码'}">${esc(cell.code)}</textarea>
+      ${isMd ? `<div class="nb-md-preview" data-nb-md-preview>${mdToHtml(cell.code)}</div>` : `<div class="nb-output" data-nb-out="${idx}">${outputHtml(cell)}</div>`}
     </article>`;
   }
   function render() {
     if (!cellsEl) return;
     cellsEl.innerHTML = cells.map(cellHtml).join('');
     const totalOut = cells.filter((c) => c.output).length;
-    if (!runningAll) setStatus(`共 ${cells.length} 个单元 · ${totalOut} 个已有输出 · 自动保存在当前浏览器`, '');
+    const mdCount = cells.filter((c) => c.type === 'markdown').length;
+    if (!runningAll) setStatus(`共 ${cells.length} 个单元（${mdCount} 个 Markdown）· ${totalOut} 个已有输出 · 自动保存在当前浏览器`, '');
     if (allBtn) { allBtn.disabled = runningAll; allBtn.textContent = runningAll ? '运行中…' : '▶ 运行全部'; }
   }
   function rerenderOutput(idx) {
@@ -157,6 +178,7 @@ export function mountNotebookLab(container, opts = {}) {
   async function runOne(idx, { quiet = false } = {}) {
     const cell = cells[idx];
     if (!cell) return;
+    if (cell.type === 'markdown') return;
     if (!authed) { toast('登录后可以运行 Notebook 单元', 'error'); return; }
     if (!runCode) { toast('代码沙箱还没准备好，请刷新页面重试', 'error'); return; }
     if (!String(cell.code || '').trim()) { toast(`单元 ${idx + 1} 还没有代码`, 'error'); return; }
@@ -180,27 +202,51 @@ export function mountNotebookLab(container, opts = {}) {
     if (!authed) { toast('登录后可以运行 Notebook 单元', 'error'); return; }
     runningAll = true;
     render();
-    setStatus(`正在依次运行 ${cells.length} 个单元…`, '');
-    for (let i = 0; i < cells.length; i += 1) {
+    const runnable = cells.map((c, i) => (c.type === 'markdown' ? -1 : i)).filter((i) => i >= 0);
+    setStatus(`正在依次运行 ${runnable.length} 个代码单元…`, '');
+    for (let k = 0; k < runnable.length; k += 1) {
+      const i = runnable[k];
       await runOne(i, { quiet: true });
-      setStatus(`已完成 ${i + 1} / ${cells.length} 个单元…`, '');
+      setStatus(`已完成 ${k + 1} / ${runnable.length} 个代码单元…`, '');
     }
     runningAll = false;
     persist();
     render();
-    setStatus(`全部 ${cells.length} 个单元运行完成，输出已保存。`, 'ok');
+    setStatus(`全部 ${runnable.length} 个代码单元运行完成，输出已保存。`, 'ok');
   }
 
   container.addEventListener('click', (ev) => {
     const add = ev.target.closest('[data-nb-add]');
     if (add) {
-      cells.push({ lang: 'python', code: '# 新单元\nprint("hello notebook")', output: null, count: 0 });
+      cells.push({ type: 'code', lang: 'python', code: '# 新单元\nprint("hello notebook")', output: null, count: 0 });
       persist(); render(); setStatus(`已添加单元 ${cells.length}，自动保存。`, 'ok');
       const tas = cellsEl.querySelectorAll('[data-nb-code]');
       if (tas.length) tas[tas.length - 1].focus();
       return;
     }
+    const addMd = ev.target.closest('[data-nb-add-md]');
+    if (addMd) {
+      cells.push({ type: 'markdown', lang: 'python', code: '## 新的说明\n\n用 Markdown 写公式推导或实验笔记（支持 **加粗**、列表、代码块与表格）。', output: null, count: 0 });
+      persist(); render(); setStatus(`已添加 Markdown 单元 ${cells.length}，自动保存。`, 'ok');
+      const tas = cellsEl.querySelectorAll('[data-nb-code]');
+      if (tas.length) tas[tas.length - 1].focus();
+      return;
+    }
     if (ev.target.closest('[data-nb-all]')) { runAll(); return; }
+    if (ev.target.closest('[data-nb-export]')) {
+      try {
+        const nb = buildIpynb(cells);
+        const blob = new Blob([JSON.stringify(nb, null, 1)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = 'studyflow-notebook.ipynb'; a.style.display = 'none';
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => { try { URL.revokeObjectURL(url); } catch { /* ignore */ } }, 1200);
+        setStatus(`已导出 ${cells.length} 个单元为 .ipynb（标准 nbformat 4.5）。`, 'ok');
+      } catch (e) { toast(`导出失败：${e.message || e}`, 'error'); }
+      return;
+    }
+    if (ev.target.closest('[data-nb-import]')) { if (importInput) { importInput.value = ''; importInput.click(); } return; }
     if (ev.target.closest('[data-nb-reset]')) {
       cells = cloneDefaultCells(); persist(); render(); setStatus('已恢复 3 个示例单元。', 'ok'); return;
     }
@@ -229,10 +275,42 @@ export function mountNotebookLab(container, opts = {}) {
     const ta = ev.target.closest('[data-nb-code]');
     if (ta) {
       const i = Number(ta.dataset.nbCode);
-      if (cells[i]) { cells[i].code = ta.value; persist(); }
+      if (cells[i]) {
+        cells[i].code = ta.value; persist();
+        if (cells[i].type === 'markdown') {
+          const prev = ta.closest('[data-nb-cell]')?.querySelector('[data-nb-md-preview]');
+          if (prev) prev.innerHTML = mdToHtml(cells[i].code);
+        }
+      }
     }
   });
   container.addEventListener('change', (ev) => {
+    if (ev.target === importInput) {
+      const file = ev.target.files && ev.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const parsed = parseIpynb(String(reader.result || ''));
+          cells = parsed.cells; persist(); render();
+          setStatus(`已从 ${file.name} 导入 ${cells.length} 个单元，自动保存。`, 'ok');
+        } catch (e) { toast(`导入失败：${e.message || e}`, 'error'); }
+      };
+      reader.onerror = () => toast('读取文件失败，请重新选择 .ipynb 文件', 'error');
+      reader.readAsText(file);
+      return;
+    }
+    const typeSel = ev.target.closest('[data-nb-type]');
+    if (typeSel) {
+      const cellEl = typeSel.closest('[data-nb-cell]');
+      const i = cellEl ? Number(cellEl.dataset.nbCell) : -1;
+      if (cells[i]) {
+        cells[i].type = typeSel.value === 'markdown' ? 'markdown' : 'code';
+        if (cells[i].type === 'markdown') cells[i].output = null;
+        persist(); render(); setStatus(`单元 ${i + 1} 已切换为 ${cells[i].type === 'markdown' ? 'Markdown' : '代码'}。`, 'ok');
+      }
+      return;
+    }
     const sel = ev.target.closest('[data-nb-lang]');
     if (!sel) return;
     const cellEl = sel.closest('[data-nb-cell]');

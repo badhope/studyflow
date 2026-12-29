@@ -1,9 +1,9 @@
 /* 学习不通 StudyFlow · PWA Service Worker（v0.23.0）
    仅缓存同源静态资源；/api/ 一律直连网络，不缓存登录态与学情数据。 */
-const CACHE = 'studyflow-v0.23.0-1';
+const CACHE = 'studyflow-v0.24.0-1';
 const PRECACHE = [
   '/index.html', '/app.css', '/app.js', '/rand.js', '/builtin-courses.js', '/hero-orb.js', '/dl-viz.js', '/dl-attention.js',
-  '/tutor-3d.js', '/tutor-3d-models.js', '/dl-scenes.js', '/dl-toolbox.js', '/charts.js', '/notebook-lab.js', '/classroom-extras.js', '/manifest.webmanifest',
+  '/tutor-3d.js', '/tutor-3d-models.js', '/dl-scenes.js', '/dl-toolbox.js', '/dl-cnn.js', '/charts.js', '/notebook-lab.js', '/notebook-format.js', '/classroom-extras.js', '/manifest.webmanifest',
   '/vendor/marked.umd.js', '/vendor/purify.min.js', '/vendor/dayjs.min.js',
   '/vendor/dayjs.utc.js', '/vendor/hls.min.js', '/vendor/three.module.min.js',
   '/vendor/three-orbit-controls.js', '/vendor/seedrandom.min.js', '/vendor/escape-html.esm.js',

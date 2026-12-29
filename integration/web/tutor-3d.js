@@ -133,7 +133,7 @@ export async function mountTutorConstellation(container, opts = {}) {
   tip.hidden = true;
   const hint = document.createElement('div');
   hint.className = 'tutor-3d-hint';
-  hint.textContent = (window.matchMedia && window.matchMedia('(max-width: 640px)').matches) ? '单指旋转 · 双指缩放' : '拖动旋转 · 滚轮 / 双指缩放 · 点节点聚焦';
+  hint.textContent = (window.matchMedia && window.matchMedia('(max-width: 640px)').matches) ? '单指旋转 · 双指缩放 · 可开启拖动节点' : '拖动旋转 · 滚轮 / 双指缩放 · 点节点聚焦 · 可开启「拖动节点」';
   const controls = document.createElement('div');
   controls.className = 'tutor-3d-controls';
   controls.innerHTML = `
@@ -180,6 +180,8 @@ export async function mountTutorConstellation(container, opts = {}) {
   const START_YAW = -0.34, START_PITCH = 0.10;
   const MIN_ZOOM = 0.72, MAX_ZOOM = 1.9;
   let orbitTarget = new THREE.Vector3(0, 0, 0);
+  let dragMode = false;
+  let dragState = null;
   let baseDistance = 10.4;
   let autoRotate = !reducedMotion;
   let orbit = null;
@@ -495,13 +497,32 @@ export async function mountTutorConstellation(container, opts = {}) {
     ids.forEach((id, i) => out.set(id, P[i]));
     return out;
   }
+  function applyNodeBasePos(vis) {
+    if (!vis) return;
+    vis.group.position.copy(vis.basePos);
+    vis.halo.position.copy(vis.basePos);
+    vis.ring.position.copy(vis.basePos);
+  }
+  function setDragMode(on) {
+    dragMode = !!on;
+    if (!dragMode) {
+      dragState = null;
+      if (pointerDown && pointerDown.dragging) pointerDown = null;
+      if (orbit) orbit.enabled = true;
+    }
+    canvas.style.cursor = dragMode ? 'grab' : 'grab';
+    return dragMode;
+  }
+  function toggleDrag() {
+    return setDragMode(!dragMode);
+  }
   function setLayout(mode) {
     const next = mode === 'force' ? 'force' : 'spiral';
     if (next === layoutMode) return layoutMode;
     const forced = next === 'force' ? computeForcePositions() : null;
     for (const vis of nodeVisuals) {
       const p = next === 'force' ? forced.get(vis.node.id) : vis.starPos;
-      if (p) vis.basePos.copy(p);
+      if (p) { vis.basePos.copy(p); applyNodeBasePos(vis); }
     }
     rebuildEdges();
     layoutMode = next;
@@ -612,10 +633,58 @@ export async function mountTutorConstellation(container, opts = {}) {
   }
   function onPointerDown(ev) {
     if (ev.button != null && ev.button !== 0) return;
+    if (dragMode) {
+      const hitId = nodeAt(ev.clientX, ev.clientY);
+      if (hitId && nodeMap.has(hitId)) {
+        const vis = nodeMap.get(hitId);
+        const rect = canvas.getBoundingClientRect();
+        const nx = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+        const ny = -(((ev.clientY - rect.top) / rect.height) * 2 - 1);
+        raycaster.setFromCamera({ x: nx, y: ny }, camera);
+        const normal = new THREE.Vector3();
+        camera.getWorldDirection(normal);
+        const worldPos = new THREE.Vector3();
+        vis.mesh.getWorldPosition(worldPos);
+        const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(normal, worldPos);
+        const hit = new THREE.Vector3();
+        if (raycaster.ray.intersectPlane(plane, hit)) {
+          const offset = worldPos.clone().sub(hit);
+          dragState = { id: hitId, pointerId: ev.pointerId, plane, offset };
+          pointerDown = { x: ev.clientX, y: ev.clientY, id: ev.pointerId, moved: 0, dragging: true };
+          if (orbit) orbit.enabled = false;
+          try { canvas.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
+          canvas.style.cursor = 'grabbing';
+          tip.hidden = true;
+          select(hitId);
+          if (typeof opts.onSelect === 'function') { try { opts.onSelect(hitId); } catch { /* ignore */ } }
+          return;
+        }
+      }
+    }
     pointerDown = { x: ev.clientX, y: ev.clientY, id: ev.pointerId, moved: 0 };
     canvas.style.cursor = 'grabbing';
   }
   function onPointerMove(ev) {
+    if (dragState && ev.pointerId === dragState.pointerId) {
+      ev.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const nx = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+      const ny = -(((ev.clientY - rect.top) / rect.height) * 2 - 1);
+      raycaster.setFromCamera({ x: nx, y: ny }, camera);
+      const hit = new THREE.Vector3();
+      if (raycaster.ray.intersectPlane(dragState.plane, hit)) {
+        hit.add(dragState.offset);
+        const local = root.worldToLocal(hit.clone());
+        local.x = clamp(local.x, -5.8, 5.8);
+        local.y = clamp(local.y, -3.2, 3.2);
+        local.z = clamp(local.z, -4.2, 4.2);
+        const vis = nodeMap.get(dragState.id);
+        if (vis) { vis.basePos.copy(local); applyNodeBasePos(vis); rebuildEdges(); }
+      }
+      if (pointerDown) pointerDown.moved = Math.max(pointerDown.moved, Math.hypot(ev.clientX - pointerDown.x, ev.clientY - pointerDown.y));
+      tip.hidden = true;
+      return;
+    }
     if (pointerDown && ev.pointerId === pointerDown.id) {
       pointerDown.moved = Math.max(pointerDown.moved, Math.hypot(ev.clientX - pointerDown.x, ev.clientY - pointerDown.y));
       tip.hidden = true;
@@ -623,7 +692,7 @@ export async function mountTutorConstellation(container, opts = {}) {
     }
     if (ev.buttons !== 0) { tip.hidden = true; return; }
     const id = nodeAt(ev.clientX, ev.clientY);
-    if (id !== hoveredId) { hoveredId = id; canvas.style.cursor = id ? 'pointer' : 'grab'; refreshStyles(); }
+    if (id !== hoveredId) { hoveredId = id; canvas.style.cursor = id ? (dragMode ? 'move' : 'pointer') : 'grab'; refreshStyles(); }
     if (id && nodeMap.has(id)) {
       const rect = container.getBoundingClientRect();
       const n = nodeMap.get(id).node;
@@ -637,6 +706,12 @@ export async function mountTutorConstellation(container, opts = {}) {
   function onPointerUp(ev) {
     canvas.style.cursor = 'grab';
     tip.hidden = true;
+    if (dragState && ev.pointerId === dragState.pointerId) {
+      dragState = null;
+      pointerDown = null;
+      if (orbit) orbit.enabled = true;
+      return;
+    }
     if (!pointerDown || ev.pointerId !== pointerDown.id) return;
     const moved = pointerDown.moved;
     pointerDown = null;
@@ -722,6 +797,11 @@ export async function mountTutorConstellation(container, opts = {}) {
     },
     zoomBy, resetView, toggleAutoRotate,
     setLayout, getLayout: () => layoutMode, focusNode,
+    toggleDrag, setDragMode, getDragMode: () => dragMode,
+    getNodePosition: (id) => {
+      const vis = nodeMap.get(id);
+      return vis ? { x: vis.basePos.x, y: vis.basePos.y, z: vis.basePos.z } : null;
+    },
     searchNodes: (query) => {
       const q = String(query || '').trim().toLowerCase();
       if (!q) return [];

@@ -1466,6 +1466,11 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
         const mode = mapCtrl.setLayout(mapCtrl.getLayout && mapCtrl.getLayout() === 'force' ? 'spiral' : 'force');
         btn.classList.toggle('active', mode === 'force');
         btn.textContent = mode === 'force' ? '✦ 星盘布局' : '✦ 力导向布局';
+      } else if (act === 'drag' && typeof mapCtrl.toggleDrag === 'function') {
+        const on = mapCtrl.toggleDrag();
+        btn.classList.toggle('active', on);
+        btn.textContent = on ? '✥ 退出拖动' : '✥ 拖动节点';
+        toast(on ? '已开启拖动节点：按住星体拖到新位置，松手后连线自动更新' : '已退出拖动节点', 'ok');
       }
     }));
     const searchEl = $('[data-star-search]', controlsEl);
@@ -1710,6 +1715,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
           <button type="button" data-star-action="zoom-out">－ 缩小</button>
           <button type="button" data-star-action="reset">⌖ 重置视角</button>
           <button type="button" data-star-action="layout">✦ 力导向布局</button>
+          <button type="button" data-star-action="drag">✥ 拖动节点</button>
           <label class="star-search"><input type="search" data-star-search placeholder="搜索知识点并聚焦" aria-label="搜索知识点并聚焦" /></label>
         </div>
         <p class="star-hint">拖动旋转 · 滚轮 / 双指缩放 · 点击节点查看知识点 · 共 ${graph.nodes.length} 个知识点 / ${(graph.edges || []).length} 条先修关联</p>` : ''}
@@ -1902,6 +1908,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
             if (b.type === 'heading') return `<h3 class="ltb-heading">${learnInline(b.text || '')}</h3>`;
             if (b.type === 'bullets') return `<ul class="ltb-bullets">${(b.items || []).map((x) => `<li>${learnInline(x)}</li>`).join('')}</ul>`;
             if (b.type === 'tip') return `<div class="learn-note ltb-tip">${learnInline(b.text || '')}</div>`;
+            if (b.type === 'quiz') return `<div class="ltb-quiz" data-ltb-quiz data-answer="${Math.max(0, Number(b.answer) || 0)}"><div class="ltb-quiz-q"><span class="ltb-quiz-badge">随堂小测</span><span>${learnInline(b.question || '')}</span></div><div class="ltb-quiz-options">${(b.options || []).map((opt, oi) => `<button type="button" class="ltb-quiz-opt" data-ltb-opt="${oi}"><i>${String.fromCharCode(65 + oi)}</i><span>${learnInline(opt)}</span></button>`).join('')}</div><div class="ltb-quiz-explain" hidden>${b.explain ? `<b>解析：</b>${learnInline(b.explain)}` : ''}</div></div>`;
             if (b.type === 'code') return `<div class="learn-code ltb-code"><div class="learn-code-head"><span>${esc(b.label || '示例代码')}</span><div class="learn-code-actions"><button type="button" data-learn-copy="${esc(b.code || '')}">复制代码</button><button type="button" class="learn-run-btn" data-learn-run="${esc(b.code || '')}" data-learn-lang="${esc(b.lang || 'python')}">▶ 运行代码</button></div></div><pre><code>${esc(b.code || '')}</code></pre></div>`;
             return `<p class="ltb-paragraph">${learnInline(b.text || '')}</p>`;
           }).join('')}</div>`;
@@ -1909,6 +1916,32 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
         highlightCodeIn(teacherBlocksSlot);
         $$('[data-learn-copy]', teacherBlocksSlot).forEach((b) => b.addEventListener('click', () => copyText(b.dataset.learnCopy, '代码已复制')));
         $$('[data-learn-run]', teacherBlocksSlot).forEach((b) => b.addEventListener('click', () => openCodeRunner(b.dataset.learnRun || '', b.dataset.learnLang || 'python')));
+        $$('.ltb-quiz', teacherBlocksSlot).forEach((qz) => {
+          const ans = Math.max(0, Number(qz.dataset.answer) || 0);
+          const opts = $$('[data-ltb-opt]', qz);
+          const ex = $('.ltb-quiz-explain', qz);
+          opts.forEach((btn) => btn.addEventListener('click', () => {
+            if (qz.classList.contains('done')) return;
+            qz.classList.add('done');
+            const pick = Number(btn.dataset.ltbOpt);
+            const good = pick === ans;
+            opts.forEach((o) => {
+              o.disabled = true;
+              const oi = Number(o.dataset.ltbOpt);
+              if (oi === ans) o.classList.add('correct');
+              if (oi === pick && !good) o.classList.add('wrong');
+            });
+            btn.classList.add('picked');
+            qz.classList.add(good ? 'is-correct' : 'is-wrong');
+            if (ex) {
+              ex.hidden = false;
+              ex.classList.add(good ? 'ok' : 'bad');
+              const original = ex.innerHTML || '';
+              const prefix = good ? '<b>回答正确。</b>' : `<b>再想一下：正确答案是 ${String.fromCharCode(65 + ans)}。</b>`;
+              ex.innerHTML = original && original.replace(/<[^>]+>/g, '').trim() ? `${prefix}${original.replace(/^<b>解析：<\/b>/, '<b>解析：</b>')}` : prefix;
+            }
+          }));
+        });
       }).catch(() => { teacherBlocksSlot.hidden = true; });
     }
     // v0.21.0：从 AI 回答的课程引用点进来时（?sec=sec-2 / intro / keypoints / quiz），定位并高亮对应小节
@@ -2107,6 +2140,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
       <button type="button" data-star-action="zoom-out">－ 缩小</button>
       <button type="button" data-star-action="reset">⌖ 重置视角</button>
       <button type="button" data-star-action="layout">✦ 力导向布局</button>
+      <button type="button" data-star-action="drag">✥ 拖动节点</button>
       <label class="star-search"><input type="search" data-star-search placeholder="搜索知识点并聚焦" aria-label="搜索知识点并聚焦" /></label>
     </div>`;
   }
@@ -3114,7 +3148,11 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
               <div class="card-head"><h2>知识竞赛</h2><span class="hint">倒计时 · 答对 + 速度得分</span></div>
               <div data-ce-competition></div>
             </div>
-            <div class="card" data-panel-card="interact" data-panel-order="7" data-panel-section="hand" id="student-hand-card">
+            <div class="card" data-panel-card="interact" data-panel-order="7" data-panel-section="breakout" id="student-breakout-card">
+              <div class="card-head"><h2>分组讨论</h2><span class="hint">按随机分组进入小组 · 组内消息</span></div>
+              <div data-ce-breakout></div>
+            </div>
+            <div class="card" data-panel-card="interact" data-panel-order="8" data-panel-section="hand" id="student-hand-card">
               <div class="card-head"><h2>举手提问</h2><span class="hint">老师端实时可见</span></div>
               <div data-ce-hands></div>
             </div>
@@ -3146,6 +3184,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
             { key: 'discussion', label: '主题讨论', count: (d.discussions || []).length },
             { key: 'whiteboard', label: '课堂白板' },
             { key: 'competition', label: '知识竞赛' },
+            { key: 'breakout', label: '分组讨论' },
             { key: 'hand', label: '举手提问' },
           ],
         },
@@ -3160,7 +3199,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
       const studentFocusMap = {
         chat: ['interact', 'chat'], notice: ['study', 'notices'], live: ['study', 'live'], resources: ['study', 'resources'],
         discussion: ['interact', 'discussion'], courses: ['study', 'courses'], quiz: ['study', 'quiz'], exam: ['study', 'exam'],
-        homework: ['study', 'homework'], rush: ['interact', 'rush'], poll: ['interact', 'poll'], group: ['interact', 'group'], whiteboard: ['interact', 'whiteboard'], competition: ['interact', 'competition'], hand: ['interact', 'hand'],
+        homework: ['study', 'homework'], rush: ['interact', 'rush'], poll: ['interact', 'poll'], group: ['interact', 'group'], whiteboard: ['interact', 'whiteboard'], competition: ['interact', 'competition'], breakout: ['interact', 'breakout'], hand: ['interact', 'hand'],
         signin: ['checkin', 'records'], records: ['checkin', 'records'], tips: ['checkin', 'tips'],
       };
       const studentTabStorageKey = 'xt-tab-student-' + id;
@@ -4869,6 +4908,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     if (type === 'bullets') return { type, items: ['第一条要点'] };
     if (type === 'tip') return { type, text: '给学员的学习提示' };
     if (type === 'code') return { type, code: 'print("hello studyflow")', lang: 'python', label: '示例代码' };
+    if (type === 'quiz') return { type, question: '新小测题：下面哪一项正确？', options: ['选项 A', '选项 B', '选项 C'], answer: 0, explain: '把解析写在这里，学员作答后显示。' };
     return { type: 'paragraph', text: '写一段补充讲解…' };
   }
   async function renderCourseBlockEditor(params = new URLSearchParams()) {
@@ -4890,7 +4930,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     let versions = [];
     let loading = true;
     let saving = false;
-    const typeLabels = { heading: '标题', paragraph: '段落', bullets: '要点列表', tip: '提示', code: '代码示例' };
+    const typeLabels = { heading: '标题', paragraph: '段落', bullets: '要点列表', tip: '提示', code: '代码示例', quiz: '随堂小测' };
     const courseOptions = courseList.map((c) => `<option value="${esc(c.id)}"${c.id === courseId ? ' selected' : ''}>${esc(c.title)}</option>`).join('');
     const lessonOptions = (course.lessons || []).map((l, i) => `<option value="${i}"${i === lessonIdx ? ' selected' : ''}>第 ${i + 1} 课 · ${esc(l.title)}</option>`).join('');
     appEl.innerHTML = `${topbar()}
@@ -4900,7 +4940,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
           <div>
             <div class="obs-eyebrow">课程块编辑器 · 教师端</div>
             <h1>给内置课时加可发布的补充块</h1>
-            <p class="sub">参考块式课程结构：把补充讲解、要点、提示和可运行代码块单独组织，按课程 + 课时发布；学员在课时页正文后直接看到，版本历史可随时恢复。</p>
+            <p class="sub">参考块式课程结构：把补充讲解、要点、提示、可运行代码块和随堂小测单独组织，按课程 + 课时发布；学员在课时页正文后直接看到，版本历史可随时恢复。</p>
           </div>
           <div class="cbe-selectors">
             <label><span>课程</span><select class="input" id="cbe-course">${courseOptions}</select></label>
@@ -4941,6 +4981,11 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
       if (b.type === 'paragraph') return `<label class="cbe-field"><span>段落正文（支持 KaTeX 公式与行内代码）</span><textarea class="input" data-cbe-field="text" data-cbe-idx="${i}" rows="4" maxlength="1200" placeholder="写一段补充讲解…">${esc(b.text || '')}</textarea></label>`;
       if (b.type === 'tip') return `<label class="cbe-field"><span>提示文字</span><textarea class="input" data-cbe-field="text" data-cbe-idx="${i}" rows="2" maxlength="500" placeholder="给学员的学习提示">${esc(b.text || '')}</textarea></label>`;
       if (b.type === 'bullets') return `<label class="cbe-field"><span>要点列表（每行一条，最多 10 条）</span><textarea class="input" data-cbe-field="items" data-cbe-idx="${i}" rows="4" maxlength="2200" placeholder="每行写一条要点">${esc((b.items || []).join('\n'))}</textarea></label>`;
+      if (b.type === 'quiz') {
+        const qopts = Array.isArray(b.options) && b.options.length ? b.options : ['选项 A', '选项 B'];
+        const qans = Math.min(qopts.length - 1, Math.max(0, Number(b.answer) || 0));
+        return `<div class="cbe-quiz-fields"><label class="cbe-field"><span>题干（最多 400 字）</span><input class="input" data-cbe-field="question" data-cbe-idx="${i}" value="${esc(b.question || '')}" maxlength="400" placeholder="写一道随堂小测题" /></label><label class="cbe-field"><span>选项（每行一个，2–6 个）</span><textarea class="input" data-cbe-field="options" data-cbe-idx="${i}" rows="4" maxlength="1000" placeholder="选项 A&#10;选项 B&#10;选项 C">${esc(qopts.join('\n'))}</textarea></label><div class="cbe-quiz-row"><label class="cbe-field"><span>正确答案</span><select class="input" data-cbe-field="answer" data-cbe-idx="${i}">${qopts.map((o, oi) => `<option value="${oi}"${oi === qans ? ' selected' : ''}>${String.fromCharCode(65 + oi)} · ${esc(o).slice(0, 24)}</option>`).join('')}</select></label><label class="cbe-field"><span>答案解析（可选，作答后显示）</span><textarea class="input" data-cbe-field="explain" data-cbe-idx="${i}" rows="2" maxlength="500" placeholder="解释为什么选它">${esc(b.explain || '')}</textarea></label></div></div>`;
+      }
       return `<div class="cbe-code-fields"><div class="cbe-code-row"><label class="cbe-field"><span>代码块标题</span><input class="input" data-cbe-field="label" data-cbe-idx="${i}" value="${esc(b.label || '示例代码')}" maxlength="80" /></label><label class="cbe-field cbe-lang-field"><span>语言</span><select class="input" data-cbe-field="lang" data-cbe-idx="${i}">${['python', 'javascript', 'c', 'cpp', 'bash'].map((l) => `<option value="${l}"${(b.lang || 'python') === l ? ' selected' : ''}>${l}</option>`).join('')}</select></label></div><label class="cbe-field"><span>代码（学员课时页可复制 / 运行）</span><textarea class="input cbe-code-input" data-cbe-field="code" data-cbe-idx="${i}" rows="6" maxlength="5000" spellcheck="false">${esc(b.code || '')}</textarea></label></div>`;
     }
     function paintVersions() {
@@ -4959,7 +5004,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
       const box = $('#cbe-blocks');
       if (!box) return;
       if (loading) { box.innerHTML = '<div class="cbe-empty">正在读取课程块…</div>'; return; }
-      if (!blocks.length) { box.innerHTML = '<div class="cbe-empty">这一课还没有教师补充块。点下方「＋ 标题 / 段落 / 要点列表 / 提示 / 代码示例」添加第一块，发布后学员即可看到。</div>'; paintVersions(); return; }
+      if (!blocks.length) { box.innerHTML = '<div class="cbe-empty">这一课还没有教师补充块。点下方「＋ 标题 / 段落 / 要点列表 / 提示 / 代码示例 / 随堂小测」添加第一块，发布后学员即可看到。</div>'; paintVersions(); return; }
       box.innerHTML = blocks.map((b, i) => `<article class="cbe-block" data-cbe-block="${i}" data-cbe-type="${esc(b.type)}">
         <div class="cbe-block-head">
           <span class="cbe-block-no">块 ${i + 1}</span>
@@ -4985,6 +5030,14 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
         if (labelEl) b.label = labelEl.value;
         const langEl = el.querySelector('[data-cbe-field="lang"]');
         if (langEl) b.lang = langEl.value;
+        const questionEl = el.querySelector('[data-cbe-field="question"]');
+        if (questionEl) b.question = questionEl.value;
+        const optionsEl = el.querySelector('[data-cbe-field="options"]');
+        if (optionsEl) b.options = optionsEl.value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+        const answerEl = el.querySelector('[data-cbe-field="answer"]');
+        if (answerEl) b.answer = Number(answerEl.value) || 0;
+        const explainEl = el.querySelector('[data-cbe-field="explain"]');
+        if (explainEl) b.explain = explainEl.value;
         out.push(b);
       });
       if (!out.length && blocks.length) return blocks;
@@ -7465,7 +7518,11 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
             <div class="card-head"><h2>知识竞赛</h2><span class="hint">倒计时 · 计分 · 实时排行榜</span></div>
             <div data-ce-competition></div>
           </div>
-          <div class="card" id="teacher-hand-card" data-panel-card="interact" data-panel-order="7" data-panel-section="hand">
+          <div class="card" id="teacher-breakout-card" data-panel-card="interact" data-panel-order="7" data-panel-section="breakout">
+            <div class="card-head"><h2>分组讨论</h2><span class="hint">按最近随机分组开小组 · 监控与回复</span></div>
+            <div data-ce-breakout></div>
+          </div>
+          <div class="card" id="teacher-hand-card" data-panel-card="interact" data-panel-order="8" data-panel-section="hand">
             <div class="card-head"><h2>举手队列</h2><span class="hint">学员举手后实时出现</span></div>
             <div data-ce-hands></div>
           </div>
@@ -7498,6 +7555,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
           { key: 'discussion', label: '主题讨论', count: discs.length },
           { key: 'whiteboard', label: '课堂白板' },
           { key: 'competition', label: '知识竞赛' },
+          { key: 'breakout', label: '分组讨论' },
           { key: 'hand', label: '举手队列' },
         ],
       },
@@ -7516,7 +7574,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
       ai: ['learn', 'ai'], signin: ['interact', 'signin'], quiz: ['teach', 'quiz'], homework: ['teach', 'homework'],
       course: ['teach', 'courses'], resources: ['teach', 'resources'], notice: ['interact', 'notice'], chat: ['interact', 'chat'],
       discussion: ['interact', 'discussion'], member: ['learn', 'members'], analytics: ['learn', 'warning'], live: ['interact', 'live'],
-      poll: ['interact', 'poll'], rush: ['interact', 'rush'], group: ['interact', 'group'], whiteboard: ['interact', 'whiteboard'], competition: ['interact', 'competition'], hand: ['interact', 'hand'], exam: ['teach', 'exam'],
+      poll: ['interact', 'poll'], rush: ['interact', 'rush'], group: ['interact', 'group'], whiteboard: ['interact', 'whiteboard'], competition: ['interact', 'competition'], breakout: ['interact', 'breakout'], hand: ['interact', 'hand'], exam: ['teach', 'exam'],
       bank: ['teach', 'bank'], weak: ['learn', 'weak'], feed: ['learn', 'feed'],
     };
     const tabStorageKey = 'xt-tab-teacher-' + id;
@@ -8513,6 +8571,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     const tracingHtml = tracing && Array.isArray(tracing.recommendations) && tracing.recommendations.length ? `<div class="ai-tracing" data-knowledge-tracing aria-label="知识追踪预测">
       <div class="ai-tracing-head"><span class="ai-memory-kicker">知识追踪 · ${esc(tracing.model || 'BKT')}</span><span>平均预测掌握 ${Number(tracing.summary?.averageMastery) || 0}% · ${Number(tracing.summary?.practiced) || 0} 个知识点有练习记录</span></div>
       <div class="ai-tracing-list">${tracing.recommendations.slice(0, 4).map((r) => `<a class="ai-tracing-row" href="${esc(r.href || '#/student/wrong-book')}"><span>${esc(r.name)}</span><div class="ai-tracing-bar"><i style="width:${Math.max(0, Math.min(100, Number(r.predictedMastery) || 0))}%"></i></div><b>${Number(r.predictedMastery) || 0}%</b></a>`).join('')}</div>
+      ${tracing.evaluation ? `<div class="ai-tracing-eval" data-tracing-eval>${tracing.evaluation.available ? `时间切分评估 ${tracing.evaluation.trainSize} 训练 / ${tracing.evaluation.testSize} 测试 · AUC ${tracing.evaluation.auc == null ? '—' : tracing.evaluation.auc} · 准确率 ${Math.round((Number(tracing.evaluation.accuracy) || 0) * 100)}%` : esc(tracing.evaluation.reason || '作答记录还少，暂不能做评估')}</div>` : ''}
     </div>` : '';
     const factRows = [weak, mistakes].filter(Boolean).map((f) => `<div class="ai-memory-fact"><span>${esc(f.label)}</span><p>${esc(f.text || '')}</p></div>`).join('');
     const evidence = l1.length ? `<details class="ai-memory-evidence">

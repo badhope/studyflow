@@ -3,7 +3,8 @@
    - 纯原生 SVG / Canvas / HTML 交互，无外部依赖；数据为教学演示用的确定性模型，不冒充真实模型指标
    - 统一暴露 disposeDeepViz()，切页时释放所有计时器 / 动画帧 / 监听器 */
 
-import { ATTENTION_TOKENS, ATTENTION_STEPS, attentionForward, transformerForward, nextWordDistribution, TRANSFORMER_STEPS } from './dl-attention.js';
+import { tinyCnnForward, TINY_CLASSES } from './dl-cnn.js';
+import { ATTENTION_TOKENS, ATTENTION_STEPS, attentionForward, transformerForward, nextWordDistribution, TRANSFORMER_STEPS, attentionMatrix, autoregressiveSample } from './dl-attention.js';
 
 export const DL_LABS = [
   { key: 'neuron', title: '神经元与激活函数', short: '拖动输入 · 切换激活 · 看前向传播', hint: '拖动两个输入，切换 ReLU / Sigmoid / Tanh，观察隐藏层与输出概率如何跟着变。' },
@@ -560,7 +561,8 @@ function setupCNN(root) {
           <div class="dv-cnn-detail-head"><b data-cnn-detail-title>卷积手算 · 点击任意输出像素</b><div class="dv-cnn-tabs" role="group" aria-label="CNN 细节视图"><button type="button" class="active" data-cnn-view="conv">卷积手算</button><button type="button" data-cnn-view="relu">ReLU 激活</button><button type="button" data-cnn-view="pool">2×2 最大池化</button></div></div>
           <div class="dv-cnn-detail-body" data-cnn-detail-body></div>
         </div>
-        <p class="dv-note">卷积核每滑到一处，就把覆盖的 3×3 像素与核逐项相乘再求和，结果写进右侧特征图；正值为翡翠色，负值为琥珀色。点击任意输出像素可查看逐项手算、ReLU 与最大池化。</p>
+        <div class="dv-cnn-tiny" data-cnn-tiny aria-label="TinyCNN 全流程分类输出"></div>
+        <p class="dv-note">卷积核每滑到一处，就把覆盖的 3×3 像素与核逐项相乘再求和，结果写进右侧特征图；正值为翡翠色，负值为琥珀色。点击任意输出像素可查看逐项手算、ReLU 与最大池化；涂画后下方 TinyCNN 会实时重算整条卷积网络与 4 类概率。</p>
       </div>
     </div>`;
   const inputGridEl = root.querySelector('[data-input-grid]');
@@ -589,6 +591,24 @@ function setupCNN(root) {
   let detailView = 'conv';
   const detailTitleEl = root.querySelector('[data-cnn-detail-title]');
   const detailBodyEl = root.querySelector('[data-cnn-detail-body]');
+  const tinyEl = root.querySelector('[data-cnn-tiny]');
+  function renderTiny() {
+    if (!tinyEl) return;
+    const r = tinyCnnForward(grid);
+    const mini = (m, label) => `<div class="dv-cnn-tiny-map"><b>${label}</b><div class="dv-cnn-tiny-cells">${m.flat().map((v) => {
+      const t = Math.min(1, Math.max(0, v / 3));
+      const bg = LIGHT_CNN ? `rgba(10,138,114,${0.08 + t * 0.72})` : `rgba(79,227,176,${0.1 + t * 0.75})`;
+      return `<span style="background:${bg}">${v.toFixed(1)}</span>`;
+    }).join('')}</div></div>`;
+    tinyEl.innerHTML = `<div class="dv-cnn-tiny-head"><b>TinyCNN 全流程 · 真实前向</b><span>双卷积 3×3 → ReLU → 2×2 最大池化 → 展平 18 维 → 全连接 4 类 → Softmax</span></div>
+      <div class="dv-cnn-tiny-pipe"><span>卷积 3×3×2</span><i>→</i><span>ReLU</span><i>→</i><span>池化 3×3×2</span><i>→</i><span>展平 18</span><i>→</i><span>全连接 4</span><i>→</i><span>Softmax</span></div>
+      <div class="dv-cnn-tiny-body">
+        <div class="dv-cnn-tiny-probs">${TINY_CLASSES.map((c, i) => `<div class="dv-cnn-prob${i === r.pred ? ' top' : ''}"><span>${c}</span><i><em style="width:${(r.probs[i] * 100).toFixed(1)}%"></em></i><b data-cnn-prob="${i}">${(r.probs[i] * 100).toFixed(1)}%</b></div>`).join('')}
+          <div class="dv-cnn-tiny-result">当前预测：<b data-cnn-pred>${r.label}</b>（置信度 ${(r.probs[r.pred] * 100).toFixed(1)}%）</div>
+        </div>
+        <div class="dv-cnn-tiny-maps">${mini(r.poolV, '池化·竖边缘通道')}${mini(r.poolH, '池化·横边缘通道')}</div>
+      </div>`;
+  }
   function loadPattern(name) {
     grid = Array.from({ length: 7 }, () => Array(7).fill(0));
     if (name === 'edge') {
@@ -710,6 +730,7 @@ function setupCNN(root) {
     if (!keepScan || scanIdx > maxScan) scanIdx = 0;
     scanIdx = clamp(scanIdx, 0, Math.max(0, maxScan));
     highlightScan();
+    renderTiny();
   }
   function highlightScan() {
     const { vals, size } = computeOutputs();
@@ -799,6 +820,9 @@ function setupTransformerLab(root) {
   let temperature = 1;
   let topK = 0;
   let topP = 1;
+  let layers = 1;
+  let genSeq = [];
+  let genCurrentIdx = null;
   const fmt = (v, d = 2) => (Number.isFinite(v) ? v.toFixed(d) : '—');
   const pct = (v) => Math.round((Number(v) || 0) * 100);
   const vecHtml = (vec, cls = '') => `<span class="dv-attn-vec ${cls}">${vec.map((v) => {
@@ -818,7 +842,7 @@ function setupTransformerLab(root) {
         <div class="dv-tr-tokens" role="group" aria-label="选择当前词">
           ${tokens.map((t, i) => `<button type="button" class="dv-tr-token${i === queryIdx ? ' active' : ''}" data-tr-token="${i}">${t}</button>`).join('')}
         </div>
-        <label class="dv-switch"><input type="checkbox" data-tr-causal checked /><span>因果掩码</span></label>
+        <div class="dv-tr-layers"><label><span>堆叠层数</span><select data-tr-layers aria-label="Transformer 堆叠层数"><option value="1" selected>1 层</option><option value="2">2 层</option><option value="3">3 层</option></select></label><label class="dv-switch"><input type="checkbox" data-tr-causal checked /><span>因果掩码</span></label></div>
       </div>
       <div class="dv-tr-panel" data-tr-panel></div>
       <div class="dv-tr-sampling">
@@ -829,6 +853,10 @@ function setupTransformerLab(root) {
           <label><span>top-p <b data-tr-out="topp">1.00</b></span><input type="range" data-tr-topp min="0.5" max="1" step="0.05" value="1" /></label>
         </div>
         <div class="dv-tr-probs" data-tr-probs></div>
+      </div>
+      <div class="dv-tr-gen">
+        <div class="dv-tr-gen-head"><b>自回归采样</b><span>按当前温度 / top-k / top-p 抽一个词，再把它作为下一轮输入</span></div>
+        <div class="dv-tr-gen-row"><button type="button" class="dv-btn primary" data-tr-sample>＋ 采样下一个词</button><button type="button" class="dv-btn" data-tr-gen-clear>清空采样</button><div class="dv-tr-gen-seq" data-tr-gen-seq>尚未采样；点「采样下一个词」生成一段序列</div></div>
       </div>
       <div class="dv-tr-pager">
         <button type="button" class="dv-btn" data-tr-prev>← 上一步</button>
@@ -851,8 +879,18 @@ function setupTransformerLab(root) {
   const tokenBtns = [...root.querySelectorAll('[data-tr-token]')];
   const prevBtn = root.querySelector('[data-tr-prev]');
   const nextBtn = root.querySelector('[data-tr-next]');
+  const layersEl = root.querySelector('[data-tr-layers]');
+  const genSeqEl = root.querySelector('[data-tr-gen-seq]');
+  const sampleBtn = root.querySelector('[data-tr-sample]');
+  const genClearBtn = root.querySelector('[data-tr-gen-clear]');
 
-  function stepHtml(f, dist) {
+  function paintGen() {
+    if (!genSeqEl) return;
+    if (!genSeq.length) { genSeqEl.textContent = '尚未采样；点「采样下一个词」生成一段序列'; return; }
+    genSeqEl.innerHTML = genSeq.map((idx, i) => `${i ? '<i>→</i>' : ''}<b>${tokens[idx]}</b>`).join('');
+  }
+
+  function stepHtml(f, dist, matrix) {
     const st = TRANSFORMER_STEPS[step];
     if (step === 0) {
       return `<div class="dv-tr-step-title"><b>${st.label}</b><span>${st.formula}</span></div>
@@ -865,7 +903,8 @@ function setupTransformerLab(root) {
         <div class="dv-tr-heads">${f.mha.heads.map((h) => `<div class="dv-tr-head-card"><div class="dv-tr-head-label" style="--hc:${h.color}"><i></i>${h.label}</div>
           <div class="dv-tr-bars">${tokens.map((t, i) => `<div class="${causal && i > queryIdx ? 'masked' : ''}${i === queryIdx ? ' active' : ''}"><span>${t}</span><div><i style="width:${pct(h.weights[i])}%"></i></div><b>${pct(h.weights[i])}%</b></div>`).join('')}</div>
           <div class="dv-tr-ctx"><span>context</span>${vecHtml(h.context)}</div></div>`).join('')}</div>
-        <div class="dv-tr-merge"><span>concat（8 维）</span>${vecHtml(f.mha.concat, 'concat')}<span>→ W_O → 输出（4 维）</span>${vecHtml(f.mha.output, 'out')}</div>`;
+        <div class="dv-tr-merge"><span>concat（8 维）</span>${vecHtml(f.mha.concat, 'concat')}<span>→ W_O → 输出（4 维）</span>${vecHtml(f.mha.output, 'out')}</div>
+        <div class="dv-tr-matrix-wrap"><div class="dv-tr-matrix-title">全句注意力矩阵（行 = Query，列 = Key；颜色越深权重越大）</div><div class="dv-tr-matrix" data-attn-matrix>${matrix.rows.map((row, qi) => `<div class="dv-tr-matrix-row"><span>${tokens[qi]}</span>${row.map((w, ki) => `<i class="${causal && ki > qi ? 'masked' : ''}${qi === queryIdx ? ' active' : ''}" style="opacity:${0.12 + w * 0.88}" title="${tokens[qi]} → ${tokens[ki]}：${(w * 100).toFixed(0)}%">${Math.round(w * 100)}</i>`).join('')}</div>`).join('')}</div></div>`;
     }
     if (step === 2) {
       return `<div class="dv-tr-step-title"><b>${st.label}</b><span>${st.formula}</span></div>
@@ -879,7 +918,7 @@ function setupTransformerLab(root) {
     }
     if (step === 3) {
       return `<div class="dv-tr-step-title"><b>${st.label}</b><span>${st.formula}</span></div>
-        <p class="dv-tr-desc">FFN 先把 4 维升到 6 维并过 ReLU，再压回 4 维；它不混合词，只对当前词的表征做非线性加工。</p>
+        <p class="dv-tr-desc">FFN 先把 4 维升到 6 维并过 ReLU，再压回 4 维；它不混合词，只对当前词的表征做非线性加工。${f.layerCount > 1 ? `当前显示第 ${f.layerCount} 层（共 ${f.layerCount} 层堆叠）。` : ''}</p>
         <div class="dv-tr-vectors">
           <div><span>输入 x₁</span>${vecHtml(f.norm1, 'norm')}</div>
           <div><span>线性层 4→6 + ReLU</span>${vecHtml(f.ffnHidden, 'hidden')}</div>
@@ -906,15 +945,18 @@ function setupTransformerLab(root) {
       </tbody></table></div>`;
   }
   function render() {
-    const f = transformerForward(queryIdx, causal);
+    const f = transformerForward(queryIdx, causal, layers);
     const dist = nextWordDistribution(f.logits, { temperature, topK, topP });
+    const matrix = attentionMatrix(causal);
     const st = TRANSFORMER_STEPS[step];
     stepBtns.forEach((b, i) => { b.classList.toggle('active', i === step); b.setAttribute('aria-selected', i === step ? 'true' : 'false'); });
     tokenBtns.forEach((b, i) => b.classList.toggle('active', i === queryIdx));
     if (indicatorEl) indicatorEl.textContent = `步骤 ${step + 1} / ${TRANSFORMER_STEPS.length} · ${st.label}`;
     if (prevBtn) prevBtn.disabled = step === 0;
     if (nextBtn) nextBtn.disabled = step === TRANSFORMER_STEPS.length - 1;
-    panel.innerHTML = stepHtml(f, dist);
+    panel.innerHTML = stepHtml(f, dist, matrix);
+    if (layersEl) layersEl.value = String(layers);
+    paintGen();
     if (tempOut) tempOut.textContent = temperature.toFixed(2);
     if (toppOut) toppOut.textContent = topP.toFixed(2);
     const topIdx = dist.probs.indexOf(Math.max(...dist.probs));
@@ -929,7 +971,7 @@ function setupTransformerLab(root) {
     }
     try {
       window.dispatchEvent(new CustomEvent('sf-transformer-sync', {
-        detail: { queryIdx, causal, step: st.key, temperature, topK, topP, topWord: tokens[topIdx], topProb: dist.probs[topIdx] },
+        detail: { queryIdx, causal, step: st.key, temperature, topK, topP, layers, topWord: tokens[topIdx], topProb: dist.probs[topIdx] },
       }));
     } catch { /* ignore */ }
   }
@@ -937,7 +979,7 @@ function setupTransformerLab(root) {
     const stepBtn = ev.target.closest('[data-tr-step]');
     if (stepBtn) { step = Number(stepBtn.dataset.trStep); render(); return; }
     const tokBtn = ev.target.closest('[data-tr-token]');
-    if (tokBtn) { queryIdx = Number(tokBtn.dataset.trToken); if (step < 1) step = 5; render(); }
+    if (tokBtn) { queryIdx = Number(tokBtn.dataset.trToken); genSeq = []; genCurrentIdx = null; if (step < 1) step = 5; render(); }
   });
   on(prevBtn, 'click', () => { if (step > 0) { step -= 1; render(); } });
   on(nextBtn, 'click', () => { if (step < TRANSFORMER_STEPS.length - 1) { step += 1; render(); } });
@@ -945,8 +987,28 @@ function setupTransformerLab(root) {
   on(tempEl, 'input', () => { temperature = Math.max(0.2, Math.min(2, Number(tempEl.value) || 1)); render(); });
   on(toppEl, 'input', () => { topP = Math.max(0.5, Math.min(1, Number(toppEl.value) || 1)); render(); });
   on(topkEl, 'change', () => { topK = Math.max(0, Number(topkEl.value) || 0); render(); });
+  on(layersEl, 'change', () => {
+    layers = Math.max(1, Math.min(3, Number(layersEl.value) || 1));
+    genSeq = []; genCurrentIdx = null; render();
+  });
+  on(sampleBtn, 'click', () => {
+    if (!genSeq.length) { genSeq = [queryIdx]; genCurrentIdx = queryIdx; }
+    const start = genCurrentIdx == null ? queryIdx : genCurrentIdx;
+    const out = autoregressiveSample(start, { steps: 1, causal, temperature, topK, topP, layers });
+    const next = out.sequence[out.sequence.length - 1];
+    if (genSeq.length >= 7) genSeq = genSeq.slice(-6);
+    genSeq.push(next);
+    genCurrentIdx = next;
+    paintGen();
+  });
+  on(genClearBtn, 'click', () => { genSeq = []; genCurrentIdx = null; paintGen(); });
+  const onJump = (ev) => {
+    const idx = Number(ev && ev.detail && ev.detail.stepIndex);
+    if (Number.isInteger(idx) && idx >= 0 && idx < TRANSFORMER_STEPS.length) { step = idx; render(); }
+  };
+  window.addEventListener('sf-transformer-jump', onJump);
   render();
-  return () => { cleanup(); };
+  return () => { window.removeEventListener('sf-transformer-jump', onJump); cleanup(); };
 }
 
 function setupAttention(root) {

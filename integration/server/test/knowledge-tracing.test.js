@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { composeKnowledgeTracing, traceKnowledgePoint, predictNextCorrect, DEFAULT_PARAMS } = require('../src/knowledge-tracing');
+const { composeKnowledgeTracing, traceKnowledgePoint, predictNextCorrect, DEFAULT_PARAMS, buildChronologicalRows, evaluateTemporal } = require('../src/knowledge-tracing');
 const { composeMasteryPath, evidenceTypeFor } = require('../src/mastery-path');
 
 test('知识追踪：答对后预测掌握概率上升，答错后下降', () => {
@@ -76,4 +76,30 @@ test('掌握路径：先修检查、下一步、模块检查与到期复习', ()
   assert.equal(evidenceTypeFor('反向传播'), 'procedure');
   assert.equal(evidenceTypeFor('注意力与 Transformer'), 'concept');
   assert.equal(evidenceTypeFor('模型导出与部署'), 'design');
+});
+
+
+test('联合 KT 与评估：严格按时间切分，特征不泄漏未来，AUC 可用', () => {
+  const base = Date.parse('2026-12-01T00:00:00Z');
+  const samples = Array.from({ length: 30 }, (_, i) => ({
+    name: 'KP-A', correct: i % 3 !== 0, ts: base + i * 86400000, difficulty: i % 5 === 0 ? 'hard' : 'medium', eventKey: `e${i}`,
+  }));
+  const rows = buildChronologicalRows(samples);
+  assert.equal(rows.length, 30);
+  assert.equal(rows[0].features[1], 0.5, '首题历史正确率应为平滑先验 0.5');
+  assert.equal(rows[0].features[3], 0, '首题此前练习次数为 0');
+  assert.ok(rows[1].features[4] > 0, '第二题应能看到距上一题的天数');
+  const out = evaluateTemporal(samples);
+  assert.equal(out.available, true);
+  assert.equal(out.trainSize, 21);
+  assert.equal(out.testSize, 9);
+  assert.ok(out.auc > 0.6);
+  assert.ok(out.accuracy >= 0.5);
+  const few = evaluateTemporal(samples.slice(0, 4));
+  assert.equal(few.available, false);
+  assert.match(few.protocol, /时间切分/);
+  assert.match(few.reason, /6 条/);
+  const comp = composeKnowledgeTracing({ samples, now: new Date('2026-12-30T12:00:00Z') });
+  assert.equal(comp.version, 'v0.24.0');
+  assert.ok(comp.evaluation && comp.evaluation.available);
 });

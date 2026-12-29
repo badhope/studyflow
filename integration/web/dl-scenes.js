@@ -558,7 +558,13 @@ export async function mountDeepLearningScene(container, idx = 0) {
     phaseEl.className = 'dl3d-phasebar';
     phaseEl.setAttribute('aria-label', 'Transformer 阶段时间线');
     const phaseNames = ['嵌入', '多头注意力', '残差+LN', 'FFN', '残差+LN', '下一词'];
-    phaseEl.innerHTML = phaseNames.map((n, i) => `<span data-ph="${i}"><i>${i + 1}</i>${n}</span>`).join('');
+    phaseEl.innerHTML = phaseNames.map((n, i) => `<span data-ph="${i}" role="button" tabindex="0" title="点击跳到 2D 实验第 ${i + 1} 步"><i>${i + 1}</i>${n}</span>`).join('');
+    const onPhaseClick = (ev) => {
+      const item = ev.target.closest('[data-ph]');
+      if (!item) return;
+      try { window.dispatchEvent(new CustomEvent('sf-transformer-jump', { detail: { stepIndex: Number(item.dataset.ph) } })); } catch { /* ignore */ }
+    };
+    phaseEl.addEventListener('click', onPhaseClick);
     container.appendChild(phaseEl);
     const layerColors = [0x7fd8ff, 0x36e0c2, 0xffc15e, 0xb694ff];
     const layerNames = ['嵌入', '多头注意力', '残差+LN', 'FFN', '残差+LN', '下一词'];
@@ -703,7 +709,7 @@ export async function mountDeepLearningScene(container, idx = 0) {
       dispose() {
         window.removeEventListener('sf-attention-sync', onAttentionSync);
         window.removeEventListener('sf-transformer-sync', onTransformerSync);
-        try { phaseEl.remove(); } catch { /* ignore */ }
+        try { phaseEl.removeEventListener('click', onPhaseClick); phaseEl.remove(); } catch { /* ignore */ }
       },
     };
   }

@@ -422,3 +422,15 @@ v0.3.0 教师首页课程中心改版：教师登录后的首页改为学习通�
 - **新增接口**：`/api/student/knowledge-tracing`、`/api/student/mastery-path`、`/api/teacher/classes/:id/knowledge-tracing`；`/api/classes/:id/whiteboard`（GET/PUT）、`/api/classes/:id/hands`、`/api/student/classes/:id/hands`、`/api/student/classes/:id/hands/lower`、`/api/teacher/classes/:id/hands/:handId/handle`；`/api/teacher/course-blocks/:courseId/:lessonIdx`（GET/PUT）、`/api/teacher/course-blocks/:courseId/:lessonIdx/versions/:versionId/restore`、`/api/learn/course-blocks/:courseId/:lessonIdx`；`/api/teacher/classes/:id/competitions`（GET/POST）、`/api/teacher/competitions/:id/close`、`/api/student/classes/:id/competition`、`/api/student/classes/:id/competitions/:cid/answer`。
 - **新增表**：`integration_course_block`、`integration_course_block_version`、`integration_whiteboard`、`integration_hand_raise`、`integration_competition`、`integration_competition_answer`（全部 `CREATE TABLE IF NOT EXISTS`）。
 - **验收**：`integration/server npm test` 18 / 18，`apps/ai-engine npm test` 12 / 12；生产 Playwright `test_v23.py` 59 / 59；`docs/v023-superset-acceptance.md`；线上 health `0.23.0 / schemaVersion 1`；SW `studyflow-v0.23.0-1`（67 条）。新增模块均为原创实现，无 AGPL/GPL 代码。
+
+### 8.15 v0.24.0 全量吸收第二轮：边界项补齐与错误修复
+
+- **Transformer**：`dl-attention.js` 新增 `attentionMatrix()`、`transformerForward(qIdx, causal, layers=1)`、`sampleNextWord()`、`autoregressiveSample()`；2D 实验第 2 步展示 5×5 注意力矩阵热力图，层数可选 1–3，新增自回归采样序列；3D 阶段条点击派发 `sf-transformer-jump` 同步 2D 步骤。
+- **CNN / MLP**：`dl-cnn.js` 为真实 TinyCNN 前向（双卷积 3×3 → ReLU → 2×2 最大池化 → 展平 18 → 全连接 4 类 → Softmax），第 4 课实时显示 4 类概率与池化图；`dl-toolbox.js` MLP 训练场新增 1–3 隐藏层与数据噪声。
+- **知识追踪**：`knowledge-tracing.js` 新增 `buildChronologicalRows` / `fitLogisticRows` / `evaluateTemporal`（70/30 时间切分，返回 AUC / 准确率 / Brier；样本不足返回原因与协议）；API 仍为 `/api/student/knowledge-tracing`、`/api/student/mastery-path`、`/api/teacher/classes/:id/knowledge-tracing`，响应 `version` = `v0.24.0`。
+- **Notebook**：`notebook-format.js` 负责 nbformat 4.5 导入导出；`notebook-lab.js` 支持 Markdown 单元（marked + DOMPurify）与导出 / 导入 `.ipynb`（保留 outputs / execution_count / 语言）。
+- **课程块**：`course-blocks.js` 新增 `quiz` 块；`validateCourseLesson()` 改为严格用 `courseOptions()` 校验，未知课程返回 400；学员课时页可答随堂小测并看解析。
+- **课堂竞赛**：`competition.js` 规范化单选 / 多选 / 判断（answer 可为下标或数组），选项用位掩码存 `integration_competition_answer.option_idx`；学员 GET 返回最近一场（含 closed），多选请求支持 `optionIdxs`。
+- **分组讨论**：新增 `integration_breakout`、`integration_breakout_message` 两张表；`GET /api/classes/:id/breakout`、`POST /api/teacher/classes/:id/breakouts`、`GET /api/teacher/classes/:id/breakouts`、`POST /api/classes/:id/breakout/:bid/messages`、`POST /api/teacher/breakouts/:id/close`；班级页「课堂互动」新增 `?tab=interact&sec=breakout`。
+- **星图**：`tutor-3d.js` 新增 `toggleDrag` / `setDragMode` / `getDragMode` / `getNodePosition`；三处星图工具栏加「拖动节点」。
+- **验收**：`integration/server npm test` 25 / 25，`apps/ai-engine npm test` 12 / 12；生产 Playwright `test_v24.py` 69 / 69；`docs/v024-superset-acceptance.md`；线上 health `0.24.0 / schemaVersion 1`；SW `studyflow-v0.24.0-1`（69 条预缓存）；18 张实拍 WebP 在 `docs/screenshots/v24/`。无新增 npm 依赖，无 AGPL/GPL 代码复制。

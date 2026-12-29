@@ -232,26 +232,44 @@ export function multiHeadAttention(queryIdx = 2, causal = false) {
   return { queryIdx: qIdx, causal, heads, concat, output, d, sqrtD };
 }
 
-/** 单个 Transformer block 的前向：多头注意力 → 残差 + LN → FFN → 残差 + LN。 */
-export function transformerForward(queryIdx = 2, causal = false) {
+/** 全句注意力矩阵：每个 query 对 5 个 key 的权重（单头，用于矩阵热力图）。 */
+export function attentionMatrix(causal = false) {
+  const rows = ATTENTION_TOKENS.map((_, q) => attentionForward(q, causal).weights);
+  return { tokens: ATTENTION_TOKENS, rows, causal };
+}
+
+/** 单个 Transformer block 的前向：多头注意力 → 残差 + LN → FFN → 残差 + LN；支持 1–3 层堆叠。 */
+export function transformerForward(queryIdx = 2, causal = false, layers = 1) {
   const qIdx = Math.max(0, Math.min(ATTENTION_TOKENS.length - 1, Number(queryIdx) || 0));
-  const x = ATTENTION_EMBEDDINGS[qIdx].slice();
+  const layerCount = Math.max(1, Math.min(4, Math.round(Number(layers) || 1)));
+  const embedding = ATTENTION_EMBEDDINGS[qIdx].slice();
   const mha = multiHeadAttention(qIdx, causal);
-  const residual1 = addVec(x, mha.output);
-  const norm1 = layerNorm(residual1);
-  const hiddenPre = linear(norm1, FFN_W1, FFN_B1);
-  const hidden = relu(hiddenPre);
-  const ffnOut = linear(hidden, FFN_W2, FFN_B2).map((v) => v * 0.5);
-  const residual2 = addVec(norm1, ffnOut);
-  const norm2 = layerNorm(residual2);
-  const logits = NEXT_TOKEN_OUT[0].map((_, c) => {
-    let s = NEXT_TOKEN_LOGITS_BIAS[c];
-    for (let r = 0; r < norm2.length; r++) s += norm2[r] * NEXT_TOKEN_OUT[r][c];
-    return s;
-  });
+  // 教学小模型：每一层复用同一组词级注意力输出，逐层做残差 + LayerNorm + FFN；真实模型每层有自己的权重
+  let x = embedding.slice();
+  const layerTraces = [];
+  let last = null;
+  for (let li = 0; li < layerCount; li++) {
+    const residual1 = addVec(x, mha.output);
+    const norm1 = layerNorm(residual1);
+    const hiddenPre = linear(norm1, FFN_W1, FFN_B1);
+    const hidden = relu(hiddenPre);
+    const ffnOut = linear(hidden, FFN_W2, FFN_B2).map((v) => v * 0.5);
+    const residual2 = addVec(norm1, ffnOut);
+    const norm2 = layerNorm(residual2);
+    const logits = NEXT_TOKEN_OUT[0].map((_, c) => {
+      let sum = NEXT_TOKEN_LOGITS_BIAS[c];
+      for (let r = 0; r < norm2.length; r++) sum += norm2[r] * NEXT_TOKEN_OUT[r][c];
+      return sum;
+    });
+    last = { residual1, norm1, ffnHiddenPre: hiddenPre, ffnHidden: hidden, ffnOut, residual2, norm2, logits };
+    layerTraces.push({ layer: li + 1, input: x.slice(), ...last });
+    x = norm2;
+  }
   return {
-    tokens: ATTENTION_TOKENS, queryIdx: qIdx, causal, embedding: x, embeddings: ATTENTION_EMBEDDINGS,
-    mha, residual1, norm1, ffnHiddenPre: hiddenPre, ffnHidden: hidden, ffnOut, residual2, norm2, logits,
+    tokens: ATTENTION_TOKENS, queryIdx: qIdx, causal, embedding, embeddings: ATTENTION_EMBEDDINGS,
+    layerCount, layers: layerTraces, mha,
+    residual1: last.residual1, norm1: last.norm1, ffnHiddenPre: last.ffnHiddenPre, ffnHidden: last.ffnHidden,
+    ffnOut: last.ffnOut, residual2: last.residual2, norm2: last.norm2, logits: last.logits,
   };
 }
 
@@ -294,4 +312,36 @@ export function nextWordDistribution(logits, { temperature = 1, topK = 0, topP =
     filtered: logits.map((_, i) => !keep.has(i)),
     order: order.map((x) => x.i),
   };
+}
+
+
+/** 从概率分布中采样一个 token（r ∈ [0,1)，默认 Math.random；测试可传固定值）。 */
+export function sampleNextWord(probs, r = Math.random()) {
+  const p = Array.isArray(probs) ? probs : [];
+  let acc = 0;
+  const u = Math.max(0, Math.min(0.999999999, Number(r) || 0));
+  for (let i = 0; i < p.length; i++) {
+    acc += Math.max(0, Number(p[i]) || 0);
+    if (u < acc) return i;
+  }
+  return Math.max(0, p.length - 1);
+}
+
+/**
+ * 自回归采样演示：从 startIdx 出发，重复「前向 → 温度/top-k/top-p 分布 → 采样 → 把采样词作为下一轮输入」。
+ * 教学小模型：token 集合固定 5 个词，只用于展示自回归生成循环，不冒充真实 GPT 文本生成。
+ */
+export function autoregressiveSample(startIdx = 2, { steps = 3, causal = true, temperature = 1, topK = 0, topP = 1, layers = 1, random = Math.random } = {}) {
+  let current = Math.max(0, Math.min(ATTENTION_TOKENS.length - 1, Number(startIdx) || 0));
+  const sequence = [current];
+  const history = [];
+  for (let i = 0; i < Math.max(0, Math.min(8, Number(steps) || 0)); i++) {
+    const f = transformerForward(current, causal, layers);
+    const dist = nextWordDistribution(f.logits, { temperature, topK, topP });
+    const next = sampleNextWord(dist.probs, typeof random === 'function' ? random() : Math.random());
+    history.push({ step: i + 1, from: current, to: next, probs: dist.probs });
+    sequence.push(next);
+    current = next;
+  }
+  return { sequence, tokens: sequence.map((i) => ATTENTION_TOKENS[i]), history };
 }

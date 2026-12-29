@@ -121,6 +121,117 @@ function traceKnowledgePoint(name, attempts, params = DEFAULT_PARAMS, nowMs = Da
   };
 }
 
+/* ---------------- v0.24.0 联合逻辑回归 KT + 时间切分评估（对齐 pyKT 的评估协议思路） ---------------- */
+
+function sigmoid(z) {
+  if (z >= 0) { const e = Math.exp(-z); return 1 / (1 + e); }
+  const e = Math.exp(z);
+  return e / (1 + e);
+}
+
+/** 把按时间排序的答题记录转成「只看此前历史」的特征行，避免未来信息泄漏。 */
+function buildChronologicalRows(samples) {
+  const sorted = (Array.isArray(samples) ? samples : [])
+    .filter(Boolean)
+    .map((s, i) => ({ name: cleanName(s.name), correct: !!s.correct, ts: toMs(s.ts), difficulty: s.difficulty || 'medium', order: i }))
+    .sort((a, b) => a.ts - b.ts || a.order - b.order);
+  const hist = new Map();
+  const rows = [];
+  for (const s of sorted) {
+    const h = hist.get(s.name) || { count: 0, correct: 0, lastCorrect: 0.5, lastTs: 0 };
+    const gapDays = h.lastTs && s.ts > h.lastTs ? Math.min(30, (s.ts - h.lastTs) / dayMs()) : 0;
+    const features = [
+      1,
+      (h.correct + 1) / (h.count + 2),
+      h.lastCorrect,
+      Math.min(2.5, Math.log(1 + h.count)),
+      gapDays / 30,
+      s.difficulty === 'hard' ? 1 : 0,
+      s.difficulty === 'easy' ? 1 : 0,
+    ];
+    rows.push({ features, label: s.correct ? 1 : 0, name: s.name, ts: s.ts });
+    h.count += 1; h.correct += s.correct ? 1 : 0; h.lastCorrect = s.correct ? 1 : 0; h.lastTs = s.ts || h.lastTs;
+    hist.set(s.name, h);
+  }
+  return rows;
+}
+
+/** 小样本逻辑回归（梯度下降 + 轻 L2），输出 7 维特征权重。 */
+function fitLogisticRows(rows, { iterations = 180, lr = 0.25, l2 = 0.002 } = {}) {
+  const dim = rows[0] ? rows[0].features.length : 7;
+  const w = new Array(dim).fill(0);
+  w[0] = -0.2;
+  if (!rows.length) return w;
+  const n = rows.length;
+  for (let it = 0; it < iterations; it++) {
+    const grad = new Array(dim).fill(0);
+    for (const row of rows) {
+      let z = 0;
+      for (let d = 0; d < dim; d++) z += w[d] * row.features[d];
+      const err = sigmoid(z) - row.label;
+      for (let d = 0; d < dim; d++) grad[d] += err * row.features[d];
+    }
+    for (let d = 0; d < dim; d++) {
+      grad[d] = grad[d] / n + (d === 0 ? 0 : l2 * w[d]);
+      w[d] -= lr * grad[d];
+    }
+  }
+  return w;
+}
+
+function jointPredict(features, weights) {
+  let z = 0;
+  for (let d = 0; d < features.length; d++) z += features[d] * (weights[d] || 0);
+  return clampNum(sigmoid(z), 0, 1);
+}
+
+/** 时间切分评估：前 70% 训练、后 30% 测试；输出 AUC / 准确率 / Brier。 */
+function evaluateTemporal(samples, { holdout = 0.3, iterations = 180, lr = 0.25 } = {}) {
+  const rows = buildChronologicalRows(samples);
+  const n = rows.length;
+  const baseMeta = {
+    protocol: '时间切分 70% 训练 / 30% 测试（严格只用此前历史特征）',
+    model: 'Logistic-KT（7 维特征：偏置 / 知识点历史正确率 / 上次对错 / 练习次数 / 间隔天数 / 难度）',
+  };
+  if (n < 6) return { available: false, ...baseMeta, reason: '至少需要 6 条作答记录才能做时间切分评估', total: n, trainSize: 0, testSize: 0 };
+  const cut = Math.max(1, Math.min(n - 1, Math.floor(n * (1 - holdout))));
+  const trainRows = rows.slice(0, cut);
+  const testRows = rows.slice(cut);
+  const trainPos = trainRows.filter((r) => r.label === 1).length;
+  const testPos = testRows.filter((r) => r.label === 1).length;
+  const testNeg = testRows.length - testPos;
+  if (!trainPos || trainPos === trainRows.length) {
+    return { available: false, ...baseMeta, reason: '训练集只有单一类别，无法拟合联合模型', total: n, trainSize: trainRows.length, testSize: testRows.length };
+  }
+  const weights = fitLogisticRows(trainRows, { iterations, lr });
+  const probs = testRows.map((r) => jointPredict(r.features, weights));
+  const labels = testRows.map((r) => r.label);
+  const brier = probs.reduce((sum, p, i) => sum + (p - labels[i]) ** 2, 0) / Math.max(1, probs.length);
+  const accuracy = probs.reduce((sum, p, i) => sum + ((p >= 0.5 ? 1 : 0) === labels[i] ? 1 : 0), 0) / Math.max(1, probs.length);
+  let auc = null;
+  if (testPos && testNeg) {
+    const order = probs.map((p, i) => ({ p, y: labels[i] })).sort((a, b) => a.p - b.p);
+    const ranks = new Array(order.length);
+    for (let i = 0; i < order.length;) {
+      let j = i;
+      while (j + 1 < order.length && Math.abs(order[j + 1].p - order[i].p) < 1e-12) j++;
+      const rank = (i + j) / 2 + 1;
+      for (let k = i; k <= j; k++) ranks[k] = rank;
+      i = j + 1;
+    }
+    let rankSumPos = 0;
+    for (let i = 0; i < order.length; i++) if (order[i].y === 1) rankSumPos += ranks[i];
+    auc = (rankSumPos - (testPos * (testPos + 1)) / 2) / (testPos * testNeg);
+  }
+  return {
+    available: true, ...baseMeta,
+    total: n, trainSize: trainRows.length, testSize: testRows.length,
+    auc: auc == null ? null : Math.round(auc * 1000) / 1000,
+    accuracy: Math.round(accuracy * 1000) / 1000,
+    brier: Math.round(brier * 1000) / 1000,
+  };
+}
+
 /**
  * 组合一名学员（或一个班级）的知识追踪结果。
  * @param {object} input { samples, allKps, now, params? }
@@ -174,9 +285,10 @@ function composeKnowledgeTracing(input = {}) {
     }));
   const due = items.filter((x) => !x.unpracticed && x.overdue).sort((a, b) => a.predictedMastery - b.predictedMastery);
   const avgMastery = practiced.length ? Math.round(practiced.reduce((s, x) => s + x.predictedMastery, 0) / practiced.length) : 0;
+  const evaluation = evaluateTemporal(input.samples);
   return {
-    version: 'v0.23.0',
-    model: 'BKT-Lite（贝叶斯知识追踪 + 时间遗忘）',
+    version: 'v0.24.0',
+    model: 'BKT-Lite + Logistic-KT（贝叶斯 + 多特征联合）',
     generatedAt: now.toISOString(),
     params: { ...params },
     summary: {
@@ -190,7 +302,12 @@ function composeKnowledgeTracing(input = {}) {
     items: ranked,
     recommendations,
     due: due.slice(0, 5).map((x) => ({ name: x.name, predictedMastery: x.predictedMastery, reviewDueAt: x.reviewDueAt })),
+    evaluation,
   };
 }
 
-module.exports = { composeKnowledgeTracing, traceKnowledgePoint, predictNextCorrect, bktUpdate, DEFAULT_PARAMS, UNCLASSIFIED };
+module.exports = {
+  composeKnowledgeTracing, traceKnowledgePoint, predictNextCorrect, bktUpdate,
+  buildChronologicalRows, fitLogisticRows, jointPredict, evaluateTemporal,
+  DEFAULT_PARAMS, UNCLASSIFIED,
+};

@@ -43,7 +43,7 @@ function fmtGB(bytes) {
 }
 
 /* ---------------- 工具 01：真实前向 / 反向传播的 MLP 二分类训练场 ---------------- */
-function makeDataset(kind) {
+function makeDataset(kind, noise = 0) {
   const seed = kind === 'moons' ? 11 : kind === 'xor' ? 23 : kind === 'spiral' ? 41 : kind === 'gaussian' ? 53 : 37;
   const rng = seededRandom(`studyflow-toolbox-${seed}`);
   const pts = [];
@@ -96,27 +96,37 @@ function makeDataset(kind) {
       }
     }
   }
+  const noiseLevel = Math.max(0, Math.min(0.5, Number(noise) || 0));
+  if (noiseLevel > 0) {
+    for (const p of pts) {
+      const u1 = Math.max(1e-6, rng()), u2 = rng();
+      const z0 = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+      const z1 = Math.sqrt(-2 * Math.log(u1)) * Math.sin(2 * Math.PI * u2);
+      p.x = Math.max(-1.45, Math.min(1.45, p.x + z0 * noiseLevel));
+      p.y = Math.max(-1.45, Math.min(1.45, p.y + z1 * noiseLevel));
+    }
+  }
   const N = pts.length;
   const X = new Float64Array(N * 2);
   const y = new Float64Array(N);
   pts.forEach((p, i) => { X[i * 2] = p.x; X[i * 2 + 1] = p.y; y[i] = p.label; });
-  return { X, y, N, kind };
+  return { X, y, N, kind, noise: noiseLevel };
 }
 
-/* TensorFlow.js 真实训练：2 隐藏层 MLP + Adam / Momentum / SGD */
-function makeMlpModel(TF, hidden, activation, inputDim = 2) {
+/* TensorFlow.js 真实训练：1–3 隐藏层 MLP + Adam / Momentum / SGD */
+function makeMlpModel(TF, hidden, activation, inputDim = 2, layerCount = 2) {
   const model = TF.sequential();
-  model.add(TF.layers.dense({
-    units: hidden, activation, inputShape: [Math.max(1, Number(inputDim) || 2)],
-    kernelInitializer: TF.initializers.glorotUniform({ seed: 7 }),
-  }));
-  model.add(TF.layers.dense({
-    units: hidden, activation,
-    kernelInitializer: TF.initializers.glorotUniform({ seed: 11 }),
-  }));
+  const count = Math.max(1, Math.min(3, Math.round(Number(layerCount) || 2)));
+  for (let li = 0; li < count; li++) {
+    model.add(TF.layers.dense({
+      units: hidden, activation,
+      ...(li === 0 ? { inputShape: [Math.max(1, Number(inputDim) || 2)] } : {}),
+      kernelInitializer: TF.initializers.glorotUniform({ seed: 7 + li * 4 }),
+    }));
+  }
   model.add(TF.layers.dense({
     units: 1,
-    kernelInitializer: TF.initializers.glorotUniform({ seed: 13 }),
+    kernelInitializer: TF.initializers.glorotUniform({ seed: 13 + count * 2 }),
   }));
   return model;
 }
@@ -280,6 +290,8 @@ function initMlpTool(root, on) {
   const config = {
     dataset: $('[data-mlp="dataset"]', scope),
     hidden: $('[data-mlp="hidden"]', scope),
+    layers: $('[data-mlp="layers"]', scope),
+    noise: $('[data-mlp="noise"]', scope),
     activation: $('[data-mlp="activation"]', scope),
     optimizer: $('[data-mlp="optimizer"]', scope),
     lr: $('[data-mlp="lr"]', scope),
@@ -339,7 +351,9 @@ function initMlpTool(root, on) {
   const reset = () => {
     stop(); disposeModel();
     featureNames = readFeatures();
-    data = makeDataset(config.dataset.value);
+    const noise = Number(config.noise?.value) || 0;
+    const layerCount = Math.max(1, Math.min(3, Number(config.layers?.value) || 2));
+    data = makeDataset(config.dataset.value, noise);
     step = 0; targetSteps = 500; lossHistory = []; lastLoss = 0; lastAcc = 0; lastTestLoss = 0; lastTestAcc = 0;
     if (!TF) {
       if (outStatus) outStatus.textContent = 'TensorFlow.js 未加载，训练场暂不可用；请刷新页面重试。';
@@ -351,9 +365,9 @@ function initMlpTool(root, on) {
     const hidden = Number(config.hidden.value) || 8;
     const act = config.activation.value || 'tanh';
     buildTensors();
-    model = makeMlpModel(TF, hidden, act, featureNames.length);
+    model = makeMlpModel(TF, hidden, act, featureNames.length, layerCount);
     optimizer = makeMlpOptimizer(TF, config.optimizer.value, Number(config.lr.value) || 0.05);
-    if (outStatus) outStatus.textContent = `TensorFlow.js 已就绪：特征 ${featureNames.join(' + ')}，训练 ${data.trainN} 条 / 测试 ${data.testN} 条；点击「开始训练」。`;
+    if (outStatus) outStatus.textContent = `TensorFlow.js 已就绪：隐藏层 ${layerCount} × ${hidden}，特征 ${featureNames.join(' + ')}，噪声 ${noise || '无'}，训练 ${data.trainN} 条 / 测试 ${data.testN} 条；点击「开始训练」。`;
     if (startBtn) startBtn.textContent = '开始训练';
     updateMetrics(); redraw();
   };
@@ -442,6 +456,8 @@ function initMlpTool(root, on) {
       features: featureNames.join('+'),
       l2: config.l2 ? config.l2.value : '0',
       batch: config.batch ? config.batch.value : '0',
+      layers: config.layers ? config.layers.value : '2',
+      noise: config.noise ? config.noise.value : '0',
       running,
       engine: 'tensorflow.js',
     }),
@@ -698,7 +714,7 @@ export function mountDeepLearningToolbox(root) {
       <section class="dl-tool-card obs-glass" id="dl-tool-mlp" data-tool="mlp" aria-label="MLP 二分类训练场">
         <header class="dl-tool-head">
           <span class="dl-tool-no">工具 01</span>
-          <div><h2>MLP 二分类训练场</h2><p>不用装环境，先在浏览器里训练一个两层隐藏层的 MLP。换数据集、宽度、激活、优化器和学习率，看决策边界与损失曲线怎么变。</p></div>
+          <div><h2>MLP 二分类训练场</h2><p>不用装环境，先在浏览器里训练一个 1–3 层隐藏层的 MLP。换数据集、噪声、宽度、激活、优化器和学习率，看决策边界与损失曲线怎么变。</p></div>
         </header>
         <div class="dl-mlp-layout">
           <div class="dl-mlp-stage">
@@ -714,6 +730,10 @@ export function mountDeepLearningToolbox(root) {
           </div>
           <aside class="dl-mlp-controls">
             <label class="dl-field"><span>数据集</span><select data-mlp="dataset"><option value="moons">双月形（弯曲边界）</option><option value="circles">同心圆（环形边界）</option><option value="xor">异或棋盘（四块分布）</option><option value="spiral">双螺旋（交织螺旋）</option><option value="gaussian">双高斯团（两个簇）</option></select></label>
+            <div class="dl-mlp-duo">
+              <label class="dl-field"><span>隐藏层数</span><select data-mlp="layers"><option value="1">1 层</option><option value="2" selected>2 层</option><option value="3">3 层</option></select></label>
+              <label class="dl-field"><span>数据噪声</span><select data-mlp="noise"><option value="0" selected>无噪声</option><option value="0.08">轻度 0.08</option><option value="0.18">中度 0.18</option><option value="0.32">重度 0.32</option></select></label>
+            </div>
             <div class="dl-field"><span>输入特征（至少选 1 个）</span><div class="dl-mlp-features" role="group" aria-label="输入特征开关">
               <label><input type="checkbox" data-mlp-feature value="x1" checked /><span>x₁</span></label>
               <label><input type="checkbox" data-mlp-feature value="x2" checked /><span>x₂</span></label>
@@ -734,7 +754,7 @@ export function mountDeepLearningToolbox(root) {
               <button type="button" class="dl-ghost-btn" data-mlp-action="reset">重置</button>
             </div>
             <p class="dl-mlp-status" data-mlp-out="status" role="status">配置已就绪；点击「开始训练」后模型从随机权重开始学习。</p>
-            <p class="dl-mlp-note">更换任意配置都会重置网络。先试 Tanh + Adam，再切到 ReLU / 朴素 SGD，或换双螺旋、打开 x₁² / x₁x₂ 特征、调大 L2 正则，观察训练与测试损失曲线（绿色 = 训练，橙色 = 测试）是否更慢、更稳或过拟合。</p>
+            <p class="dl-mlp-note">更换任意配置都会重置网络。先试 Tanh + Adam，再切到 ReLU / 朴素 SGD，或换双螺旋、加噪声、切 1 / 2 / 3 层隐藏层、打开 x₁² / x₁x₂ 特征、调大 L2 正则，观察训练与测试损失曲线（绿色 = 训练，橙色 = 测试）是否更慢、更稳或过拟合。</p>
           </aside>
         </div>
       </section>

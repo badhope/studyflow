@@ -1,5 +1,5 @@
-/* 学习不通 StudyFlow · v0.23.0 课堂互动补齐：共享白板 / 举手队列 / 知识竞赛
-   - 参考 BigBlueButton 的白板·举手·课堂分析、ClassQuiz 的实时答题·倒计时·计分·排行榜
+/* 学习不通 StudyFlow · v0.24.0 课堂互动补齐：共享白板 / 举手队列 / 知识竞赛（单选·多选·判断）/ 分组讨论室
+   - 参考 BigBlueButton 的白板·举手·分组讨论、ClassQuiz 的实时答题·倒计时·计分·排行榜
    - 原创原生 DOM + Canvas 实现；不替换现有 LiveKit / SRS 直播，只补课堂互动能力 */
 import escapeHtml from './vendor/escape-html.esm.js';
 
@@ -39,6 +39,10 @@ export function mountClassroomExtras(root, opts = {}) {
   /* ---------------- 知识竞赛 ---------------- */
   const compSlot = root.querySelector('[data-ce-competition]');
   if (compSlot) cleanups.push(initCompetition(compSlot, { classId, role, api, toast, quizzes: opts.quizzes || [] }));
+
+  /* ---------------- 分组讨论室 ---------------- */
+  const boSlot = root.querySelector('[data-ce-breakout]');
+  if (boSlot) cleanups.push(initBreakout(boSlot, { classId, role, api, toast }));
 
   const cleanup = () => { for (const fn of cleanups.splice(0)) { try { fn(); } catch { /* ignore */ } } };
   activeCleanups.add(cleanup);
@@ -297,7 +301,7 @@ function initCompetition(slot, { classId, role, api, toast, quizzes = [] }) {
           <label class="ce-comp-title"><span>竞赛标题（可选）</span><input class="input small" data-comp-title maxlength="120" placeholder="例如：第 5 课注意力抢分赛" /></label>
           <button type="button" class="dv-btn primary" data-comp-start ${quizzes.length ? '' : 'disabled'}>▶ 开始竞赛</button>
         </div>
-        <p class="ce-comp-note">从本班随堂测验里抽取单选题生成竞赛：每题独立倒计时，按「答对 + 速度」实时计分，学员端自动出现题目与排行榜。</p>
+        <p class="ce-comp-note">从本班随堂测验里抽取单选 / 多选 / 判断题生成竞赛：每题独立倒计时，按「答对 + 速度」实时计分，学员端自动出现题目与排行榜。</p>
       </div>
       <div data-comp-active><div class="ce-empty">正在读取竞赛…</div></div>
     </div>`;
@@ -314,7 +318,7 @@ function initCompetition(slot, { classId, role, api, toast, quizzes = [] }) {
       activeEl.innerHTML = `<div class="ce-comp-card">
         <div class="ce-comp-head"><div><b>${esc(comp.title)}</b><span class="tag ${open ? 'amber' : 'grey'}">${open ? '进行中' : '已结束'}</span></div>
           <div class="ce-comp-meta">${comp.questionCount} 题 · 每题 ${comp.secondsPerQ} 秒${open ? ` · 第 ${Math.min(comp.currentIdx + 1, comp.questionCount)} / ${comp.questionCount} 题` : ''}</div></div>
-        <div class="ce-comp-stats"><span>已作答 <b>${answered}</b> 人次</span><span>${open ? '学员端每 1.5 秒自动刷新' : `结束于 ${esc(fmtTime(comp.endedAt))}`}</span>${open ? `<button type="button" class="dv-btn" data-comp-close="${comp.id}">■ 结束竞赛</button>` : ''}</div>
+        <div class="ce-comp-stats"><span>已作答 <b>${answered}</b> 人次</span><span>${open ? '学员端每 1.6 秒自动刷新' : `结束于 ${esc(fmtTime(comp.endedAt))}`}</span>${open ? `<button type="button" class="dv-btn" data-comp-close="${comp.id}">■ 结束竞赛</button>` : ''}</div>
         <div class="ce-comp-lb"><div class="ce-comp-lb-title">实时排行榜</div>${leaderboard.length ? `<table class="table"><thead><tr><th>名次</th><th>学员</th><th>得分</th><th>答对</th></tr></thead><tbody>${leaderboard.slice(0, 10).map((r) => `<tr class="${r.rank === 1 ? 'top1' : ''}"><td><b>${r.rank}</b></td><td>${esc(r.name)}</td><td><b>${r.score}</b></td><td>${r.correct}/${comp.questionCount}</td></tr>`).join('')}</tbody></table>` : '<div class="ce-empty">还没有学员作答，排行榜空着。</div>'}</div>
         ${comps.length > 1 ? `<details class="ce-comp-history"><summary>历史竞赛（${comps.length - 1}）</summary><ul>${comps.slice(1).map((c) => `<li><b>${esc(c.title)}</b><span>${c.status === 'closed' ? '已结束' : c.status}</span><em>${c.leaderboard && c.leaderboard[0] ? `冠军 ${esc(c.leaderboard[0].name)} ${c.leaderboard[0].score} 分` : '无人作答'}</em></li>`).join('')}</ul></details>` : ''}
       </div>`;
@@ -361,7 +365,7 @@ function initCompetition(slot, { classId, role, api, toast, quizzes = [] }) {
     return () => cleanups.forEach((fn) => fn());
   }
 
-  // 学员端：按服务端当前题号与倒计时显示，先答先得分
+  // 学员端：按服务端当前题号与倒计时显示；单选/判断点选项即交，多选勾选后点提交
   slot.innerHTML = `<div class="ce-comp ce-comp-student" data-comp-student><div class="ce-empty">正在读取课堂竞赛…</div></div>`;
   const wrap = slot.querySelector('[data-comp-student]');
   let comp = null;
@@ -369,13 +373,20 @@ function initCompetition(slot, { classId, role, api, toast, quizzes = [] }) {
   let busy = false;
   let refreshing = false;
   const lastResults = {};
+  let pending = new Set();
+  let pendingKey = '';
   function countdownLeft() {
     if (!comp || comp.finished) return 0;
     const elapsed = (Date.now() - fetchedAt) / 1000;
     return Math.max(0, Math.ceil((Number(comp.secondsLeftInQuestion) || 0) - elapsed));
   }
+  function ensurePending() {
+    const k = comp ? `${comp.id}:${comp.currentIdx}` : '';
+    if (k !== pendingKey) { pendingKey = k; pending = new Set(); }
+  }
   function paint() {
     if (!comp) { wrap.innerHTML = '<div class="ce-empty">老师还没有发起知识竞赛。发起后这里会自动出现题目、倒计时和排行榜。</div>'; return; }
+    ensurePending();
     const open = comp.status === 'open';
     const qCount = comp.questionCount || 0;
     const finished = comp.finished || comp.currentIdx >= qCount;
@@ -391,21 +402,28 @@ function initCompetition(slot, { classId, role, api, toast, quizzes = [] }) {
     } else if (finished) {
       playHtml = `<div class="ce-comp-finished">全部 ${qCount} 题已作答完毕，等待老师结束竞赛；你的总分 <b>${comp.myTotal || 0}</b> 分。</div>`;
     } else if (curQ) {
+      const isMulti = !!curQ.multi;
+      const ansIdxs = new Set(ans ? (Array.isArray(ans.optionIdxs) ? ans.optionIdxs : []) : []);
+      const rightIdxs = new Set(last ? (Array.isArray(last.answers) ? last.answers : (last.answer != null ? [last.answer] : [])) : []);
       const options = (curQ.options || []).map((opt, oi) => {
         let cls = '';
         let disabled = '';
         if (ans) {
           disabled = 'disabled';
-          if (Number(ans.optionIdx) === oi) cls = ans.correct ? 'correct' : 'wrong';
-          if (last && Number(last.answer) === oi && !ans.correct) cls += ' answer';
-        }
-        return `<button type="button" class="ce-comp-opt ${cls}" data-comp-opt="${oi}" ${disabled}>${String.fromCharCode(65 + oi)}. ${esc(opt)}</button>`;
+          if (ansIdxs.has(oi) && !ans.correct) cls = 'wrong';
+          if (rightIdxs.has(oi)) cls = 'correct';
+        } else if (isMulti && pending.has(oi)) cls = 'selected';
+        const mark = isMulti && !ans ? `<i class="ce-comp-check">${pending.has(oi) ? '✓' : ''}</i>` : '';
+        return `<button type="button" class="ce-comp-opt ${cls}" data-comp-opt="${oi}" ${disabled}>${mark}${String.fromCharCode(65 + oi)}. ${esc(opt)}</button>`;
       }).join('');
-      const resultHtml = ans ? `<div class="ce-comp-result ${ans.correct ? 'ok' : 'bad'}">${ans.correct ? `✓ 答对了！+${ans.score} 分（用时 ${(Number(ans.elapsedMs) / 1000).toFixed(1)} 秒）` : `✗ 答错了${last && last.answer != null ? `，正确答案是 ${String.fromCharCode(65 + last.answer)}` : ''}`}${last && last.explain ? `<p>${esc(last.explain)}</p>` : ''}</div>` : '';
+      const rightLetters = [...rightIdxs].sort((a, b) => a - b).map((i) => String.fromCharCode(65 + i)).join('、');
+      const resultHtml = ans ? `<div class="ce-comp-result ${ans.correct ? 'ok' : 'bad'}">${ans.correct ? `✓ 答对了！+${ans.score} 分（用时 ${(Number(ans.elapsedMs) / 1000).toFixed(1)} 秒）` : `✗ 答错了${rightLetters ? `，正确答案是 ${rightLetters}` : ''}`}${last && last.explain ? `<p>${esc(last.explain)}</p>` : ''}</div>` : '';
+      const submitHtml = (!ans && isMulti) ? `<div class="ce-comp-submit-row"><button type="button" class="btn small primary" data-comp-submit ${pending.size ? '' : 'disabled'}>提交答案（已选 ${pending.size} 项）</button><span>多选题：选出全部正确选项后提交，少选或多选都不得分</span></div>` : '';
       playHtml = `<div class="ce-comp-question">
-        <div class="ce-comp-qhead"><span>第 ${curIdx + 1} / ${qCount} 题</span><span class="ce-comp-timer" data-comp-timer>⏱ ${countdownLeft()} 秒</span></div>
+        <div class="ce-comp-qhead"><span>第 ${curIdx + 1} / ${qCount} 题${isMulti ? ' · <b class="ce-multi-tag">多选题</b>' : ''}</span><span class="ce-comp-timer" data-comp-timer>⏱ ${countdownLeft()} 秒</span></div>
         <h3>${esc(curQ.q)}</h3>
         <div class="ce-comp-opts">${options}</div>
+        ${submitHtml}
         ${resultHtml}
       </div>`;
     }
@@ -424,27 +442,45 @@ function initCompetition(slot, { classId, role, api, toast, quizzes = [] }) {
       const r = await api(`/api/student/classes/${classId}/competition`);
       comp = r.competition || null;
       fetchedAt = Date.now();
-      if (comp && comp.myAnswers && !comp.myUserId) {
-        // 让排行榜高亮当前用户（按名字兜底不可靠时由服务端 leaderboard 的 userId 与下面的推断共同处理）
-        comp.myUserId = null;
-      }
       paint();
     } catch { /* keep previous */ }
     finally { refreshing = false; }
   }
-  wrap.addEventListener('click', async (ev) => {
-    const btn = ev.target.closest('[data-comp-opt]');
-    if (!btn || busy || !comp) return;
-    const qIdx = Math.min(comp.currentIdx || 0, Math.max(0, (comp.questionCount || 1) - 1));
-    const optIdx = Number(btn.dataset.compOpt);
-    busy = true; btn.disabled = true;
+  async function submitAnswer(qIdx, payload, btn) {
+    if (busy || !comp) return;
+    busy = true; if (btn) btn.disabled = true;
     try {
-      const r = await api(`/api/student/classes/${classId}/competitions/${comp.id}/answer`, { method: 'POST', body: { questionIdx: qIdx, optionIdx: optIdx } });
-      lastResults[qIdx] = { answer: r.answer, explain: r.explain, already: !!r.already };
+      const r = await api(`/api/student/classes/${classId}/competitions/${comp.id}/answer`, { method: 'POST', body: { questionIdx: qIdx, ...payload } });
+      lastResults[qIdx] = { answer: r.answer, answers: r.answers, multi: r.multi, explain: r.explain, already: !!r.already };
+      pending = new Set();
       toast?.(r.already ? '这道题你已经作答过了' : (r.correct ? `答对了！+${r.score} 分` : '答错了，下一题继续加油'), r.correct ? 'ok' : 'error');
       await load();
     } catch (e) { toast?.(e.message || '作答失败', 'error'); }
-    finally { busy = false; if (btn.isConnected) btn.disabled = false; }
+    finally { busy = false; if (btn && btn.isConnected) btn.disabled = false; }
+  }
+  wrap.addEventListener('click', async (ev) => {
+    if (!comp) return;
+    ensurePending();
+    const qIdx = Math.min(comp.currentIdx || 0, Math.max(0, (comp.questionCount || 1) - 1));
+    const curQ = Array.isArray(comp.questions) ? comp.questions[qIdx] : null;
+    const optBtn = ev.target.closest('[data-comp-opt]');
+    if (optBtn && curQ) {
+      const answered = (comp.myAnswers || []).some((a) => Number(a.questionIdx) === qIdx);
+      if (answered || busy) return;
+      const oi = Number(optBtn.dataset.compOpt);
+      if (curQ.multi) {
+        if (pending.has(oi)) pending.delete(oi); else pending.add(oi);
+        paint();
+        return;
+      }
+      await submitAnswer(qIdx, { optionIdx: oi }, optBtn);
+      return;
+    }
+    const submit = ev.target.closest('[data-comp-submit]');
+    if (submit) {
+      if (!pending.size) { toast?.('请先选择至少一个选项', 'error'); return; }
+      await submitAnswer(qIdx, { optionIdxs: [...pending] }, submit);
+    }
   });
   load();
   const poll = setInterval(load, 1600);
@@ -454,4 +490,165 @@ function initCompetition(slot, { classId, role, api, toast, quizzes = [] }) {
     if (comp && !comp.finished && countdownLeft() <= 0 && !refreshing) load();
   }, 300);
   return () => { clearInterval(poll); clearInterval(tick); };
+}
+
+/* ---------------- v0.24.0 分组讨论室（基于最近一次随机分组） ---------------- */
+function initBreakout(slot, { classId, role, api, toast }) {
+  const cleanups = [];
+  if (role === 'teacher') {
+    slot.innerHTML = `<div class="ce-bo ce-bo-teacher">
+      <div class="ce-bo-start">
+        <div class="ce-bo-start-row">
+          <label><span>讨论标题（可选）</span><input class="input small" data-bo-title maxlength="120" placeholder="例如：反向传播小组讨论" /></label>
+          <label><span>时长</span><select class="input small" data-bo-duration><option value="5">5 分钟</option><option value="10" selected>10 分钟</option><option value="15">15 分钟</option><option value="20">20 分钟</option><option value="30">30 分钟</option></select></label>
+          <button type="button" class="dv-btn primary" data-bo-start>▶ 开启分组讨论</button>
+        </div>
+        <label class="ce-bo-topic"><span>讨论话题 / 任务</span><input class="input small" data-bo-topic maxlength="500" placeholder="给每组一个明确任务，例如：用自己的话解释链式法则，并写出一个例子" /></label>
+        <p class="ce-bo-note">使用最近一次「随机分组」的名单；学员端自动显示自己的小组、话题与倒计时，可在组内发消息；老师可以查看所有组并回复或关闭。</p>
+      </div>
+      <div data-bo-active><div class="ce-empty">正在读取分组讨论…</div></div>
+    </div>`;
+    const activeEl = slot.querySelector('[data-bo-active]');
+    let bo = null;
+    let fetchedAt = 0;
+    let busy = false;
+    let timer = 0;
+    function leftSec() {
+      if (!bo || bo.status !== 'open') return 0;
+      return Math.max(0, Math.ceil((Number(bo.remainingSec) || 0) - (Date.now() - fetchedAt) / 1000));
+    }
+    function paint() {
+      if (!bo) { activeEl.innerHTML = '<div class="ce-empty">还没有开启分组讨论。先确认已在「随机分组」生成了名单，再填写话题点「开启分组讨论」。</div>'; return; }
+      const open = bo.status === 'open';
+      const groups = Array.isArray(bo.groups) ? bo.groups : [];
+      activeEl.innerHTML = `<div class="ce-bo-card">
+        <div class="ce-bo-head"><div><b>${esc(bo.title)}</b><span class="tag ${open ? 'amber' : 'grey'}">${open ? '进行中' : '已结束'}</span></div>
+          <div class="ce-bo-meta">${bo.totalGroups} 组 · ${bo.totalStudents} 人 · ${open ? `剩余 <b data-bo-timer>${leftSec()}</b> 秒` : `结束于 ${esc(fmtTime(bo.closedAt))}`}${open ? `<button type="button" class="dv-btn" data-bo-close="${bo.id}">■ 结束讨论</button>` : ''}</div></div>
+        ${bo.topic ? `<div class="ce-bo-topic-view"><b>讨论话题：</b>${esc(bo.topic)}</div>` : ''}
+        <div class="ce-bo-groups">${groups.map((g) => `<section class="ce-bo-group" data-bo-group="${g.index}">
+          <div class="ce-bo-group-head"><b>${esc(g.name)}</b><span>${(g.members || []).map((m) => esc(m.name)).join('、')}</span><em>${g.messageCount || 0} 条消息</em></div>
+          <div class="ce-bo-msgs">${(g.messages || []).length ? g.messages.map((m) => `<div class="ce-bo-msg${m.role === 'teacher' ? ' teacher' : ''}"><b>${esc(m.name)}${m.role === 'teacher' ? '（老师）' : ''}</b><span>${esc(m.content)}</span></div>`).join('') : '<div class="ce-bo-empty">这一组还没有发言。</div>'}</div>
+          ${open ? `<div class="ce-bo-reply"><input class="input small" data-bo-reply="${g.index}" maxlength="300" placeholder="给${esc(g.name)}发消息…" /><button type="button" class="dv-btn" data-bo-teacher-send="${g.index}">发送</button></div>` : ''}
+        </section>`).join('')}</div>
+      </div>`;
+    }
+    async function load() {
+      try {
+        const r = await api(`/api/classes/${classId}/breakout`);
+        bo = r.breakout || null; fetchedAt = Date.now(); paint();
+      } catch { /* keep previous */ }
+    }
+    slot.addEventListener('click', async (ev) => {
+      if (ev.target.closest('[data-bo-start]')) {
+        if (busy) return;
+        const btn = ev.target.closest('[data-bo-start]');
+        busy = true; btn.disabled = true;
+        try {
+          const r = await api(`/api/teacher/classes/${classId}/breakouts`, { method: 'POST', body: {
+            title: slot.querySelector('[data-bo-title]')?.value || '',
+            topic: slot.querySelector('[data-bo-topic]')?.value || '',
+            durationMin: Number(slot.querySelector('[data-bo-duration]')?.value || 10),
+          } });
+          toast?.(r.message || '分组讨论已开启', 'ok');
+          if (slot.querySelector('[data-bo-topic]')) slot.querySelector('[data-bo-topic]').value = '';
+          await load();
+        } catch (e) { toast?.(e.message || '开启失败', 'error'); }
+        finally { busy = false; if (btn.isConnected) btn.disabled = false; }
+        return;
+      }
+      const closeBtn = ev.target.closest('[data-bo-close]');
+      if (closeBtn) {
+        if (busy) return;
+        busy = true; closeBtn.disabled = true;
+        try {
+          const r = await api(`/api/teacher/breakouts/${Number(closeBtn.dataset.boClose)}/close`, { method: 'POST', body: {} });
+          toast?.(r.message || '分组讨论已结束', 'ok'); await load();
+        } catch (e) { toast?.(e.message || '结束失败', 'error'); }
+        finally { busy = false; }
+        return;
+      }
+      const sendBtn = ev.target.closest('[data-bo-teacher-send]');
+      if (sendBtn && bo) {
+        const gi = Number(sendBtn.dataset.boTeacherSend);
+        const input = slot.querySelector(`[data-bo-reply="${gi}"]`);
+        const content = (input?.value || '').trim();
+        if (!content) { toast?.('消息不能为空', 'error'); return; }
+        if (busy) return;
+        busy = true; sendBtn.disabled = true;
+        try {
+          await api(`/api/classes/${classId}/breakout/${bo.id}/messages`, { method: 'POST', body: { content, groupIndex: gi } });
+          if (input) input.value = '';
+          await load();
+        } catch (e) { toast?.(e.message || '发送失败', 'error'); }
+        finally { busy = false; if (sendBtn.isConnected) sendBtn.disabled = false; }
+      }
+    });
+    timer = setInterval(() => {
+      const el = slot.querySelector('[data-bo-timer]');
+      if (el) el.textContent = String(leftSec());
+    }, 500);
+    const poll = setInterval(load, 3500);
+    load();
+    cleanups.push(() => { clearInterval(timer); clearInterval(poll); });
+    return () => cleanups.forEach((fn) => fn());
+  }
+
+  // 学员端：只看到自己的小组、话题与组内消息
+  slot.innerHTML = `<div class="ce-bo ce-bo-student" data-bo-student><div class="ce-empty">正在读取分组讨论…</div></div>`;
+  const wrap = slot.querySelector('[data-bo-student]');
+  let bo = null;
+  let fetchedAt = 0;
+  let busy = false;
+  let timer = 0;
+  function leftSec() {
+    if (!bo || bo.status !== 'open') return 0;
+    return Math.max(0, Math.ceil((Number(bo.remainingSec) || 0) - (Date.now() - fetchedAt) / 1000));
+  }
+  function paint() {
+    if (!bo) { wrap.innerHTML = '<div class="ce-empty">老师还没有开启分组讨论。开启后这里会自动显示你的小组、话题和组内消息。</div>'; return; }
+    const open = bo.status === 'open';
+    if (!bo.myGroup) {
+      wrap.innerHTML = `<div class="ce-bo-card"><div class="ce-bo-head"><div><b>${esc(bo.title)}</b><span class="tag ${open ? 'amber' : 'grey'}">${open ? '进行中' : '已结束'}</span></div></div><div class="ce-bo-empty">你不在这次分组名单里，暂时不能进入小组讨论；可以先旁听或联系老师。</div></div>`;
+      return;
+    }
+    const g = bo.myGroup;
+    const msgs = Array.isArray(bo.messages) ? bo.messages : [];
+    wrap.innerHTML = `<div class="ce-bo-card">
+      <div class="ce-bo-head"><div><b>${esc(bo.title)}</b><span class="tag ${open ? 'amber' : 'grey'}">${open ? '进行中' : '已结束'}</span></div>
+        <div class="ce-bo-meta">${esc(g.name)} · ${(g.members || []).length} 人 · ${open ? `剩余 <b data-bo-timer>${leftSec()}</b> 秒` : '本次讨论已结束'}</div></div>
+      ${bo.topic ? `<div class="ce-bo-topic-view"><b>讨论话题：</b>${esc(bo.topic)}</div>` : ''}
+      <div class="ce-bo-members">${(g.members || []).map((m) => `<span>${esc(m.name)}</span>`).join('')}</div>
+      <div class="ce-bo-msgs ce-bo-msgs-student" data-bo-student-msgs>${msgs.length ? msgs.map((m) => `<div class="ce-bo-msg${m.role === 'teacher' ? ' teacher' : ''}"><b>${esc(m.name)}${m.role === 'teacher' ? '（老师）' : ''}</b><span>${esc(m.content)}</span></div>`).join('') : '<div class="ce-bo-empty">组内还没有消息，先说一句吧。</div>'}</div>
+      ${open && bo.canPost ? `<div class="ce-bo-reply"><input class="input small" data-bo-input maxlength="300" placeholder="在 ${esc(g.name)} 里说点什么…" /><button type="button" class="dv-btn primary" data-bo-send>发送</button></div>` : ''}
+    </div>`;
+    const list = wrap.querySelector('[data-bo-student-msgs]');
+    if (list) list.scrollTop = list.scrollHeight;
+  }
+  async function load() {
+    try {
+      const r = await api(`/api/classes/${classId}/breakout`);
+      bo = r.breakout || null; fetchedAt = Date.now(); paint();
+    } catch { /* keep previous */ }
+  }
+  wrap.addEventListener('click', async (ev) => {
+    if (!ev.target.closest('[data-bo-send]') || !bo) return;
+    const input = wrap.querySelector('[data-bo-input]');
+    const content = (input?.value || '').trim();
+    if (!content) { toast?.('消息不能为空', 'error'); return; }
+    if (busy) return;
+    busy = true; const btn = ev.target.closest('[data-bo-send]'); if (btn) btn.disabled = true;
+    try {
+      await api(`/api/classes/${classId}/breakout/${bo.id}/messages`, { method: 'POST', body: { content } });
+      if (input) input.value = '';
+      await load();
+    } catch (e) { toast?.(e.message || '发送失败', 'error'); }
+    finally { busy = false; if (btn && btn.isConnected) btn.disabled = false; }
+  });
+  timer = setInterval(() => {
+    const el = wrap.querySelector('[data-bo-timer]');
+    if (el) el.textContent = String(leftSec());
+  }, 500);
+  const poll = setInterval(load, 3000);
+  load();
+  return () => { clearInterval(timer); clearInterval(poll); };
 }
