@@ -2,6 +2,9 @@
    - 本地 Three.js r160（vendor/three.module.min.js），无外部网络依赖
    - 读取真实知识图谱节点 / 先修边 / 掌握三态；3D 螺旋晶体星盘、环境反射、发光弧线、
      轨道环、星尘粒子、真实 Raycaster 点击、拖动旋转、滚轮 / 双指缩放、焦点标签与 HTML 兜底 */
+import { seededRandom } from './rand.js';
+
+import escapeHtml from './vendor/escape-html.esm.js';
 import { buildNodeArchetype, CHAPTER_COLORS, CHAPTER_NAMES } from './tutor-3d-models.js';
 
 const STATUS_LABEL = { mastered: '已掌握', learning: '学习中', todo: '未开始' };
@@ -9,6 +12,7 @@ const STATUS_COLOR = { mastered: 0x0d9478, learning: 0xdb8312, todo: 0x607fa6 };
 const STATUS_EDGE = { mastered: 0x2f8d7f, learning: 0x7a6a52, todo: 0x6e849b };
 
 let threePromise = null;
+let orbitControlsPromise = null;
 let glowTexCache = null;
 const activeInstances = new Set();
 
@@ -17,6 +21,15 @@ function loadThree() {
     threePromise = import('./vendor/three.module.min.js').catch((e) => { threePromise = null; throw e; });
   }
   return threePromise;
+}
+
+function loadOrbitControls() {
+  if (!orbitControlsPromise) {
+    orbitControlsPromise = import('./vendor/three-orbit-controls.js')
+      .then((m) => m.OrbitControls)
+      .catch((e) => { orbitControlsPromise = null; throw e; });
+  }
+  return orbitControlsPromise;
 }
 
 export function disposeTutor3d() {
@@ -99,8 +112,10 @@ export async function mountTutorConstellation(container, opts = {}) {
   if (!nodes.length) { container.dataset.tutor3dMounted = ''; return { ok: false, dispose() {} }; }
   if (!webglAvailable()) { container.dataset.tutor3dMounted = ''; return { ok: false, dispose() {} }; }
 
-  let THREE;
-  try { THREE = await loadThree(); } catch { container.dataset.tutor3dMounted = ''; return { ok: false, dispose() {} }; }
+  let THREE, OrbitControls;
+  try {
+    [THREE, OrbitControls] = await Promise.all([loadThree(), loadOrbitControls()]);
+  } catch { container.dataset.tutor3dMounted = ''; return { ok: false, dispose() {} }; }
   if (!container.isConnected || container.dataset.tutor3dMounted !== '1') return { ok: false, dispose() {} };
 
   container.replaceChildren();
@@ -161,19 +176,16 @@ export async function mountTutorConstellation(container, opts = {}) {
   let onScreen = true;
   let screenObserver = null;
   let width = 0, height = 0;
+  const START_YAW = -0.34, START_PITCH = 0.10;
+  const MIN_ZOOM = 0.72, MAX_ZOOM = 1.9;
+  const orbitTarget = new THREE.Vector3(0, 0, 0);
   let baseDistance = 10.4;
-  let targetYaw = -0.34, targetPitch = -0.05;
-  let currentZoom = 1, targetZoom = 1;
   let autoRotate = !reducedMotion;
+  let orbit = null;
   let selectedId = opts.selectedId || nodes.find((n) => n.id === opts.selectedId)?.id || nodes.find((n) => n.state === 'learning')?.id || nodes[0].id;
   let hoveredId = null;
-  let dragging = false;
-  let dragOrigin = null;
-  let pointerMap = new Map();
-  let pinchStartDist = 0;
-  let pinchStartZoom = 1;
+  let pointerDown = null;
   let lastTime = performance.now();
-  let moveAmount = 0;
   const tmpWorld = new THREE.Vector3();
   const tmpVec = new THREE.Vector3();
 
@@ -295,8 +307,7 @@ export async function mountTutorConstellation(container, opts = {}) {
 
   // ---------- 星尘粒子 ----------
   const mkParticles = (count, rMin, rMax, size, opacity) => {
-    let seed = 20261227;
-    const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+    const rnd = seededRandom('studyflow-tutor-stars');
     const positions = new Float32Array(count * 3);
     const colors = new Float32Array(count * 3);
     const palette = [new THREE.Color(0x68e2cb), new THREE.Color(0x79c3e8), new THREE.Color(0xf5bd66), new THREE.Color(0x9cb6e6), new THREE.Color(0xffffff)];
@@ -386,10 +397,49 @@ export async function mountTutorConstellation(container, opts = {}) {
     refreshStyles();
   }
 
-  function resetView() { targetYaw = -0.34; targetPitch = -0.05; targetZoom = 1; }
-  function zoomBy(f) { targetZoom = clamp(targetZoom * f, 0.72, 1.9); }
+  function orbitState() {
+    const dist = camera.position.distanceTo(orbitTarget);
+    return {
+      yaw: -orbit.getAzimuthalAngle(),
+      pitch: Math.PI / 2 - orbit.getPolarAngle(),
+      zoom: baseDistance / Math.max(0.001, dist),
+      autoRotate,
+    };
+  }
+  function setOrbitView(yaw, pitch, zoom = 1) {
+    const r = baseDistance / clamp(zoom, MIN_ZOOM, MAX_ZOOM);
+    const phi = clamp(Math.PI / 2 - pitch, Math.PI / 2 - 0.85, Math.PI / 2 + 0.85);
+    const theta = -yaw;
+    camera.position.set(
+      r * Math.sin(phi) * Math.sin(theta),
+      r * Math.cos(phi),
+      r * Math.sin(phi) * Math.cos(theta),
+    );
+    camera.lookAt(orbitTarget);
+  }
+  function syncOrbitLimits() {
+    orbit.minDistance = baseDistance / MAX_ZOOM;
+    orbit.maxDistance = baseDistance / MIN_ZOOM;
+    orbit.target.copy(orbitTarget);
+    orbit.update();
+  }
+  function withoutDamping(fn) {
+    if (!orbit) return fn();
+    orbit.enableDamping = false;
+    try { return fn(); } finally { orbit.enableDamping = true; }
+  }
+  function resetView() {
+    if (!orbit) return;
+    withoutDamping(() => { setOrbitView(START_YAW, START_PITCH, 1); orbit.update(); });
+  }
+  function zoomBy(f) {
+    if (!orbit) return;
+    const st = orbitState();
+    withoutDamping(() => { setOrbitView(st.yaw, st.pitch, clamp(st.zoom * f, MIN_ZOOM, MAX_ZOOM)); orbit.update(); });
+  }
   function toggleAutoRotate() {
     autoRotate = !autoRotate;
+    if (orbit) orbit.autoRotate = autoRotate;
     const btn = controls.querySelector('[data-t3d-act="auto"]');
     if (btn) btn.classList.toggle('auto-on', autoRotate);
     return autoRotate;
@@ -406,8 +456,14 @@ export async function mountTutorConstellation(container, opts = {}) {
     renderer.setSize(width, height, false);
     camera.aspect = Math.max(0.3, width / height);
     camera.updateProjectionMatrix();
+    const prevBase = baseDistance;
     const asp = width / Math.max(1, height);
     baseDistance = asp >= 1.9 ? 10.1 : asp >= 1.35 ? 10.6 : 11.5;
+    if (orbit && prevBase !== baseDistance) {
+      const st = orbitState();
+      syncOrbitLimits();
+      withoutDamping(() => { setOrbitView(st.yaw, st.pitch, st.zoom); orbit.update(); });
+    }
   }
   const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
   if (ro) ro.observe(container);
@@ -422,7 +478,22 @@ export async function mountTutorConstellation(container, opts = {}) {
   window.addEventListener('resize', resize);
   resize();
 
-  // ---------- 交互：拖拽旋转 / 滚轮 / 双指 / 点击 ----------
+  // ---------- 交互：Three.js 官方 OrbitControls + 节点拾取 / 点击 ----------
+  orbit = new OrbitControls(camera, canvas);
+  orbit.enableDamping = true;
+  orbit.dampingFactor = 0.09;
+  orbit.enablePan = false;
+  orbit.rotateSpeed = 0.7;
+  orbit.zoomSpeed = 0.8;
+  orbit.autoRotate = autoRotate;
+  orbit.autoRotateSpeed = 0.085 / (2 * Math.PI / 60);
+  orbit.minPolarAngle = Math.PI / 2 - 0.85;
+  orbit.maxPolarAngle = Math.PI / 2 + 0.85;
+  orbit.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_ROTATE };
+  setOrbitView(START_YAW, START_PITCH, 1);
+  syncOrbitLimits();
+  orbit.saveState();
+
   function nodeAt(clientX, clientY) {
     const rect = canvas.getBoundingClientRect();
     const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
@@ -433,67 +504,41 @@ export async function mountTutorConstellation(container, opts = {}) {
   }
   function onPointerDown(ev) {
     if (ev.button != null && ev.button !== 0) return;
-    try { canvas.setPointerCapture?.(ev.pointerId); } catch { /* synthetic pointer or capture unsupported */ }
-    pointerMap.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
-    moveAmount = 0;
-    if (pointerMap.size === 1) {
-      dragging = true;
-      dragOrigin = { x: ev.clientX, y: ev.clientY, yaw: targetYaw, pitch: targetPitch };
-    } else if (pointerMap.size === 2) {
-      const pts = [...pointerMap.values()];
-      pinchStartDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) || 1;
-      pinchStartZoom = targetZoom;
-      dragging = false;
-    }
+    pointerDown = { x: ev.clientX, y: ev.clientY, id: ev.pointerId, moved: 0 };
+    canvas.style.cursor = 'grabbing';
   }
   function onPointerMove(ev) {
-    if (!pointerMap.has(ev.pointerId)) {
-      const id = nodeAt(ev.clientX, ev.clientY);
-      if (id !== hoveredId) { hoveredId = id; canvas.style.cursor = id ? 'pointer' : 'grab'; refreshStyles(); }
-      if (id && nodeMap.has(id)) {
-        const rect = container.getBoundingClientRect();
-        const n = nodeMap.get(id).node;
-        tip.hidden = false;
-        const shape = nodeMap.get(id)?.shapeLabel || '';
-        tip.innerHTML = `<b>${escapeHtml(n.name)}</b><span>${statusLabel(n.state)} · 第 ${Number(n.lesson) + 1} 课${shape ? ` · ${escapeHtml(shape)}` : ''}</span>`;
-        tip.style.left = `${clamp(ev.clientX - rect.left + 14, 8, Math.max(8, width - 160))}px`;
-        tip.style.top = `${clamp(ev.clientY - rect.top - 12, 8, Math.max(8, height - 52))}px`;
-      } else tip.hidden = true;
-      return;
-    }
-    pointerMap.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
-    if (pointerMap.size === 2) {
-      const pts = [...pointerMap.values()];
-      const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
-      if (pinchStartDist > 4) targetZoom = clamp(pinchStartZoom * (dist / pinchStartDist), 0.72, 1.9);
+    if (pointerDown && ev.pointerId === pointerDown.id) {
+      pointerDown.moved = Math.max(pointerDown.moved, Math.hypot(ev.clientX - pointerDown.x, ev.clientY - pointerDown.y));
       tip.hidden = true;
       return;
     }
-    if (dragging && dragOrigin) {
-      const dx = ev.clientX - dragOrigin.x;
-      const dy = ev.clientY - dragOrigin.y;
-      moveAmount = Math.max(moveAmount, Math.hypot(dx, dy));
-      targetYaw = dragOrigin.yaw + dx * 0.0062;
-      targetPitch = clamp(dragOrigin.pitch + dy * 0.0042, -0.85, 0.85);
-    }
+    if (ev.buttons !== 0) { tip.hidden = true; return; }
+    const id = nodeAt(ev.clientX, ev.clientY);
+    if (id !== hoveredId) { hoveredId = id; canvas.style.cursor = id ? 'pointer' : 'grab'; refreshStyles(); }
+    if (id && nodeMap.has(id)) {
+      const rect = container.getBoundingClientRect();
+      const n = nodeMap.get(id).node;
+      tip.hidden = false;
+      const shape = nodeMap.get(id)?.shapeLabel || '';
+      tip.innerHTML = `<b>${escapeHtml(n.name)}</b><span>${statusLabel(n.state)} · 第 ${Number(n.lesson) + 1} 课${shape ? ` · ${escapeHtml(shape)}` : ''}</span>`;
+      tip.style.left = `${clamp(ev.clientX - rect.left + 14, 8, Math.max(8, width - 160))}px`;
+      tip.style.top = `${clamp(ev.clientY - rect.top - 12, 8, Math.max(8, height - 52))}px`;
+    } else tip.hidden = true;
   }
   function onPointerUp(ev) {
-    const wasDragging = dragging;
-    const moved = moveAmount;
-    pointerMap.delete(ev.pointerId);
+    canvas.style.cursor = 'grab';
     tip.hidden = true;
-    if (pointerMap.size === 0) { dragging = false; dragOrigin = null; }
-    if (wasDragging && moved < 6 && ev.type === 'pointerup') {
+    if (!pointerDown || ev.pointerId !== pointerDown.id) return;
+    const moved = pointerDown.moved;
+    pointerDown = null;
+    if (moved < 6 && ev.type === 'pointerup') {
       const id = nodeAt(ev.clientX, ev.clientY);
       if (id) {
         select(id);
         if (typeof opts.onSelect === 'function') opts.onSelect(id);
       }
     }
-  }
-  function onWheel(ev) {
-    ev.preventDefault();
-    targetZoom = clamp(targetZoom * (ev.deltaY < 0 ? 1.1 : 0.9), 0.72, 1.9);
   }
   function onLeave() { hoveredId = null; tip.hidden = true; refreshStyles(); }
   const onControlClick = (ev) => {
@@ -510,7 +555,6 @@ export async function mountTutorConstellation(container, opts = {}) {
   canvas.addEventListener('pointerup', onPointerUp);
   canvas.addEventListener('pointercancel', onPointerUp);
   canvas.addEventListener('pointerleave', onLeave);
-  canvas.addEventListener('wheel', onWheel, { passive: false });
   controls.addEventListener('click', onControlClick);
 
   // ---------- 渲染循环 ----------
@@ -518,15 +562,10 @@ export async function mountTutorConstellation(container, opts = {}) {
     if (disposed) return;
     rafId = requestAnimationFrame(animate);
     if (document.hidden || !onScreen) { lastTime = now; return; }
-    const dt = Math.min(0.05, (now - lastTime) / 1000 || 0.016);
+    const dt = Math.max(0, Math.min(0.05, (now - lastTime) / 1000 || 0.016));
     lastTime = now;
     const t = now / 1000;
-    if (autoRotate && !dragging && pointerMap.size === 0) targetYaw += dt * 0.085;
-    root.rotation.y += (targetYaw - root.rotation.y) * Math.min(1, dt * 5.2);
-    root.rotation.x += (targetPitch - root.rotation.x) * Math.min(1, dt * 5.2);
-    currentZoom += (targetZoom - currentZoom) * Math.min(1, dt * 5);
-    camera.position.set(0, 1.12 / Math.max(0.85, currentZoom), baseDistance / currentZoom);
-    camera.lookAt(0, 0, 0);
+    orbit.update(dt);
     orbits.rotation.y += dt * 0.028;
     farStars.rotation.y -= dt * 0.005;
     nearDust.rotation.y += dt * 0.012;
@@ -565,7 +604,7 @@ export async function mountTutorConstellation(container, opts = {}) {
     selectSilent: select,
     getAutoRotate: () => autoRotate,
     getSelected: () => selectedId,
-    getViewState: () => ({ yaw: root.rotation.y, pitch: root.rotation.x, zoom: currentZoom, autoRotate }),
+    getViewState: () => orbitState(),
     getNodeScreenPos: (id) => {
       const vis = nodeMap.get(id);
       if (!vis) return null;
@@ -582,12 +621,12 @@ export async function mountTutorConstellation(container, opts = {}) {
       try { ro?.disconnect(); } catch { /* ignore */ }
       try { screenObserver?.disconnect(); } catch { /* ignore */ }
       window.removeEventListener('resize', resize);
+      orbit?.dispose();
       canvas.removeEventListener('pointerdown', onPointerDown);
       canvas.removeEventListener('pointermove', onPointerMove);
       canvas.removeEventListener('pointerup', onPointerUp);
       canvas.removeEventListener('pointercancel', onPointerUp);
       canvas.removeEventListener('pointerleave', onLeave);
-      canvas.removeEventListener('wheel', onWheel);
       controls.removeEventListener('click', onControlClick);
       scene.traverse((obj) => {
         if (obj.geometry) { try { obj.geometry.dispose(); } catch { /* ignore */ } }
@@ -612,6 +651,3 @@ export async function mountTutorConstellation(container, opts = {}) {
   return inst;
 }
 
-function escapeHtml(s) {
-  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-}

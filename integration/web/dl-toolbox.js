@@ -3,6 +3,9 @@
      训练显存估算器、常用工具速查（可复制命令）
    - 纯原生 Canvas / DOM，无外部网络请求；所有数据在浏览器本地计算
    - 统一导出 mountDeepLearningToolbox(root) / disposeDeepToolbox()，离页清理 RAF 与监听 */
+import { seededRandom } from './rand.js';
+
+import escapeHtml from './vendor/escape-html.esm.js';
 
 const activeCleanups = new Set();
 
@@ -13,7 +16,7 @@ export function disposeDeepToolbox() {
   activeCleanups.clear();
 }
 
-const escHtml = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const escHtml = (s) => escapeHtml(s == null ? '' : s);
 
 function clampNum(v, lo, hi, fallback) {
   const n = Number(v);
@@ -40,19 +43,9 @@ function fmtGB(bytes) {
 }
 
 /* ---------------- 工具 01：真实前向 / 反向传播的 MLP 二分类训练场 ---------------- */
-function mulberry32(seed) {
-  let a = seed >>> 0;
-  return () => {
-    a |= 0; a = (a + 0x6D2B79F5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
 function makeDataset(kind) {
   const seed = kind === 'moons' ? 11 : kind === 'xor' ? 23 : 37;
-  const rng = mulberry32(seed);
+  const rng = seededRandom(`studyflow-toolbox-${seed}`);
   const pts = [];
   if (kind === 'moons') {
     for (let cls = 0; cls < 2; cls++) {
@@ -103,7 +96,7 @@ function actDeriv(z, a, act) {
 function sigmoid(z) { return 1 / (1 + Math.exp(-Math.max(-20, Math.min(20, z)))); }
 
 function makeMlpNet(hidden, activation, seed = 7) {
-  const rng = mulberry32(seed);
+  const rng = seededRandom(`studyflow-toolbox-${seed}`);
   const initW = (nIn, nOut) => {
     const lim = Math.sqrt(6 / (nIn + nOut));
     const arr = new Float64Array(nOut * nIn);

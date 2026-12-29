@@ -2,6 +2,7 @@
    每个知识点有独立造型（神经元 / 多层感知机 / 损失曲面 / 反向传播 / 梯度下行 / 优化器陀螺 /
    正则化笼 / 卷积网格 / CNN 金字塔 / 序列链环 / 注意力射线 / 训练循环 / 数据管道 / 混淆矩阵 / 部署舱）
    颜色：核心晶体颜色 = 掌握状态；外圈结构与饰件颜色 = 所属章节。 */
+import { seededRandom } from './rand.js';
 
 export const CHAPTER_COLORS = [0x36e0c2, 0xffc15e, 0xff8a4c, 0x6bc7ff, 0xb694ff, 0x7fa8ff, 0xff9ac2];
 export const CHAPTER_NAMES = ['感知机与 MLP', '损失与反向传播', '优化器与正则化', 'CNN 卷积', '序列与注意力', '训练落地', '评估与部署'];
@@ -28,21 +29,13 @@ export function archetypeFor(node) {
   return NODE_ARCHETYPE[node.id] || { kind: `lesson-${Number(node.lesson) || 0}`, label: CHAPTER_NAMES[Number(node.lesson) || 0] || '知识点' };
 }
 
-function seeded(seed) {
-  let s = (seed >>> 0) || 20261227;
-  return () => {
-    s = (s * 1664525 + 1013904223) >>> 0;
-    return s / 4294967296;
-  };
-}
-
 export function buildNodeArchetype(THREE, node, opts = {}) {
   const { r = 0.28, state = 'todo', stateColor = 0x19c79b, chapterColor = 0x36e0c2, glowTex = null, hash = 0 } = opts;
   const arch = archetypeFor(node);
   const kind = arch.kind;
   const accent = chapterColor;
   const soft = state === 'todo' ? 0.42 : state === 'learning' ? 0.84 : 0.92;
-  const rnd = seeded(hash);
+  const rnd = seededRandom(`studyflow-node-${hash || 20261227}`);
   const group = new THREE.Group();
   const basic = (color, opacity = 0.8, additive = true) => new THREE.MeshBasicMaterial({
     color, transparent: true, opacity: opacity * soft, depthWrite: false,

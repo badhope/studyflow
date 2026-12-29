@@ -1,7 +1,8 @@
 /* 学习不通 · AI 学习工作台 前端（无构建，原生 ES Module + 本地 vendor 库） */
+import escapeHtml from './vendor/escape-html.esm.js';
 import { createParser as createSseParser } from './vendor/eventsource-parser/index.js';
 import { BUILTIN_COURSES } from './builtin-courses.js';
-import { mountHeroOrb, disposeStarMaps } from './star-map.js';
+import { mountHeroOrb, disposeHeroOrbs } from './hero-orb.js';
 import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
 import { DL_SCENES, mountDeepLearningScene, disposeDeepScenes } from './dl-scenes.js';
 import { mountDeepLearningToolbox, disposeDeepToolbox } from './dl-toolbox.js';
@@ -33,7 +34,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
   const codeLangLabel = (id) => CODE_LANGS[id] || CODE_LANGS.python;
 
   // ------------------------------------------------------------------ 工具
-  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const esc = (s) => escapeHtml(s == null ? '' : s);
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
   const pad = (n) => String(n).padStart(2, '0');
@@ -1377,7 +1378,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
     if (themeBtn) themeBtn.addEventListener('click', toggleObsTheme);
   }
   function renderLearnHome() {
-    disposeStarMaps();
+    disposeHeroOrbs();
     disposeTutor3d();
     disposeDeepToolbox();
     setObsTheme(true);
@@ -1471,7 +1472,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
     if (orbEl) mountHeroOrb(orbEl).then((ctrl) => { state.heroOrb = ctrl; });
   }
   function renderLearnCourse(course) {
-    disposeStarMaps();
+    disposeHeroOrbs();
     disposeTutor3d();
     disposeDeepToolbox();
     setObsTheme(true);
@@ -1620,7 +1621,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
   function renderLearnLesson(course, idx) {
     const lesson = course.lessons[idx];
     if (!lesson) return renderLearnCourse(course);
-    disposeStarMaps();
+    disposeHeroOrbs();
     disposeDeepViz();
     disposeDeepScenes();
     disposeDeepToolbox();
@@ -1749,7 +1750,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
     });
   }
   function renderLearnToolbox(course) {
-    disposeStarMaps();
+    disposeHeroOrbs();
     disposeDeepViz();
     disposeDeepScenes();
     disposeTutor3d();
@@ -1781,7 +1782,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
       if (location.hash !== enteredHash) return;
       window.scrollTo(0, 0);
     }
-    disposeStarMaps();
+    disposeHeroOrbs();
     disposeDeepViz();
     disposeDeepScenes();
     disposeDeepToolbox();
@@ -1831,7 +1832,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
   }
   async function renderStudentAnalysis() {
     clearTimer();
-    disposeStarMaps();
+    disposeHeroOrbs();
     disposeTutor3d();
     setObsTheme(true);
     window.scrollTo(0, 0);
@@ -1971,7 +1972,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
 
   async function renderTeacherAnalysis(params = new URLSearchParams()) {
     clearTimer();
-    disposeStarMaps();
+    disposeHeroOrbs();
     disposeTutor3d();
     setObsTheme(true);
     window.scrollTo(0, 0);
@@ -2145,7 +2146,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
     });
     const sel = $('#analysis-class-select');
     if (sel) sel.addEventListener('change', () => {
-      disposeStarMaps(); disposeTutor3d();
+      disposeHeroOrbs(); disposeTutor3d();
       state.analysisClassId = Number(sel.value);
       try { history.replaceState(null, '', `#/analysis?class=${encodeURIComponent(sel.value)}`); } catch { /* ignore */ }
       renderTeacherAnalysis(new URLSearchParams({ class: sel.value }));
@@ -2192,7 +2193,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
   }
   function renderLogin() {
     setObsTheme(false);
-    disposeStarMaps();
+    disposeHeroOrbs();
     clearTimer();
     closeModal();
     aiState.roleKey = null;
@@ -8659,7 +8660,7 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
   function route() {
     clearTimer();
     closeModal();
-    disposeStarMaps();
+    disposeHeroOrbs();
     disposeDeepViz();
     disposeDeepScenes();
     disposeDeepToolbox();

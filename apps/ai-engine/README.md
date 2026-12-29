@@ -2,7 +2,7 @@
 
 给「学习不通」平台用的轻量学习助手引擎。只做三件事：读取平台按权限生成的学情上下文、以 SSE 流式回答学生 / 教师提问、在未配置模型时给出可核对的演示回答。
 
-- 运行环境：Node.js 22+（无构建步骤；仅一个纯 JS 的 `eventsource-parser` 依赖，标准 SSE 解析）
+- 运行环境：Node.js 22+（无构建步骤；Express 5 负责路由与 JSON 请求体，`eventsource-parser` 负责标准 SSE 解析，共两个直接依赖）
 - 默认监听：`127.0.0.1:3001`（仅由 `integration` 通过 `AI_ENGINE_URL` 内网调用，浏览器不直连）
 - 许可证：MIT（源自 SciFlow，见 `LICENSE` 与 `NOTICE`）
 
@@ -12,8 +12,8 @@
 
 | 旧实现 | 现在 |
 |---|---|
-| NestJS + Drizzle + SQLite + sqlite-vec + pnpm workspace | 单个 Node 进程，`node:http` 原生实现，仅 `eventsource-parser` 一个纯 JS 依赖 |
-| 11 分钟安装 + 服务端构建 | 克隆后 `npm install --omit=dev`（1 个纯 JS 包）即可 `node src/server.js`，秒级启动 |
+| NestJS + Drizzle + SQLite + sqlite-vec + pnpm workspace | 单个 Node 进程，Express 5 路由 + `express.json`，另用 `eventsource-parser` 解析 SSE（v0.18.0 起） |
+| 11 分钟安装 + 服务端构建 | 克隆后 `npm install --omit=dev`（Express 5 + eventsource-parser 及其纯 JS 传递依赖）即可 `node src/server.js`，秒级启动 |
 | 700+ 文件、桌面端 / Web / 科研 Agent / 实验沙箱 | 7 个源码文件：`config / context / prompts / mock / model / pool / server` |
 | 进程内 MSW Mock 网关（覆盖科研全流程） | 专注学习场景的演示回答，只引用平台数据中的事实 |
 | `@sciflow/server` 构建产物 + 独立 SQLite 数据卷 | 不需要 `DATABASE_PATH`、不需要数据卷，会话与消息仍由平台 MySQL 负责 |

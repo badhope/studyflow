@@ -32,7 +32,7 @@ AI 助手链路（v0.0.15 起由 StudyFlow 承接）：
 integration :9705 ── 按当前账号实时聚合学情上下文（学生只看自己，教师只看自己班级）
    │  POST /api/chat/stream { message, history, platformContext }
    ▼
-apps/ai-engine :3001（StudyFlow 学习引擎，Node 22 原生 HTTP，仅 eventsource-parser 一个依赖）
+apps/ai-engine :3001（StudyFlow 学习引擎，Node 22 + Express 5 + eventsource-parser）
    │  AI_MOCK=1 → 本地演示网关；AI_MOCK=0 → OpenAI 兼容模型（单模型，或 AI_FREE_POOL=1 自动选择免费模型并在失败时轮换）
    ▼
 SSE delta 原样回传浏览器，同时把助手回答写入 MySQL integration_ai_message
@@ -71,6 +71,7 @@ v0.0.15 引擎重构：`apps/ai-engine` 只保留健康检查、普通回答与 
 | 全新 schema 与去兼容（v0.1.3） | 自研薄层 | 已实现：最终 DDL 合并全部历史列，删除所有迁移 / 回填代码；`integration_schema_meta` 版本 1 守卫（旧库 exit 1）；删除旧 API / 旧路径 / 双字段兼容；统一 `studyflow` 命名；生产密钥强校验、API JSON 404 / 400 / 413、SIGTERM 优雅退出、health.schemaVersion；详见 `docs/v013-fresh-schema.md` |
 | 许可证合规收口（v0.1.4） | 部署 / 文档 / 上游备注 | 已实现：licenses 8 项清单全部核验勾选；PlayEdu 4 处构建改动补 MODIFIED 备注；kkFileView 默认 KK_PROHIBIT 禁用 12 类 CAD 扩展名（规避 aspose-cad 商用授权）；部署预检补 CAD / .env 断言并用 .env.example 跑 compose config；详见 `docs/v014-license-compliance.md` |
 | 生产部署与中转网关（v0.2.0） | 部署 / 网关 / 生产修复 | 已实现：`gateway-http`（relay profile）根域主入口源站网关；官方 SurveyKing 镜像 `PROFILE=mysql` + `SK_DATABASE_INITIALIZED=true` 修复；核心栈（mysql/RustFS/PlayEdu/ai-engine/integration/SurveyKing/gateway-http）在 4C/4G/75G 主机上线；香港 443 TLS 中转 `study.badhope.top` + `*.study`；真实登录/AI/浏览器/子域验收通过；详见 `docs/v020-production-deploy.md` |
+| 全仓开源生态深挖（v0.18.0） | 自研薄层 + 引擎 + 前端（换成熟生态） | 已实现：hub 升级 Express 5.3.0 并删除 126 处手写 `asyncH`；multer 启用 `defParamCharset: utf8` 删除 `decodeUploadName`；`mime-types` 替手写 MIME 映射；`nanoid` customAlphabet 替手写随机码；AI 引擎 `node:http` 路由 / `readJsonBody` 改用 Express 5；Three.js 官方 `OrbitControls` 替 `tutor-3d.js` / `dl-scenes.js` 手写拖拽缩放惯性；vendor `seedrandom` 替 5 处手写 PRNG；vendor `escape-html` 替重复转义；删除 868 行零引用 `star-map.js`，保留 280 行 `hero-orb.js`；修复软件渲染下 `dt` 为负；版本对齐 `0.18.0`；详见 `docs/v018-ecosystem-audit.md` |
 | 深度学习交互可视化实验室（v0.9.0） | 自研前端（原生 SVG / Canvas / HTML） | 已实现：`dl-viz.js` 提供 7 个可交互教学实验并导出 `DL_LABS`——MLP 前向传播、交叉熵与单步反向传播、SGD/Momentum/Adam 损失山谷对比、CNN 7×7 涂画卷积 / 步幅 / 补零 / 扫描、注意力弧线 / 权重条 / 因果掩码、训练循环（lr / batch / epoch / 损失曲线 / 四步）、混淆矩阵阈值 / Precision / Recall / F1；阅读器标题下自动挂载，课程页提供 7 个实验入口条与交互实验标签；`disposeDeepViz()` 切页释放计时器与监听；手机端 CNN 上下排布；无新增依赖 / 表 / 环境变量；详见 `docs/v090-dl-visual-labs.md` |
 | 真实 3D 知识星图 · 夜间天文台（v0.8.0） | 自研薄层（Three.js 本地 vendor + AI 生成背景贴图） | 已实现：`star-map.js` 用 Three.js/WebGL 渲染 15 个 3D 发光节点、18 条曲线先修连线与脉冲、轨道环、星尘与选中环；支持拖动旋转、滚轮 / 双指缩放、Raycaster 点击节点、悬停 tooltip、自动旋转 / 重置视角；绑定真实内置课进度 / 自测三态与教师班级掌握人数，点击联动知识点详情、进入课时与 AI 预填；`#/learn` 课程中心改为 3D 神经网络星云主视觉 + 玻璃课程列表 + AI 助教面板；`#/analysis` 学员 / 教师分析 3D 化并采用深墨绿夜间天文台主题，课时阅读器同步深色玻璃读本；WebGL 不可用回退为可点击节点列表；切页 `dispose` 释放 WebGL 上下文；本地 vendor `three.module.min.js`（MIT）与 `assets/nebula-bg.webp` 星云贴图，无新增后端接口 / 表；详见 `docs/v080-3d-star-map-observatory.md` |
 | 深度学习核心课 · 知识图谱 · 用户分析（v0.7.0） | 自研薄层 + 自动建表 | 已实现：`builtin-courses.js` 增加 7 节「深度学习核心课」、15 个知识点节点与 18 条先修/关联边；`app.js` 实现共用 SVG 图谱渲染（三态掌握：学完课时 + 自测全对为已掌握；访问 / 部分答对为学习中；点节点直达课时）；`#/analysis` 提供学员个人学习分析与教师班级用户分析（统计卡、图谱掌握着色、薄弱知识点、学员画像与学习建议、AI 预填）；新增 `integration_builtin_progress` 自动建表（PK user_id+course_id，schemaVersion 仍 1）与 `GET/POST /api/learn/progress`、`GET /api/learn/profile`、`GET /api/teacher/classes/:id/learning-analysis`；访客本地保存，登录用户本地即时保存并异步同步云端，进入课程页时合并恢复；PWA 缓存 `studyflow-v0.7.0-2`；详见 `docs/v070-deep-learning-graph-analysis.md` |
@@ -106,7 +107,7 @@ v0.0.15 引擎重构：`apps/ai-engine` 只保留健康检查、普通回答与 
 | kkFileView | 8012 | 8012 | 文档预览 REST |
 | SRS | 1935 / 1985 / 8080 / 8000udp / 10080udp | 同左 | RTMP / API / HLS-HTTP-FLV / WebRTC |
 | LiveKit | 7880 / 7881 / 7882udp | 同左 | 信令 / WebRTC TCP / WebRTC UDP |
-| StudyFlow 学习引擎 | 默认不暴露宿主端口（本地直跑仅 `127.0.0.1:3001`） | 3001 | v0.0.15 轻量学习助手引擎（`apps/ai-engine`；v0.1.2 起仅 `eventsource-parser` 一个依赖）；仅由 integration 通过 `AI_ENGINE_URL` 内网调用，浏览器不直连 |
+| StudyFlow 学习引擎 | 默认不暴露宿主端口（本地直跑仅 `127.0.0.1:3001`） | 3001 | v0.0.15 轻量学习助手引擎（`apps/ai-engine`；v0.18.0 起 Express 5 路由 + `eventsource-parser` 两个直接依赖）；仅由 integration 通过 `AI_ENGINE_URL` 内网调用，浏览器不直连 |
 | 网关 Nginx | 8088 | 80 | 子域名路由，见 `deploy/nginx/nginx.conf` |
 | RAGFlow（单独 compose） | 9080 / 9380 / 9381 | 80 / 9380 / 9381 | 需改 `apps/ragflow/docker/.env` 避开 80 与 9380 冲突 |
 | ruoyi-vue-pro（单独 compose） | 48080 + 前端端口 | — | 其官方 compose 用 48080，前端 Nginx 默认 80，注意与 RAGFlow 冲突 |
@@ -148,7 +149,7 @@ v0.0.15 引擎重构：`apps/ai-engine` 只保留健康检查、普通回答与 
 
 ### Phase 5 · AI 编排（v0.0.13 已落地学习 AI 助手；v0.0.15 引擎重构；v0.0.16 教师动作提案；v0.0.17 免费模型池；v0.0.27 条件分段评语模板；v0.0.29 自定义出题扩展到编程题）
 - **已落地（v0.0.13）**：学习助手引擎接入 `integration` 会话表、实时学情上下文聚合与 SSE 代理，前端新增 `#/assistant` 工作区。回答基于当前登录账号权限内的真实数据；会话归属按 `(user_role,user_id)` 隔离，越权返回 404 / 403；无模型 Key 时以 `AI_MOCK=1` 演示模式运行，配置 `AI_BASE_URL / AI_API_KEY / AI_MODEL` 切换真实模型。
-- **引擎重构（v0.0.15）**：`apps/ai-engine`（StudyFlow）以零第三方依赖的 Node 22 服务承接 `/api/health`、`/api/chat`、`/api/chat/stream`；未配置模型时健康检查返回 `degraded`，平台助手状态据此显示「AI 引擎离线」；旧 `apps/sciflow` 的科研 Agent、沙箱、SQLite 与桌面 / Web 端全部移除。
+- **引擎重构（v0.0.15，v0.18.0 Express 5 化）**：`apps/ai-engine`（StudyFlow）以轻量 Node 22 + Express 5 服务承接 `/api/health`、`/api/chat`、`/api/chat/stream`；未配置模型时健康检查返回 `degraded`，平台助手状态据此显示「AI 引擎离线」；旧 `apps/sciflow` 的科研 Agent、沙箱、SQLite 与桌面 / Web 端全部移除。
 - **教师动作提案（v0.0.16）**：教师助手可识别提醒、作业批量评分、小测草稿三类指令，先出待确认卡片，教师确认后才执行；方案由平台确定性生成，模型只解释不直接写库。
 - **免费模型池（v0.0.17）**：`AI_FREE_POOL=1` 时引擎读取中转站公开定价接口，筛选免费且支持 OpenAI 接口的模型，按首选与启发式顺序尝试；失败模型按错误类型冷却（额度用完到北京时间次日零点，限流 60s，超时 2 分钟等），冷却状态可落盘；SSE 先发实际模型事件再发正文，平台落库实际模型。
 - **条件分段评语模板（v0.0.27）**：教师批量评分模板支持按分数条件分段与 `[其他]` 兜底，提案阶段先渲染预览并标明命中条件，教师确认后按每位学员姓名逐人生成评语写入；模板文字不干扰作业 / 分数 / 范围解析，学员端保留多行换行；语法与验收见 `docs/v27-comment-template-conditions-acceptance.md`。
@@ -199,7 +200,7 @@ CREATE TABLE learn_event (
 
 ### 已落地实现（v0.0.3 / v0.0.4 / v0.0.5 / v0.0.6 / v0.0.7 / v0.0.8 / v0.0.9 / v0.0.10 / v0.0.11 / v0.0.12）
 
-- 服务代码：`integration/server/src/index.js`（Node 22 + Express + MySQL + qrcode + multer，端口 9705）；前端 `integration/web/`
+- 服务代码：`integration/server/src/index.js`（Node 22 + Express 5 + MySQL + qrcode + multer，端口 9705）；前端 `integration/web/`
 - 网关入口：`portal.study.localhost:8088`（compose 服务名 `integration`）
 - 自动建表（24 张 `integration_*` + `learn_event`，均在 `playedu` 库，与 PlayEdu 同库不同表）：`integration_class`、`integration_class_member`、`integration_class_course`、`integration_task_point`（source：playedu_hour / playedu_course / integration_quiz / integration_homework / integration_exam）、`integration_question`（班级题库）、`integration_quiz`（含 max_attempts / shuffle_options）、`integration_quiz_attempt`（每次作答明细）、`integration_quiz_submission`（最高分答卷摘要）、`integration_homework`、`integration_homework_submission`、`integration_file`（v0.0.11 作业附件元数据）、`integration_poll`、`integration_poll_vote`、`integration_discussion`、`integration_discussion_reply`、`integration_discussion_like`、`integration_rush`、`integration_rush_response`、`integration_signin`、`integration_signin_record`、`integration_group_set`、`integration_exam`（含 `max_attempts / shuffle_options`）、`integration_exam_attempt`（含 `attempt_no`）、`integration_exam_submission`（每次作答一行：`id`、`attempt_no`、唯一键 `exam_id+user_id+attempt_no`）、`learn_event`
 - v0.0.4 新增：签到二维码与自动签到、随堂测验（自动判分 / 任务点 / 状态切换）、综合成绩 40/30/30 与学情预警
@@ -215,6 +216,7 @@ CREATE TABLE learn_event (
 - v0.0.21 新增（新增 1 张自动建表 `integration_wrong_mastery`，启动自动幂等迁移 `integration_question.knowledge_point` 与 `mastered_at DATETIME(3)`，无新增环境变量）：题库 / 随堂测验 / 正式考试题目支持选填 `knowledgePoint`（≤40 字）；`GET /api/student/wrong-book` 新增 `summary.pending / mastered / knowledgePoints` 与 `items[].id / knowledgePoint / mastered / masteredAt`；`PATCH /api/student/wrong-book/:id/mastery` 允许学员本人标记 / 取消掌握，返回更新后的完整错题本；错题本按待攻克在前、已掌握在后排序，掌握后更晚测验 / 考试再错自动回到待攻克；旧快照按题型 + 题干 + 选项回查当前班级题库，查不到归「未分类」；教师逐题分析返回 `knowledgePoint`；界面新增题库 / 出题知识点输入、分析知识点标签与错题本状态 / 知识点筛选胶囊；验收文档 `docs/wrong-book-mastery-kp-acceptance.md`
 - v0.0.22 新增（新增 1 张自动建表 `integration_wrong_practice`，无新增环境变量，不改测验 / 考试判分规则）：`POST /api/student/wrong-book/practice` 组卷（`scope: pending|all`、`knowledgePoint`、`count: 1–30|all|0`；`crypto.randomInt` + Fisher–Yates 抽题，单选 / 多选选项重排并重映射 `correctIndexes / myIndexes`，判断题保持顺序）；`GET /api/student/wrong-book/practice/:id` 本人查看（未交卷只返回题干预选项，交卷后返回逐题对错 / 解析 / `wrongId`）；`POST .../submit` 校验每题作答、单选 / 判断 1 项、多选多项、越界与重复交卷（409），按题判分 `score=round(correctCount/questionCount*100)`；`GET /api/student/wrong-book/practices` 返回最近 20 套；`GET /api/student/wrong-book/export.csv` 按 `status/kp` 导出错题本；`GET /api/student/wrong-book/practice/:id/export.csv` 未交卷导出空白卷、交卷后导出带答案解析复盘；前端错题本新增「重练与导出」卡、组卷底部弹窗与最近重练，新增独立重练页 `#/student/wrong-practice/<id>`（大选项作答、进度、未答完拦截、结果卡、一键掌握、导出）；验收文档 `docs/wrong-practice-export-acceptance.md`
 - v0.0.23 新增（新增 1 张自动建表 `integration_wrong_removal`，无新增环境变量，不改测验 / 考试判分规则）：`DELETE /api/student/wrong-book/:id` 手动移除本人已解锁错题（之后再次做错自动恢复，`summary.removed` 统计隐藏数量）；`GET /api/student/wrong-book/practices?page=&pageSize=` 分页返回 `total / page / pageSize / totalPages`，`DELETE /api/student/wrong-book/practice/:id` 仅本人可删；`GET /api/student/wrong-book/weak-kps`、`GET /api/teacher/classes/:id/weak-kps` 按最高分测评事件聚合知识点答对率与趋势（同卷同知识点合并为一个事件，近 5 次对比之前 5 次，阈值 ±10%，不足 6 次为 `new`；学员端附 `pending / mastered` 并按待攻克优先排序，教师端附 `wrongStudents / wrongStudentCount`）；前端错题本新增「知识点掌握进度」卡与移除入口、最近重练每页 5 套分页 / 删除；教师班级「学员与学情」新增「薄弱知识点」卡；验收文档 `docs/wrongbook-closure-weak-kp-acceptance.md`
+- v0.18.0 全仓开源生态深挖与替换见 `docs/v018-ecosystem-audit.md`：Express 5 / 删除 asyncH / multer UTF-8 文件名 / mime-types / nanoid / AI 引擎 Express 化 / Three.js OrbitControls / seedrandom / escape-html / 旧 star-map.js 清理；AI 引擎单测 12 / 12、本地 API 与中文上传回归、前端专项 39 / 39、真实域名冒烟通过；
 - v0.9.0 深度学习 7 个交互可视化实验室见 `docs/v090-dl-visual-labs.md`：课内挂载、7 个实验交互、课程页入口条、手机适配、50/50 验收；
 - v0.8.0 真实 3D 知识星图与夜间天文台见 `docs/v080-3d-star-map-observatory.md`：Three.js 本地 vendor / 3D 星图交互 / 课程中心 3D 主视觉 / 学习分析 3D 化 / 星云贴图 / WebGL 回退；
 - v0.7.0 深度学习核心课、知识图谱与用户分析见 `docs/v070-deep-learning-graph-analysis.md`：7 节课 / 15 知识点图谱 / 学员个人画像 / 教师班级画像 / 进度云端同步；

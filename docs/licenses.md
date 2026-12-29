@@ -23,11 +23,18 @@
 | jsonwebtoken | `integration/server`（npm 依赖） | github.com/auth0/node-jsonwebtoken v9.0.3 | 9.0.3 | MIT | 可闭源商用；标准 HS256 JWT 会话令牌 |
 | dayjs | `integration/server` + `integration/web/vendor/dayjs.min.js` | github.com/iamkun/dayjs v1.11.23 | 1.11.23 | MIT | 可闭源商用，前端 vendor 保留 `integration/web/vendor/dayjs.LICENSE`；日期解析与北京时间格式化 |
 | geolib | `integration/server`（npm 依赖） | github.com/manuelbieh/geolib v4.0.2 | 4.0.2 | MIT | 可闭源商用；定位签到 Haversine 距离计算 |
-| seedrandom | `integration/server`（npm 依赖） | github.com/davidbau/seedrandom v3.0.5 | 3.0.5 | MIT | 可闭源商用；测验 / 考试选项确定性乱序 |
+| seedrandom | `integration/server`（npm 依赖）+ `integration/web/vendor/seedrandom.min.js` | github.com/davidbau/seedrandom v3.0.5 | 3.0.5 | MIT | 可闭源商用，前端 vendor 保留 `integration/web/vendor/seedrandom.LICENSE`；测验 / 考试选项确定性乱序、3D 星尘 / 模型与工具箱确定性随机 |
 | sanitize-filename | `integration/server`（npm 依赖） | github.com/parshap/node-sanitize-filename v1.6.5 | 1.6.5 | WTFPL OR ISC | 可闭源商用；上传文件名非法字符清洗 |
 | compression | `integration/server`（npm 依赖） | github.com/expressjs/compression v1.8.2 | 1.8.2 | MIT | 可闭源商用；静态与 JSON 响应 gzip 压缩 |
 | express-rate-limit | `integration/server`（npm 依赖） | github.com/express-rate-limit/express-rate-limit v8.7.6 | 8.7.6 | MIT | 可闭源商用；登录接口 IP 失败限流 |
 | eventsource-parser | `integration/server` + `apps/ai-engine` + `integration/web/vendor/eventsource-parser/` | github.com/rexxars/eventsource-parser v4.1.3 | 4.1.3 | MIT | 可闭源商用，前端 vendor 保留 `integration/web/vendor/eventsource-parser/LICENSE`；标准 SSE 流解析 |
+| express | `integration/server` + `apps/ai-engine`（npm 依赖） | github.com/expressjs/express v5.3.0 | 5.3.0 | MIT | 可闭源商用；路由、JSON 请求体解析与异步错误处理（v0.18.0 起 hub 与 AI 引擎均用 Express 5） |
+| multer | `integration/server`（npm 依赖） | github.com/expressjs/multer v2.5.0 | 2.5.0 | MIT | 可闭源商用；multipart 附件 / 资料上传，v0.18.0 启用 `defParamCharset: utf8` |
+| mime-types | `integration/server`（npm 依赖） | github.com/jshttp/mime-types v2.1.35 | 2.1.35 | MIT | 可闭源商用；媒体代理与公开资料下载 Content-Type 查找 |
+| nanoid | `integration/server`（npm 依赖） | github.com/ai/nanoid v3.3.20 | 3.3.20 | MIT | 可闭源商用；班级码 / 签到码 customAlphabet 生成 |
+| three | `integration/web/vendor/three.module.min.js` + `vendor/three-orbit-controls.js` | github.com/mrdoob/three.js r160（含 examples/jsm/controls/OrbitControls.js） | r160 | MIT | 可闭源商用，保留 `integration/web/vendor/three.LICENSE`；3D 星盘 / 3D 剧场渲染与官方 OrbitControls 交互 |
+| escape-html | `integration/web/vendor/escape-html.esm.js` | github.com/component/escape-html v1.0.3 | 1.0.3 | MIT | 可闭源商用，保留 `integration/web/vendor/escape-html.LICENSE`；前端 HTML 转义统一实现 |
+| hls.js | `integration/web/vendor/hls.min.js` | github.com/video-dev/hls.js | 随 vendor | Apache-2.0 | 可闭源商用，保留 `integration/web/vendor/hls.LICENSE`；课堂直播 HLS 播放 |
 
 ## 已排除（GPL / AGPL / 需商业授权，未克隆）
 
@@ -52,4 +59,4 @@
 - [x] 所有上游仓库的 LICENSE 文件随源码一起保留
 - [x] 对外产品未移除 SurveyKing / PlayEdu 的版权与许可声明
 - [x] `apps/ai-engine/LICENSE` 与 `NOTICE` 随源码保留；重构实现保留 SciFlow 原版权与来源说明
-- [x] `integration/web/vendor/` 下 `marked.LICENSE`、`DOMPurify.LICENSE`、`dayjs.LICENSE`、`eventsource-parser/LICENSE` 随前端保留；`integration/server/package-lock.json` 与 `apps/ai-engine/package-lock.json` 随仓库保留
+- [x] `integration/web/vendor/` 下 `marked.LICENSE`、`DOMPurify.LICENSE`、`dayjs.LICENSE`、`eventsource-parser/LICENSE`、`three.LICENSE`、`seedrandom.LICENSE`、`escape-html.LICENSE`、`hls.LICENSE` 随前端保留；`integration/server/package-lock.json` 与 `apps/ai-engine/package-lock.json` 随仓库保留

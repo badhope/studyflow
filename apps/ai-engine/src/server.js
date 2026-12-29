@@ -2,10 +2,11 @@
  * 学习不通 AI 引擎入口。
  *
  * 只保留平台真正用到的能力：健康检查、普通回答、SSE 流式回答。
- * 无构建步骤；仅用纯 JS 的 eventsource-parser 解析标准 SSE，启动即用。
+ * 无构建步骤；Express 5 负责路由与 JSON 请求体，eventsource-parser 解析标准 SSE。
  */
 
 import http from 'node:http';
+import express from 'express';
 import { pathToFileURL } from 'node:url';
 import { loadConfig, describeConfig, isLoopbackHost } from './config.js';
 import { InputError, normalizeContext, normalizeHistory, normalizeMessage, buildMessages } from './context.js';
@@ -15,50 +16,17 @@ import { streamModel, ModelError } from './model.js';
 import { FreeModelPool } from './pool.js';
 
 export const ENGINE_NAME = '学习不通 AI 引擎';
-export const ENGINE_VERSION = '0.17.0';
+export const ENGINE_VERSION = '0.18.0';
 
 function sendJson(res, status, body, extraHeaders = {}) {
   if (res.writableEnded) return;
-  const payload = JSON.stringify(body);
-  res.writeHead(status, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Content-Length': Buffer.byteLength(payload),
+  res.status(status);
+  res.set({
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
     ...extraHeaders,
   });
-  res.end(payload);
-}
-
-function readJsonBody(req, limit) {
-  return new Promise((resolve, reject) => {
-    let size = 0;
-    let tooLarge = false;
-    const chunks = [];
-    req.on('data', (chunk) => {
-      size += chunk.length;
-      if (size > limit) {
-        tooLarge = true;
-        return;
-      }
-      chunks.push(chunk);
-    });
-    req.on('end', () => {
-      if (tooLarge) {
-        const err = new InputError('请求内容过大');
-        err.status = 413;
-        return reject(err);
-      }
-      const raw = Buffer.concat(chunks).toString('utf8');
-      if (!raw.trim()) return reject(new InputError('请求体不能为空'));
-      try {
-        resolve(JSON.parse(raw));
-      } catch {
-        reject(new InputError('请求格式不正确（需要 JSON）'));
-      }
-    });
-    req.on('error', () => reject(new InputError('读取请求失败')));
-  });
+  res.json(body);
 }
 
 function parseChatInput(body) {
@@ -183,54 +151,60 @@ async function handleChat(req, res, config, input, pool = null) {
 
 export function createHandler(config = loadConfig(), options = {}) {
   const pool = config.freePool ? (options.pool || new FreeModelPool(config, options.poolDeps || {})) : null;
-  return async (req, res) => {
-    const url = new URL(req.url || '/', 'http://localhost');
-    const pathname = url.pathname;
-    try {
-      if (req.method === 'GET' && (pathname === '/' || pathname === '')) {
-        return sendJson(res, 200, {
-          name: ENGINE_NAME,
-          engine: 'studyflow-ai',
-          version: ENGINE_VERSION,
-          endpoints: { health: '/api/health', chat: '/api/chat', stream: '/api/chat/stream' },
-        });
+  const app = express();
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: config.requestBodyLimit }));
+
+  app.get('/', (req, res) => {
+    sendJson(res, 200, {
+      name: ENGINE_NAME,
+      engine: 'studyflow-ai',
+      version: ENGINE_VERSION,
+      endpoints: { health: '/api/health', chat: '/api/chat', stream: '/api/chat/stream' },
+    });
+  });
+
+  app.get('/api/health', (req, res) => {
+    sendJson(res, 200, {
+      status: config.mock || config.configured ? 'ok' : 'degraded',
+      time: Date.now(),
+      uptime: Math.floor(process.uptime()),
+      engine: 'studyflow-ai',
+      version: ENGINE_VERSION,
+      ai: describeConfig(config, pool),
+      capabilities: { streaming: true, platformContext: true, tools: false, freePool: Boolean(pool) },
+    });
+  });
+
+  app.post('/api/chat/stream', async (req, res) => {
+    const input = parseChatInput(req.body);
+    await handleStream(req, res, config, input, pool);
+  });
+
+  app.post('/api/chat', async (req, res) => {
+    const input = parseChatInput(req.body);
+    await handleChat(req, res, config, input, pool);
+  });
+
+  app.use((req, res) => sendJson(res, 404, { error: '接口不存在' }));
+
+  app.use((err, req, res, next) => {
+    if (res.headersSent) {
+      if (!res.writableEnded) {
+        writeSse(res, { error: err?.message || '请求处理失败' });
+        writeSse(res, '[DONE]');
+        res.end();
       }
-      if (req.method === 'GET' && pathname === '/api/health') {
-        return sendJson(res, 200, {
-          status: config.mock || config.configured ? 'ok' : 'degraded',
-          time: Date.now(),
-          uptime: Math.floor(process.uptime()),
-          engine: 'studyflow-ai',
-          version: ENGINE_VERSION,
-          ai: describeConfig(config, pool),
-          capabilities: { streaming: true, platformContext: true, tools: false, freePool: Boolean(pool) },
-        });
-      }
-      if (req.method === 'POST' && pathname === '/api/chat/stream') {
-        const body = await readJsonBody(req, config.requestBodyLimit);
-        const input = parseChatInput(body);
-        return await handleStream(req, res, config, input, pool);
-      }
-      if (req.method === 'POST' && pathname === '/api/chat') {
-        const body = await readJsonBody(req, config.requestBodyLimit);
-        const input = parseChatInput(body);
-        return await handleChat(req, res, config, input, pool);
-      }
-      return sendJson(res, 404, { error: '接口不存在' });
-    } catch (err) {
-      if (res.headersSent) {
-        if (!res.writableEnded) {
-          writeSse(res, { error: err?.message || '请求处理失败' });
-          writeSse(res, '[DONE]');
-          res.end();
-        }
-        return;
-      }
-      const status = Number(err?.status) || 500;
-      if (status >= 500) console.error('[学习不通 AI] 请求处理失败:', err?.message || err);
-      return sendJson(res, status, { error: status >= 500 ? '服务器内部错误' : err.message });
+      return;
     }
-  };
+    if (err?.type === 'entity.parse.failed') return sendJson(res, 400, { error: '请求格式不正确（需要 JSON）' });
+    if (err?.type === 'entity.too.large') return sendJson(res, 413, { error: '请求内容过大' });
+    const status = Number(err?.status) || 500;
+    if (status >= 500) console.error('[学习不通 AI] 请求处理失败:', err?.message || err);
+    return sendJson(res, status, { error: status >= 500 ? '服务器内部错误' : err.message });
+  });
+
+  return app;
 }
 
 export function startServer(config = loadConfig(), options = {}) {

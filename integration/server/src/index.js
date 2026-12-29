@@ -26,7 +26,9 @@ const jwt = require('jsonwebtoken');
 const dayjs = require('dayjs');
 const utc = require('dayjs/plugin/utc');
 const seedrandom = require('seedrandom');
+const { customAlphabet } = require('nanoid');
 const sanitizeFilename = require('sanitize-filename');
+const mime = require('mime-types');
 const { getPreciseDistance } = require('geolib');
 const { createParser: createSseParser } = require('eventsource-parser');
 const { stringify: csvStringify } = require('csv-stringify/sync');
@@ -651,12 +653,8 @@ function auth(role) {
 // ---------------------------------------------------------------------------
 // 业务辅助
 // ---------------------------------------------------------------------------
-const asyncH = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
-
-const randomCode = (n = 6) => {
-  const chars = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
-  return Array.from({ length: n }, () => chars[crypto.randomInt(chars.length)]).join('');
-};
+// 班级码 / 签到码：使用 nanoid customAlphabet（排除 0/O/1/I 等易混字符）
+const randomCode = customAlphabet('23456789ABCDEFGHJKLMNPQRSTUVWXYZ', 6);
 
 async function getUserProgress(userId, courseId) {
   const r = await q1(
@@ -1395,16 +1393,8 @@ const mapHomework = (row) => ({
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
-function decodeUploadName(raw) {
-  let s = String(raw || '附件').normalize('NFC');
-  if (/[^\x00-\x7F]/.test(s) && !/[\u4e00-\u9fff]/.test(s)) {
-    const dec = Buffer.from(s, 'latin1').toString('utf8');
-    if (!dec.includes('\uFFFD')) s = dec;
-  }
-  return s;
-}
 function safeUploadName(raw) {
-  let s = sanitizeFilename(decodeUploadName(raw), { replacement: '_' }).replace(/\s+/g, ' ').trim();
+  let s = sanitizeFilename(String(raw || '附件').normalize('NFC'), { replacement: '_' }).replace(/\s+/g, ' ').trim();
   if (!s || s === '.' || s === '..') s = '附件';
   const ext = path.extname(s).slice(0, 12);
   const base = ext ? s.slice(0, -ext.length) : s;
@@ -1429,7 +1419,7 @@ function prepareUploadedFiles(rawFiles) {
     return { originalName, ext, mimeType, size: f.size, buffer: f.buffer, storageName };
   });
 }
-const uploadMw = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_FILE_SIZE, files: MAX_FILES_PER_SUBMIT } })
+const uploadMw = multer({ storage: multer.memoryStorage(), defParamCharset: 'utf8', limits: { fileSize: MAX_FILE_SIZE, files: MAX_FILES_PER_SUBMIT } })
   .array('files', MAX_FILES_PER_SUBMIT);
 function parseHomeworkFiles(req, res, next) {
   if (!req.is('multipart/form-data')) return next();
@@ -2132,6 +2122,8 @@ app.use(compression({
   filter: (req, res) => (req.path.startsWith('/api/assistant/') ? false : compression.filter(req, res)),
 }));
 app.use(express.json({ limit: '1mb' }));
+// Express 5 在无请求体时不再默认填充 {}，这里统一补空对象，避免旧处理函数读 req.body.* 报错
+app.use((req, res, next) => { if (req.body == null) req.body = {}; next(); });
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 20,
@@ -2250,7 +2242,7 @@ async function assertChatAccess(user, classId) {
   }
   return { ok: false, status: 403, msg: '没有权限访问班级群聊' };
 }
-const resourceUploadMw = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_FILE_SIZE, files: 1 } }).single('file');
+const resourceUploadMw = multer({ storage: multer.memoryStorage(), defParamCharset: 'utf8', limits: { fileSize: MAX_FILE_SIZE, files: 1 } }).single('file');
 function parseResourceUpload(req, res, next) {
   if (!req.is('multipart/form-data')) return next(new HttpError(400, '请选择要上传的文件'));
   resourceUploadMw(req, res, (err) => {
@@ -2294,7 +2286,7 @@ function sanitizeBuiltinProgress(raw) {
 }
 
 // ---- 鉴权 ----
-app.post('/api/auth/login', loginLimiter, asyncH(async (req, res) => {
+app.post('/api/auth/login', loginLimiter, async (req, res) => {
   const { email = '', password = '' } = req.body || {};
   if (!email.trim() || !password) return res.status(400).json({ error: '请输入邮箱和密码' });
   // 先查本地账号表：管理员走后台登录接口，学员走前台登录接口，避免管理员登录误触学员接口的失败限速
@@ -2324,7 +2316,7 @@ app.post('/api/auth/login', loginLimiter, asyncH(async (req, res) => {
   setSessionCookie(res, user);
   await addEvent({ userId: user.id, role: user.role, eventType: 'login', payload: { email: user.email } });
   res.json({ user, links: LINKS });
-}));
+});
 
 app.post('/api/auth/logout', (req, res) => {
   clearSessionCookie(res);
@@ -2337,31 +2329,31 @@ app.get('/api/me', (req, res) => {
   res.json({ user: { id: s.uid, role: s.role, name: s.name, email: s.email }, links: LINKS });
 });
 
-app.get('/api/health', asyncH(async (req, res) => {
+app.get('/api/health', async (req, res) => {
   const r = await q1('SELECT COUNT(*) AS n FROM integration_class');
   res.json({ ok: true, service: 'integration-hub', version: HUB_VERSION, schemaVersion: SCHEMA_VERSION, classes: r ? r.n : 0, codeSandbox: availableCodeLanguages(), time: new Date().toISOString() });
-}));
+});
 
 // v0.0.28 代码沙箱支持的语言与当前服务器可用性
-app.get('/api/code-languages', auth('teacher'), asyncH(async (req, res) => {
+app.get('/api/code-languages', auth('teacher'), async (req, res) => {
   res.json({ languages: availableCodeLanguages(), limits: CODE_LIMITS });
-}));
+});
 
 // 课程封面/头像等媒体代理（避免浏览器跨域直连 S3）
-app.get('/api/media/:rid', asyncH(async (req, res) => {
+app.get('/api/media/:rid', async (req, res) => {
   const r = await q1('SELECT path, extension FROM resource WHERE id=?', [req.params.rid]);
   if (!r) return res.status(404).end();
   const upstream = await fetch(`${S3_PUBLIC_ENDPOINT}/${S3_BUCKET}/${r.path}`);
   if (!upstream.ok) return res.status(404).end();
-  const type = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml' }[String(r.extension).toLowerCase()] || 'application/octet-stream';
+  const type = mime.lookup(String(r.extension || '').replace(/^\./, '')) || 'application/octet-stream';
   res.setHeader('Content-Type', type);
   res.setHeader('Cache-Control', 'public, max-age=3600');
   const buf = Buffer.from(await upstream.arrayBuffer());
   res.end(buf);
-}));
+});
 
 // ---- v0.0.11 作业附件下载（教师需为班级所有者；学员仅可下载本班作业要求附件与自己的提交附件） ----
-app.get('/api/files/:id', auth(), asyncH(async (req, res) => {
+app.get('/api/files/:id', auth(), async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) return res.status(404).json({ error: '附件不存在' });
   const f = await q1('SELECT * FROM integration_file WHERE id=?', [id]);
@@ -2388,11 +2380,11 @@ app.get('/api/files/:id', auth(), asyncH(async (req, res) => {
   res.download(abs, f.original_name, (err) => {
     if (err && !res.headersSent) res.status(500).json({ error: '附件下载失败' });
   });
-}));
+});
 
 
 // ---- v0.4.0 班级资料（上传 / 下载 / kkFileView 在线预览） ----
-app.get('/api/public/resources/:token/:name', asyncH(async (req, res) => {
+app.get('/api/public/resources/:token/:name', async (req, res) => {
   const r = await q1('SELECT * FROM integration_class_resource WHERE public_token=?', [String(req.params.token || '')]);
   if (!r) return res.status(404).end();
   const abs = path.join(UPLOAD_DIR, path.basename(String(r.storage_name || '')));
@@ -2402,21 +2394,15 @@ app.get('/api/public/resources/:token/:name', asyncH(async (req, res) => {
   } catch { return res.status(404).end(); }
   const ext = path.extname(String(r.original_name || '')).toLowerCase();
   const textExt = ['.txt', '.md', '.csv'].includes(ext);
-  const mime = textExt ? 'text/plain; charset=utf-8' : ({
-    '.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
-    '.webp': 'image/webp', '.gif': 'image/gif', '.doc': 'application/msword',
-    '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    '.xls': 'application/vnd.ms-excel', '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    '.ppt': 'application/vnd.ms-powerpoint', '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-  }[ext] || 'application/octet-stream');
-  res.setHeader('Content-Type', mime);
+  const contentType = textExt ? 'text/plain; charset=utf-8' : (mime.contentType(String(r.original_name || '')) || 'application/octet-stream');
+  res.setHeader('Content-Type', contentType);
   res.setHeader('Content-Disposition', contentDisposition(r.original_name, { type: 'inline' }));
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cache-Control', 'private, max-age=300');
   res.sendFile(abs);
-}));
+});
 
-app.get('/api/resources/:id/download', auth(), asyncH(async (req, res) => {
+app.get('/api/resources/:id/download', auth(), async (req, res) => {
   const id = Number(req.params.id);
   const r = await q1('SELECT * FROM integration_class_resource WHERE id=?', [id]);
   if (!r) return res.status(404).json({ error: '资料不存在' });
@@ -2437,9 +2423,9 @@ app.get('/api/resources/:id/download', auth(), asyncH(async (req, res) => {
   res.download(abs, r.original_name, (err) => {
     if (err && !res.headersSent) res.status(500).json({ error: '资料下载失败' });
   });
-}));
+});
 
-app.post('/api/teacher/classes/:id/resources', auth('teacher'), parseResourceUpload, asyncH(async (req, res) => {
+app.post('/api/teacher/classes/:id/resources', auth('teacher'), parseResourceUpload, async (req, res) => {
   const classId = Number(req.params.id);
   const own = await classOwnedBy(classId, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
@@ -2462,9 +2448,9 @@ app.post('/api/teacher/classes/:id/resources', auth('teacher'), parseResourceUpl
     try { await fs.promises.unlink(abs); } catch { /* ignore */ }
     throw e;
   }
-}));
+});
 
-app.delete('/api/teacher/resources/:id', auth('teacher'), asyncH(async (req, res) => {
+app.delete('/api/teacher/resources/:id', auth('teacher'), async (req, res) => {
   const r = await q1('SELECT * FROM integration_class_resource WHERE id=?', [Number(req.params.id)]);
   if (!r) return res.status(404).json({ error: '资料不存在' });
   const own = await classOwnedBy(r.class_id, req.user.uid);
@@ -2472,10 +2458,10 @@ app.delete('/api/teacher/resources/:id', auth('teacher'), asyncH(async (req, res
   await q('DELETE FROM integration_class_resource WHERE id=?', [r.id]);
   try { await fs.promises.unlink(path.join(UPLOAD_DIR, path.basename(String(r.storage_name || '')))); } catch (e) { if (e.code !== 'ENOENT') console.warn('[hub] resource unlink failed:', e.message); }
   res.json({ ok: true });
-}));
+});
 
 // ---- v0.4.0 课程通知（教师发布 / 学员已读） ----
-app.post('/api/teacher/classes/:id/announcements', auth('teacher'), asyncH(async (req, res) => {
+app.post('/api/teacher/classes/:id/announcements', auth('teacher'), async (req, res) => {
   const classId = Number(req.params.id);
   const own = await classOwnedBy(classId, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
@@ -2488,9 +2474,9 @@ app.post('/api/teacher/classes/:id/announcements', auth('teacher'), asyncH(async
   const row = await q1('SELECT * FROM integration_announcement WHERE id=?', [r.insertId]);
   await addEvent({ userId: req.user.uid, role: 'teacher', classId, eventType: 'announcement_create', payload: { title } });
   res.json({ announcement: mapAnnouncement(row) });
-}));
+});
 
-app.delete('/api/teacher/announcements/:id', auth('teacher'), asyncH(async (req, res) => {
+app.delete('/api/teacher/announcements/:id', auth('teacher'), async (req, res) => {
   const row = await q1('SELECT * FROM integration_announcement WHERE id=?', [Number(req.params.id)]);
   if (!row) return res.status(404).json({ error: '通知不存在' });
   const own = await classOwnedBy(row.class_id, req.user.uid);
@@ -2498,19 +2484,19 @@ app.delete('/api/teacher/announcements/:id', auth('teacher'), asyncH(async (req,
   await q('DELETE FROM integration_announcement_read WHERE announcement_id=?', [row.id]);
   await q('DELETE FROM integration_announcement WHERE id=?', [row.id]);
   res.json({ ok: true });
-}));
+});
 
-app.post('/api/student/announcements/:id/read', auth('student'), asyncH(async (req, res) => {
+app.post('/api/student/announcements/:id/read', auth('student'), async (req, res) => {
   const row = await q1('SELECT * FROM integration_announcement WHERE id=?', [Number(req.params.id)]);
   if (!row) return res.status(404).json({ error: '通知不存在' });
   const member = await q1('SELECT 1 AS ok FROM integration_class_member WHERE class_id=? AND user_id=?', [row.class_id, req.user.uid]);
   if (!member) return res.status(403).json({ error: '你不在该班级中' });
   await q('INSERT IGNORE INTO integration_announcement_read (announcement_id, user_id) VALUES (?,?)', [row.id, req.user.uid]);
   res.json({ ok: true });
-}));
+});
 
 // ---- v0.5.0 班级群聊（师生共用接口，按班级成员身份校验） ----
-app.get('/api/classes/:id/chat', auth(), asyncH(async (req, res) => {
+app.get('/api/classes/:id/chat', auth(), async (req, res) => {
   const classId = Number(req.params.id);
   const acc = await assertChatAccess(req.user, classId);
   if (!acc.ok) return res.status(acc.status).json({ error: acc.msg });
@@ -2523,9 +2509,9 @@ app.get('/api/classes/:id/chat', auth(), asyncH(async (req, res) => {
     latestId: Number(latestRow?.mx || 0),
     unread: await chatUnreadCount(classId, req.user.role, req.user.uid),
   });
-}));
+});
 
-app.post('/api/classes/:id/chat', auth(), asyncH(async (req, res) => {
+app.post('/api/classes/:id/chat', auth(), async (req, res) => {
   const classId = Number(req.params.id);
   const acc = await assertChatAccess(req.user, classId);
   if (!acc.ok) return res.status(acc.status).json({ error: acc.msg });
@@ -2537,18 +2523,18 @@ app.post('/api/classes/:id/chat', auth(), asyncH(async (req, res) => {
     [classId, req.user.role, req.user.uid, content]);
   const message = await getChatMessage(r.insertId);
   res.json({ message, latestId: Number(message?.id || 0) });
-}));
+});
 
-app.post('/api/classes/:id/chat/read', auth(), asyncH(async (req, res) => {
+app.post('/api/classes/:id/chat/read', auth(), async (req, res) => {
   const classId = Number(req.params.id);
   const acc = await assertChatAccess(req.user, classId);
   if (!acc.ok) return res.status(acc.status).json({ error: acc.msg });
   const lastReadId = await markChatRead(classId, req.user.role, req.user.uid, req.body?.lastId);
   res.json({ ok: true, lastReadId });
-}));
+});
 
 // ---- v0.7.0 内置课程进度同步与学习画像 ----
-app.get('/api/learn/progress', auth(), asyncH(async (req, res) => {
+app.get('/api/learn/progress', auth(), async (req, res) => {
   const rows = await q('SELECT course_id, progress_json, updated_at FROM integration_builtin_progress WHERE user_id=?', [req.user.uid]);
   const items = {};
   for (const row of rows) {
@@ -2557,9 +2543,9 @@ app.get('/api/learn/progress', auth(), asyncH(async (req, res) => {
     items[row.course_id] = { ...sanitizeBuiltinProgress(parsed), updatedAt: row.updated_at };
   }
   res.json({ items });
-}));
+});
 
-app.post('/api/learn/progress', auth(), asyncH(async (req, res) => {
+app.post('/api/learn/progress', auth(), async (req, res) => {
   const courseId = String(req.body?.courseId || '').trim();
   if (!BUILTIN_COURSE_RE.test(courseId)) return res.status(400).json({ error: '课程标识不合法' });
   const progress = sanitizeBuiltinProgress(req.body?.progress);
@@ -2570,9 +2556,9 @@ app.post('/api/learn/progress', auth(), asyncH(async (req, res) => {
      ON DUPLICATE KEY UPDATE progress_json=VALUES(progress_json), updated_at=NOW(3)`,
     [req.user.uid, courseId, json]);
   res.json({ ok: true, courseId, progress });
-}));
+});
 
-app.get('/api/learn/profile', auth(), asyncH(async (req, res) => {
+app.get('/api/learn/profile', auth(), async (req, res) => {
   const rows = await q('SELECT course_id, progress_json, updated_at FROM integration_builtin_progress WHERE user_id=?', [req.user.uid]);
   const items = {};
   for (const row of rows) {
@@ -2581,9 +2567,9 @@ app.get('/api/learn/profile', auth(), asyncH(async (req, res) => {
     items[row.course_id] = { ...sanitizeBuiltinProgress(parsed), updatedAt: row.updated_at };
   }
   res.json({ role: req.user.role, name: req.user.name, items });
-}));
+});
 
-app.get('/api/teacher/classes/:id/learning-analysis', auth('teacher'), asyncH(async (req, res) => {
+app.get('/api/teacher/classes/:id/learning-analysis', auth('teacher'), async (req, res) => {
   const classId = Number(req.params.id);
   const own = await classOwnedBy(classId, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
@@ -2612,28 +2598,28 @@ app.get('/api/teacher/classes/:id/learning-analysis', auth('teacher'), asyncH(as
     metrics: analytics.metrics,
     weights: analytics.weights,
   });
-}));
+});
 
 // ---- v0.4.0 直播课堂（SRS RTMP 推流 + HLS/HTTP-FLV 观看 + 发布鉴权） ----
-app.post('/api/srs/on_publish', asyncH(async (req, res) => {
+app.post('/api/srs/on_publish', async (req, res) => {
   const stream = String(req.body?.stream || req.query?.stream || '').trim();
   if (!stream) return srsReply(res, 403, 'missing stream');
   const room = await q1("SELECT id FROM integration_live_room WHERE stream_key=? AND status='active'", [stream]);
   if (!room) return srsReply(res, 403, `inactive stream ${stream.slice(0, 8)}`);
   return srsReply(res, 200);
-}));
+});
 
 app.post('/api/srs/on_unpublish', (req, res) => res.type('text/plain').send('0'));
 
-app.get('/api/public/live/:id', asyncH(async (req, res) => {
+app.get('/api/public/live/:id', async (req, res) => {
   const row = await q1(
     `SELECT l.*, c.name AS class_name FROM integration_live_room l JOIN integration_class c ON c.id=l.class_id
       WHERE l.id=? AND l.status='active'`, [Number(req.params.id)]);
   if (!row) return res.status(404).json({ error: '直播已结束或不存在' });
   res.json({ live: liveRoomShape(row, { className: row.class_name }) });
-}));
+});
 
-app.post('/api/teacher/classes/:id/live', auth('teacher'), asyncH(async (req, res) => {
+app.post('/api/teacher/classes/:id/live', auth('teacher'), async (req, res) => {
   const classId = Number(req.params.id);
   const own = await classOwnedBy(classId, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
@@ -2644,9 +2630,9 @@ app.post('/api/teacher/classes/:id/live', auth('teacher'), asyncH(async (req, re
   const row = await q1('SELECT * FROM integration_live_room WHERE id=?', [r.insertId]);
   await addEvent({ userId: req.user.uid, role: 'teacher', classId, eventType: 'live_start', payload: { title } });
   res.json({ live: liveRoomShape(row, { teacher: true }) });
-}));
+});
 
-app.post('/api/teacher/live/:id/end', auth('teacher'), asyncH(async (req, res) => {
+app.post('/api/teacher/live/:id/end', auth('teacher'), async (req, res) => {
   const row = await q1('SELECT * FROM integration_live_room WHERE id=?', [Number(req.params.id)]);
   if (!row) return res.status(404).json({ error: '直播不存在' });
   const own = await classOwnedBy(row.class_id, req.user.uid);
@@ -2654,10 +2640,10 @@ app.post('/api/teacher/live/:id/end', auth('teacher'), asyncH(async (req, res) =
   await q("UPDATE integration_live_room SET status='ended', ended_at=NOW() WHERE id=?", [row.id]);
   await addEvent({ userId: req.user.uid, role: 'teacher', classId: row.class_id, eventType: 'live_end', payload: { title: row.title } });
   res.json({ ok: true });
-}));
+});
 
 // ---- 学员端 ----
-app.get('/api/student/overview', auth('student'), asyncH(async (req, res) => {
+app.get('/api/student/overview', auth('student'), async (req, res) => {
   const uid = req.user.uid;
   const classes = await q(
     `SELECT c.id, c.name, c.term, c.invite_code, au.name AS teacher_name, c.created_at
@@ -2773,22 +2759,22 @@ app.get('/api/student/overview', auth('student'), asyncH(async (req, res) => {
     chatUnread: { total: chatUnreadTotal, items: unreadChats },
     events: await recentEvents({ where: 'WHERE e.user_id=? AND e.actor_role="student"', params: [uid], limit: 8 }),
   });
-}));
+});
 
-app.post('/api/student/reminders/read-all', auth('student'), asyncH(async (req, res) => {
+app.post('/api/student/reminders/read-all', auth('student'), async (req, res) => {
   const [r] = await pool.query('UPDATE integration_reminder SET read_at=NOW() WHERE student_id=? AND read_at IS NULL', [req.user.uid]);
   res.json({ ok: true, count: Number(r.affectedRows || 0) });
-}));
+});
 
-app.post('/api/student/reminders/:id/read', auth('student'), asyncH(async (req, res) => {
+app.post('/api/student/reminders/:id/read', auth('student'), async (req, res) => {
   const id = Number(req.params.id);
   const row = await q1('SELECT id, student_id FROM integration_reminder WHERE id=?', [id]);
   if (!row || Number(row.student_id) !== Number(req.user.uid)) return res.status(404).json({ error: '提醒不存在' });
   await pool.query('UPDATE integration_reminder SET read_at=COALESCE(read_at, NOW()) WHERE id=?', [id]);
   res.json({ ok: true });
-}));
+});
 
-app.get('/api/student/classes', auth('student'), asyncH(async (req, res) => {
+app.get('/api/student/classes', auth('student'), async (req, res) => {
   const uid = req.user.uid;
   const classes = await q(
     `SELECT c.id, c.name, c.term, au.name AS teacher_name,
@@ -2806,9 +2792,9 @@ app.get('/api/student/classes', auth('student'), asyncH(async (req, res) => {
     c.unreadChat = await chatUnreadCount(c.id, 'student', uid);
   }
   res.json({ classes });
-}));
+});
 
-app.get('/api/student/classes/:id', auth('student'), asyncH(async (req, res) => {
+app.get('/api/student/classes/:id', auth('student'), async (req, res) => {
   const uid = req.user.uid;
   const classId = Number(req.params.id);
   const member = await q1('SELECT 1 AS ok FROM integration_class_member WHERE class_id=? AND user_id=?', [classId, uid]);
@@ -2914,9 +2900,9 @@ app.get('/api/student/classes/:id', auth('student'), asyncH(async (req, res) => 
     live,
     signins: signins.map((s) => ({ ...s, mode: s.mode || 'code', placeName: s.place_name || '', radiusM: Number(s.radius_m || 100), expiresAt: s.expires_at, active: !!Number(s.active), signed: !!Number(s.signed) })),
   });
-}));
+});
 
-app.post('/api/student/signin', auth('student'), asyncH(async (req, res) => {
+app.post('/api/student/signin', auth('student'), async (req, res) => {
   const uid = req.user.uid;
   const code = String(req.body?.code || '').trim().toUpperCase();
   if (!code) return res.status(400).json({ error: '请输入签到码' });
@@ -2934,10 +2920,10 @@ app.post('/api/student/signin', auth('student'), asyncH(async (req, res) => {
     await addEvent({ userId: uid, role: 'student', classId: s.class_id, eventType: 'sign_in', payload: { signinId: s.id, title: s.title, method: 'code' } });
   }
   res.json({ ok: true, signinId: s.id, title: s.title, className: s.class_name, already: !!existed, method: 'code' });
-}));
+});
 
 // v0.0.9：手势 / 定位签到（签到码模式不走这里，避免绕过）
-app.post('/api/student/signins/:id/checkin', auth('student'), asyncH(async (req, res) => {
+app.post('/api/student/signins/:id/checkin', auth('student'), async (req, res) => {
   const uid = req.user.uid;
   const signinId = Number(req.params.id);
   const raw = await q1(
@@ -2975,15 +2961,15 @@ app.post('/api/student/signins/:id/checkin', auth('student'), asyncH(async (req,
     await addEvent({ userId: uid, role: 'student', classId: raw.class_id, eventType: 'sign_in', payload: { signinId, title: raw.title, method: mode, ...(distanceM != null ? { distanceM } : {}) } });
   }
   res.json({ ok: true, signinId, title: raw.title, className: raw.class_name, already: !!existed, method: mode, distanceM });
-}));
+});
 
-app.post('/api/student/events', auth('student'), asyncH(async (req, res) => {
+app.post('/api/student/events', auth('student'), async (req, res) => {
   const { eventType = 'course_click', courseId = null, classId = null, payload = null } = req.body || {};
   const allowed = new Set(['course_click', 'video_open', 'page_view']);
   if (!allowed.has(eventType)) return res.status(400).json({ error: '不支持的事件类型' });
   await addEvent({ userId: req.user.uid, role: 'student', classId, courseId, eventType, payload });
   res.json({ ok: true });
-}));
+});
 
 async function loadQuizAttempts(quizId, userId) {
   const rows = await q(
@@ -3251,12 +3237,12 @@ async function buildStudentWrongBook(uid) {
   };
 }
 
-app.get('/api/student/wrong-book', auth('student'), asyncH(async (req, res) => {
+app.get('/api/student/wrong-book', auth('student'), async (req, res) => {
   res.json(await buildStudentWrongBook(req.user.uid));
-}));
+});
 
 // v0.0.21 学员标记 / 取消「已掌握」；只允许操作自己错题本中已解锁的题，返回更新后的完整错题本
-app.patch('/api/student/wrong-book/:id/mastery', auth('student'), asyncH(async (req, res) => {
+app.patch('/api/student/wrong-book/:id/mastery', auth('student'), async (req, res) => {
   const uid = req.user.uid;
   const id = String(req.params.id || '').trim().toLowerCase();
   if (!/^[0-9a-f]{40}$/.test(id)) return res.status(400).json({ error: '错题编号不正确' });
@@ -3274,7 +3260,7 @@ app.patch('/api/student/wrong-book/:id/mastery', auth('student'), asyncH(async (
        ON DUPLICATE KEY UPDATE mastered=0, mastered_at=NULL`, [uid, id]);
   }
   res.json({ ok: true, ...(await buildStudentWrongBook(uid)) });
-}));
+});
 
 // ---- v0.0.22 错题重练组卷与导出 ----
 const WRONG_PRACTICE_LIMIT = 30;
@@ -3365,7 +3351,7 @@ function wrongPracticeListItem(row) {
   };
 }
 
-app.get('/api/student/wrong-book/export.csv', auth('student'), asyncH(async (req, res) => {
+app.get('/api/student/wrong-book/export.csv', auth('student'), async (req, res) => {
   const status = String(req.query.status || 'all');
   if (!['all', 'pending', 'mastered'].includes(status)) return res.status(400).json({ error: '学习状态筛选不正确' });
   const kp = String(req.query.kp || 'all').trim();
@@ -3390,9 +3376,9 @@ app.get('/api/student/wrong-book/export.csv', auth('student'), asyncH(async (req
     ]);
   });
   sendCsvDownload(res, 'wrong-book.csv', '学习不通-错题本.csv', rows);
-}));
+});
 
-app.get('/api/student/wrong-book/practices', auth('student'), asyncH(async (req, res) => {
+app.get('/api/student/wrong-book/practices', auth('student'), async (req, res) => {
   let page = req.query.page == null || req.query.page === '' ? 1 : Number(req.query.page);
   let pageSize = req.query.pageSize == null || req.query.pageSize === '' ? 20 : Number(req.query.pageSize);
   if (!Number.isInteger(page) || page < 1) return res.status(400).json({ error: '页码不正确' });
@@ -3405,18 +3391,18 @@ app.get('/api/student/wrong-book/practices', auth('student'), asyncH(async (req,
        FROM integration_wrong_practice WHERE user_id=? ORDER BY id DESC LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`,
     [req.user.uid]);
   res.json({ practices: rows.map(wrongPracticeListItem), total, page, pageSize, totalPages });
-}));
+});
 
 // v0.0.23 删除本人一套重练记录（未交卷 / 已交卷均可删除，不影响错题本与掌握状态）
-app.delete('/api/student/wrong-book/practice/:id', auth('student'), asyncH(async (req, res) => {
+app.delete('/api/student/wrong-book/practice/:id', auth('student'), async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) return res.status(404).json({ error: '重练卷不存在' });
   const r = await pool.query('DELETE FROM integration_wrong_practice WHERE id=? AND user_id=?', [id, req.user.uid]);
   if (!r[0].affectedRows) return res.status(404).json({ error: '重练卷不存在' });
   res.json({ ok: true, id });
-}));
+});
 
-app.post('/api/student/wrong-book/practice', auth('student'), asyncH(async (req, res) => {
+app.post('/api/student/wrong-book/practice', auth('student'), async (req, res) => {
   const uid = req.user.uid;
   const body = req.body || {};
   const scope = body.scope == null || body.scope === '' ? 'pending' : String(body.scope);
@@ -3466,17 +3452,17 @@ app.post('/api/student/wrong-book/practice', auth('student'), asyncH(async (req,
      VALUES (?,?,?,?,'open')`, [uid, title.slice(0, 120), questions.length, JSON.stringify(questions)]);
   const row = await q1('SELECT * FROM integration_wrong_practice WHERE id=?', [r[0].insertId]);
   res.json({ ok: true, practice: wrongPracticeView(row) });
-}));
+});
 
-app.get('/api/student/wrong-book/practice/:id', auth('student'), asyncH(async (req, res) => {
+app.get('/api/student/wrong-book/practice/:id', auth('student'), async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) return res.status(404).json({ error: '重练卷不存在' });
   const row = await q1('SELECT * FROM integration_wrong_practice WHERE id=? AND user_id=?', [id, req.user.uid]);
   if (!row) return res.status(404).json({ error: '重练卷不存在' });
   res.json({ practice: wrongPracticeView(row) });
-}));
+});
 
-app.post('/api/student/wrong-book/practice/:id/submit', auth('student'), asyncH(async (req, res) => {
+app.post('/api/student/wrong-book/practice/:id/submit', auth('student'), async (req, res) => {
   const uid = req.user.uid;
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) return res.status(404).json({ error: '重练卷不存在' });
@@ -3514,9 +3500,9 @@ app.post('/api/student/wrong-book/practice/:id/submit', auth('student'), asyncH(
   if (!r[0].affectedRows) return res.status(409).json({ error: '这套重练卷已经交卷了，可以直接查看结果' });
   const updated = await q1('SELECT * FROM integration_wrong_practice WHERE id=?', [id]);
   res.json({ ok: true, practice: wrongPracticeView(updated) });
-}));
+});
 
-app.get('/api/student/wrong-book/practice/:id/export.csv', auth('student'), asyncH(async (req, res) => {
+app.get('/api/student/wrong-book/practice/:id/export.csv', auth('student'), async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) return res.status(404).json({ error: '重练卷不存在' });
   const row = await q1('SELECT * FROM integration_wrong_practice WHERE id=? AND user_id=?', [id, req.user.uid]);
@@ -3545,10 +3531,10 @@ app.get('/api/student/wrong-book/practice/:id/export.csv', auth('student'), asyn
   });
   const fn = `${p.title || '错题重练卷'}-${p.id}.csv`;
   sendCsvDownload(res, `wrong-practice-${p.id}.csv`, fn, rows);
-}));
+});
 
 // ---- v0.0.23 错题手动移除与薄弱知识点趋势 ----
-app.delete('/api/student/wrong-book/:id', auth('student'), asyncH(async (req, res) => {
+app.delete('/api/student/wrong-book/:id', auth('student'), async (req, res) => {
   const uid = req.user.uid;
   const id = String(req.params.id || '').trim().toLowerCase();
   if (!/^[0-9a-f]{40}$/.test(id)) return res.status(400).json({ error: '错题编号不正确' });
@@ -3558,7 +3544,7 @@ app.delete('/api/student/wrong-book/:id', auth('student'), asyncH(async (req, re
     `INSERT INTO integration_wrong_removal (user_id, question_hash, removed_at) VALUES (?,?,NOW(3))
      ON DUPLICATE KEY UPDATE removed_at=NOW(3)`, [uid, id]);
   res.json({ ok: true, ...(await buildStudentWrongBook(uid)) });
-}));
+});
 
 function pickBestQuizAttempt(attempts) {
   if (!attempts.length) return null;
@@ -3669,7 +3655,7 @@ function summarizeKpSamples(samples) {
   return rows;
 }
 
-app.get('/api/student/wrong-book/weak-kps', auth('student'), asyncH(async (req, res) => {
+app.get('/api/student/wrong-book/weak-kps', auth('student'), async (req, res) => {
   const uid = req.user.uid;
   const samples = await collectKpSamples({ studentUid: uid });
   const knowledgePoints = summarizeKpSamples(samples);
@@ -3692,9 +3678,9 @@ app.get('/api/student/wrong-book/weak-kps', auth('student'), asyncH(async (req, 
     summary: { sampleCount: samples.length, knowledgePointCount: knowledgePoints.length },
     knowledgePoints,
   });
-}));
+});
 
-app.get('/api/teacher/classes/:id/weak-kps', auth('teacher'), asyncH(async (req, res) => {
+app.get('/api/teacher/classes/:id/weak-kps', auth('teacher'), async (req, res) => {
   const classId = Number(req.params.id);
   const own = await classOwnedBy(classId, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
@@ -3705,9 +3691,9 @@ app.get('/api/teacher/classes/:id/weak-kps', auth('teacher'), asyncH(async (req,
     summary: { sampleCount: samples.length, knowledgePointCount: knowledgePoints.length, studentCount },
     knowledgePoints,
   });
-}));
+});
 
-app.get('/api/student/quizzes/:id', auth('student'), asyncH(async (req, res) => {
+app.get('/api/student/quizzes/:id', auth('student'), async (req, res) => {
   const uid = req.user.uid;
   const row = await q1(
     `SELECT q.*, c.name AS class_name, COALESCE(co.title, '') AS course_title
@@ -3764,9 +3750,9 @@ app.get('/api/student/quizzes/:id', auth('student'), asyncH(async (req, res) => 
     canSubmit,
     review: canReview,
   });
-}));
+});
 
-app.post('/api/student/quizzes/:id/submit', auth('student'), asyncH(async (req, res) => {
+app.post('/api/student/quizzes/:id/submit', auth('student'), async (req, res) => {
   const uid = req.user.uid;
   const quizId = Number(req.params.id);
   const row = await q1('SELECT * FROM integration_quiz WHERE id=?', [quizId]);
@@ -3843,7 +3829,7 @@ app.post('/api/student/quizzes/:id/submit', auth('student'), asyncH(async (req, 
     passScore: quiz.passScore, isBest, bestScore, canRetake,
     answers, correctAnswers: canRetake ? undefined : quiz.questions.map((qq) => (qq.type === 'fill' ? ((Array.isArray(qq.acceptedAnswers) && qq.acceptedAnswers.length) ? qq.acceptedAnswers : normalizeAcceptedAnswers(qq.answer)) : qq.answer)),
   });
-}));
+});
 
 // ---- 学员端：正式考试（SurveyKing 引擎，v0.0.6） ----
 function publicExamQuestions(questions, shuffleCtx = null) {
@@ -3869,7 +3855,7 @@ function publicExamQuestions(questions, shuffleCtx = null) {
   });
 }
 
-app.get('/api/student/exams/:id', auth('student'), asyncH(async (req, res) => {
+app.get('/api/student/exams/:id', auth('student'), async (req, res) => {
   const uid = req.user.uid;
   const row = await getExamRow(Number(req.params.id));
   if (!row || row.status === 'draft') return res.status(404).json({ error: '考试不存在或尚未发布' });
@@ -3942,9 +3928,9 @@ app.get('/api/student/exams/:id', auth('student'), asyncH(async (req, res) => {
     maxAttempts,
     attemptsLeft,
   });
-}));
+});
 
-app.post('/api/student/exams/:id/start', auth('student'), asyncH(async (req, res) => {
+app.post('/api/student/exams/:id/start', auth('student'), async (req, res) => {
   const uid = req.user.uid;
   const row = await getExamRow(Number(req.params.id));
   if (!row || row.status === 'draft') return res.status(404).json({ error: '考试不存在或尚未发布' });
@@ -3994,9 +3980,9 @@ app.post('/api/student/exams/:id/start', auth('student'), asyncH(async (req, res
     ok: true, attemptNo: Number(att.attempt_no || used + 1), startedAt: att.started_at,
     expiresAt: att.expires_at, remainingSec,
   });
-}));
+});
 
-app.post('/api/student/exams/:id/integrity', auth('student'), asyncH(async (req, res) => {
+app.post('/api/student/exams/:id/integrity', auth('student'), async (req, res) => {
   const uid = req.user.uid;
   const row = await getExamRow(Number(req.params.id));
   if (!row || row.status !== 'published') return res.status(409).json({ error: '考试不在进行中' });
@@ -4014,9 +4000,9 @@ app.post('/api/student/exams/:id/integrity', auth('student'), asyncH(async (req,
   await q('UPDATE integration_exam_attempt SET switch_count=LEAST(switch_count+1, 99) WHERE exam_id=? AND user_id=?', [row.id, uid]);
   const fresh = await q1('SELECT switch_count FROM integration_exam_attempt WHERE exam_id=? AND user_id=?', [row.id, uid]);
   res.json({ ok: true, switchCount: Number(fresh?.switch_count || 0) });
-}));
+});
 
-app.post('/api/student/exams/:id/submit', auth('student'), asyncH(async (req, res) => {
+app.post('/api/student/exams/:id/submit', auth('student'), async (req, res) => {
   const uid = req.user.uid;
   const row = await getExamRow(Number(req.params.id));
   if (!row || row.status === 'draft') return res.status(404).json({ error: '考试不存在或尚未发布' });
@@ -4190,10 +4176,10 @@ app.post('/api/student/exams/:id/submit', auth('student'), asyncH(async (req, re
     passed, pendingGrade, switchCount, answerId, questionScore: detail, codeResults,
     isBest, bestScore, attemptsUsed, maxAttempts, canRetake,
   });
-}));
+});
 
 // ---- 学员端：作业 / 投票 / 主题讨论（v0.0.5） ----
-app.get('/api/student/homeworks/:id', auth('student'), asyncH(async (req, res) => {
+app.get('/api/student/homeworks/:id', auth('student'), async (req, res) => {
   const uid = req.user.uid;
   const hwId = Number(req.params.id);
   const row = await q1(
@@ -4214,9 +4200,9 @@ app.get('/api/student/homeworks/:id', auth('student'), asyncH(async (req, res) =
     my,
     canSubmit: hw.status === 'open' && !overdue && !(my && my.graded),
   });
-}));
+});
 
-app.post('/api/student/homeworks/:id/submit', auth('student'), parseHomeworkFiles, asyncH(async (req, res) => {
+app.post('/api/student/homeworks/:id/submit', auth('student'), parseHomeworkFiles, async (req, res) => {
   const uid = req.user.uid;
   const hwId = Number(req.params.id);
   const row = await q1('SELECT * FROM integration_homework WHERE id=?', [hwId]);
@@ -4246,9 +4232,9 @@ app.post('/api/student/homeworks/:id/submit', auth('student'), parseHomeworkFile
   const finalFiles = files.length ? newFiles : oldFileRows.map(fileShape);
   await addEvent({ userId: uid, role: 'student', classId: row.class_id, courseId: row.course_id || null, eventType: 'homework_submit', payload: { homeworkId: hwId, title: row.title, resubmit: !!existed, attachmentCount: finalFiles.length } });
   res.json({ ok: true, resubmit: !!existed, attachments: finalFiles });
-}));
+});
 
-app.post('/api/student/polls/:id/vote', auth('student'), asyncH(async (req, res) => {
+app.post('/api/student/polls/:id/vote', auth('student'), async (req, res) => {
   const uid = req.user.uid;
   const pollId = Number(req.params.id);
   const poll = await q1('SELECT * FROM integration_poll WHERE id=?', [pollId]);
@@ -4270,15 +4256,15 @@ app.post('/api/student/polls/:id/vote', auth('student'), asyncH(async (req, res)
   });
   const results = (await listPollsWithResults(poll.class_id, uid)).find((x) => x.id === pollId);
   res.json({ ok: true, poll: results });
-}));
+});
 
-app.get('/api/student/discussions/:id', auth('student'), asyncH(async (req, res) => {
+app.get('/api/student/discussions/:id', auth('student'), async (req, res) => {
   const r = await getDiscussionDetail(Number(req.params.id), 'student', req.user.uid);
   if (!r.ok) return res.status(r.status).json({ error: r.msg });
   res.json({ discussion: r.discussion });
-}));
+});
 
-app.post('/api/student/classes/:id/discussions', auth('student'), asyncH(async (req, res) => {
+app.post('/api/student/classes/:id/discussions', auth('student'), async (req, res) => {
   const classId = Number(req.params.id);
   const uid = req.user.uid;
   const member = await q1('SELECT 1 AS ok FROM integration_class_member WHERE class_id=? AND user_id=?', [classId, uid]);
@@ -4289,9 +4275,9 @@ app.post('/api/student/classes/:id/discussions', auth('student'), asyncH(async (
   const r = await q('INSERT INTO integration_discussion (class_id, user_id, author_role, title, content) VALUES (?,?,?,?,?)', [classId, uid, 'student', title, content]);
   await addEvent({ userId: uid, role: 'student', classId, eventType: 'discussion_create', payload: { discussionId: r.insertId, title } });
   res.json({ ok: true, id: r.insertId });
-}));
+});
 
-app.post('/api/student/discussions/:id/reply', auth('student'), asyncH(async (req, res) => {
+app.post('/api/student/discussions/:id/reply', auth('student'), async (req, res) => {
   const uid = req.user.uid;
   const discId = Number(req.params.id);
   const d = await q1('SELECT * FROM integration_discussion WHERE id=?', [discId]);
@@ -4303,9 +4289,9 @@ app.post('/api/student/discussions/:id/reply', auth('student'), asyncH(async (re
   const r = await q('INSERT INTO integration_discussion_reply (discussion_id, user_id, author_role, content) VALUES (?,?,?,?)', [discId, uid, 'student', content]);
   await addEvent({ userId: uid, role: 'student', classId: d.class_id, eventType: 'discussion_reply', payload: { discussionId: discId, title: d.title } });
   res.json({ ok: true, id: r.insertId });
-}));
+});
 
-app.post('/api/student/discussions/:id/like', auth('student'), asyncH(async (req, res) => {
+app.post('/api/student/discussions/:id/like', auth('student'), async (req, res) => {
   const uid = req.user.uid;
   const discId = Number(req.params.id);
   const d = await q1('SELECT * FROM integration_discussion WHERE id=?', [discId]);
@@ -4320,9 +4306,9 @@ app.post('/api/student/discussions/:id/like', auth('student'), asyncH(async (req
   }
   const cnt = await q1('SELECT COUNT(*) AS n FROM integration_discussion_like WHERE discussion_id=?', [discId]);
   res.json({ ok: true, liked: !ex, likeCount: Number(cnt?.n || 0) });
-}));
+});
 
-app.post('/api/student/rush/:id/respond', auth('student'), asyncH(async (req, res) => {
+app.post('/api/student/rush/:id/respond', auth('student'), async (req, res) => {
   const uid = req.user.uid;
   const rushId = Number(req.params.id);
   const rush0 = await q1('SELECT * FROM integration_rush WHERE id=?', [rushId]);
@@ -4345,10 +4331,10 @@ app.post('/api/student/rush/:id/respond', auth('student'), asyncH(async (req, re
     await addEvent({ userId: uid, role: 'student', classId: result.classId, eventType: 'rush_respond', payload: { rushId, question: result.question, rank: result.rank } });
   }
   res.json({ ok: true, rank: result.rank, already: !!result.already, rush: await getRushDetail(rushId) });
-}));
+});
 
 // ---- 教师端 ----
-app.get('/api/teacher/overview', auth('teacher'), asyncH(async (req, res) => {
+app.get('/api/teacher/overview', auth('teacher'), async (req, res) => {
   const tid = req.user.uid;
   const classes = await q(
     `SELECT c.id, c.name, c.term, c.invite_code, c.created_at,
@@ -4415,24 +4401,24 @@ app.get('/api/teacher/overview', auth('teacher'), asyncH(async (req, res) => {
     })),
     events: await recentEvents({ where: "WHERE e.event_type <> 'login'", limit: 8 }),
   });
-}));
+});
 
-app.get('/api/teacher/users', auth('teacher'), asyncH(async (req, res) => {
+app.get('/api/teacher/users', auth('teacher'), async (req, res) => {
   const kw = String(req.query.keyword || '').trim();
   const rows = await q(
     `SELECT id, name, email, avatar FROM users WHERE deleted=0
       ${kw ? 'AND (name LIKE ? OR email LIKE ?)' : ''} ORDER BY id LIMIT 100`,
     kw ? [`%${kw}%`, `%${kw}%`] : []);
   res.json({ users: rows });
-}));
+});
 
-app.get('/api/teacher/courses', auth('teacher'), asyncH(async (req, res) => {
+app.get('/api/teacher/courses', auth('teacher'), async (req, res) => {
   const rows = await q('SELECT id, title, short_desc, thumb, class_hour, is_required FROM courses WHERE deleted_at IS NULL ORDER BY id');
   for (const c of rows) c.hours = await getCourseHours(c.id, null);
   res.json({ courses: rows });
-}));
+});
 
-app.post('/api/teacher/classes', auth('teacher'), asyncH(async (req, res) => {
+app.post('/api/teacher/classes', auth('teacher'), async (req, res) => {
   const name = String(req.body?.name || '').trim();
   const term = String(req.body?.term || '').trim();
   if (!name) return res.status(400).json({ error: '请输入班级名称' });
@@ -4446,9 +4432,9 @@ app.post('/api/teacher/classes', auth('teacher'), asyncH(async (req, res) => {
   await addEvent({ userId: req.user.uid, role: 'teacher', classId: r.insertId, eventType: 'class_create', payload: { name, term } });
   const cls = await q1('SELECT * FROM integration_class WHERE id=?', [r.insertId]);
   res.json({ class: { id: cls.id, name: cls.name, term: cls.term, inviteCode: cls.invite_code } });
-}));
+});
 
-app.get('/api/teacher/classes', auth('teacher'), asyncH(async (req, res) => {
+app.get('/api/teacher/classes', auth('teacher'), async (req, res) => {
   const tid = req.user.uid;
   const classes = await q(
     `SELECT c.id, c.name, c.term, c.invite_code, c.created_at,
@@ -4457,9 +4443,9 @@ app.get('/api/teacher/classes', auth('teacher'), asyncH(async (req, res) => {
             (SELECT COUNT(*) FROM integration_signin s WHERE s.class_id=c.id) AS signin_count
        FROM integration_class c WHERE c.teacher_id=? ORDER BY c.id DESC`, [tid]);
   res.json({ classes });
-}));
+});
 
-app.get('/api/teacher/classes/:id', auth('teacher'), asyncH(async (req, res) => {
+app.get('/api/teacher/classes/:id', auth('teacher'), async (req, res) => {
   const classId = Number(req.params.id);
   const own = await classOwnedBy(classId, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
@@ -4610,9 +4596,9 @@ app.get('/api/teacher/classes/:id', auth('teacher'), asyncH(async (req, res) => 
     live,
     events,
   });
-}));
+});
 
-app.post('/api/teacher/classes/:id/reminders', auth('teacher'), asyncH(async (req, res) => {
+app.post('/api/teacher/classes/:id/reminders', auth('teacher'), async (req, res) => {
   const classId = Number(req.params.id);
   const own = await classOwnedBy(classId, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
@@ -4651,9 +4637,9 @@ app.post('/api/teacher/classes/:id/reminders', auth('teacher'), asyncH(async (re
     payload: { count: sent, allRisk: !!req.body?.allRisk, userIds: sentIds },
   });
   res.json({ ok: true, sent, userIds: sentIds });
-}));
+});
 
-app.post('/api/teacher/classes/:id/members', auth('teacher'), asyncH(async (req, res) => {
+app.post('/api/teacher/classes/:id/members', auth('teacher'), async (req, res) => {
   const classId = Number(req.params.id);
   const own = await classOwnedBy(classId, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
@@ -4662,16 +4648,16 @@ app.post('/api/teacher/classes/:id/members', auth('teacher'), asyncH(async (req,
   for (const uid of ids) await q('INSERT IGNORE INTO integration_class_member (class_id, user_id) VALUES (?,?)', [classId, uid]);
   await addEvent({ userId: req.user.uid, role: 'teacher', classId, eventType: 'member_add', payload: { userIds: ids } });
   res.json({ ok: true, added: ids.length });
-}));
+});
 
-app.delete('/api/teacher/classes/:id/members/:uid', auth('teacher'), asyncH(async (req, res) => {
+app.delete('/api/teacher/classes/:id/members/:uid', auth('teacher'), async (req, res) => {
   const own = await classOwnedBy(Number(req.params.id), req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
   await q('DELETE FROM integration_class_member WHERE class_id=? AND user_id=?', [Number(req.params.id), Number(req.params.uid)]);
   res.json({ ok: true });
-}));
+});
 
-app.post('/api/teacher/classes/:id/courses', auth('teacher'), asyncH(async (req, res) => {
+app.post('/api/teacher/classes/:id/courses', auth('teacher'), async (req, res) => {
   const classId = Number(req.params.id);
   const own = await classOwnedBy(classId, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
@@ -4681,18 +4667,18 @@ app.post('/api/teacher/classes/:id/courses', auth('teacher'), asyncH(async (req,
   await q('INSERT IGNORE INTO integration_class_course (class_id, course_id) VALUES (?,?)', [classId, courseId]);
   await addEvent({ userId: req.user.uid, role: 'teacher', classId, courseId, eventType: 'course_bind', payload: { courseId, title: course.title } });
   res.json({ ok: true });
-}));
+});
 
-app.delete('/api/teacher/classes/:id/courses/:cid', auth('teacher'), asyncH(async (req, res) => {
+app.delete('/api/teacher/classes/:id/courses/:cid', auth('teacher'), async (req, res) => {
   const classId = Number(req.params.id);
   const own = await classOwnedBy(classId, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
   await q('DELETE FROM integration_class_course WHERE class_id=? AND course_id=?', [classId, Number(req.params.cid)]);
   await q('DELETE FROM integration_task_point WHERE class_id=? AND course_id=?', [classId, Number(req.params.cid)]);
   res.json({ ok: true });
-}));
+});
 
-app.post('/api/teacher/classes/:id/task-points', auth('teacher'), asyncH(async (req, res) => {
+app.post('/api/teacher/classes/:id/task-points', auth('teacher'), async (req, res) => {
   const classId = Number(req.params.id);
   const own = await classOwnedBy(classId, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
@@ -4732,16 +4718,16 @@ app.post('/api/teacher/classes/:id/task-points', auth('teacher'), asyncH(async (
   }
   const tps = await listClassTaskPoints(classId, null);
   res.json({ ok: true, taskPoints: tps });
-}));
+});
 
-app.delete('/api/teacher/task-points/:id', auth('teacher'), asyncH(async (req, res) => {
+app.delete('/api/teacher/task-points/:id', auth('teacher'), async (req, res) => {
   const tp = await q1('SELECT * FROM integration_task_point WHERE id=?', [Number(req.params.id)]);
   if (!tp) return res.status(404).json({ error: '任务点不存在' });
   const own = await classOwnedBy(tp.class_id, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
   await q('DELETE FROM integration_task_point WHERE id=?', [tp.id]);
   res.json({ ok: true });
-}));
+});
 
 function normalizeQuestions(raw) {
   if (!Array.isArray(raw) || raw.length < 1) return { error: '至少需要 1 道题' };
@@ -4757,16 +4743,16 @@ function normalizeQuestions(raw) {
 }
 
 // ---- 教师端：班级题库（v0.0.10） ----
-app.get('/api/teacher/classes/:id/questions', auth('teacher'), asyncH(async (req, res) => {
+app.get('/api/teacher/classes/:id/questions', auth('teacher'), async (req, res) => {
   const classId = Number(req.params.id);
   const own = await classOwnedBy(classId, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
   const rows = await q('SELECT * FROM integration_question WHERE class_id=? ORDER BY id DESC', [classId]);
   const questions = rows.map(mapQuestionBankRow);
   res.json({ questions, counts: questionTypeCounts(questions) });
-}));
+});
 
-app.post('/api/teacher/classes/:id/questions', auth('teacher'), asyncH(async (req, res) => {
+app.post('/api/teacher/classes/:id/questions', auth('teacher'), async (req, res) => {
   const classId = Number(req.params.id);
   const own = await classOwnedBy(classId, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
@@ -4782,9 +4768,9 @@ app.post('/api/teacher/classes/:id/questions', auth('teacher'), asyncH(async (re
   });
   const row = await q1('SELECT * FROM integration_question WHERE id=?', [r.insertId]);
   res.json({ ok: true, question: mapQuestionBankRow(row) });
-}));
+});
 
-app.put('/api/teacher/questions/:id', auth('teacher'), asyncH(async (req, res) => {
+app.put('/api/teacher/questions/:id', auth('teacher'), async (req, res) => {
   const qid = Number(req.params.id);
   const row = await q1('SELECT * FROM integration_question WHERE id=?', [qid]);
   if (!row) return res.status(404).json({ error: '题目不存在' });
@@ -4802,9 +4788,9 @@ app.put('/api/teacher/questions/:id', auth('teacher'), asyncH(async (req, res) =
   });
   const updated = await q1('SELECT * FROM integration_question WHERE id=?', [qid]);
   res.json({ ok: true, question: mapQuestionBankRow(updated) });
-}));
+});
 
-app.delete('/api/teacher/questions/:id', auth('teacher'), asyncH(async (req, res) => {
+app.delete('/api/teacher/questions/:id', auth('teacher'), async (req, res) => {
   const qid = Number(req.params.id);
   const row = await q1('SELECT * FROM integration_question WHERE id=?', [qid]);
   if (!row) return res.status(404).json({ error: '题目不存在' });
@@ -4816,9 +4802,9 @@ app.delete('/api/teacher/questions/:id', auth('teacher'), asyncH(async (req, res
     payload: { questionId: qid, stem: String(row.stem || '').slice(0, 60) },
   });
   res.json({ ok: true });
-}));
+});
 
-app.post('/api/teacher/classes/:id/quizzes', auth('teacher'), asyncH(async (req, res) => {
+app.post('/api/teacher/classes/:id/quizzes', auth('teacher'), async (req, res) => {
   const classId = Number(req.params.id);
   const own = await classOwnedBy(classId, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
@@ -4879,10 +4865,10 @@ app.post('/api/teacher/classes/:id/quizzes', auth('teacher'), asyncH(async (req,
   quiz.typeCounts = typeCounts;
   delete quiz.questions;
   res.json({ ok: true, quiz });
-}));
+});
 
 // v0.0.20 教师测验逐题分析：按每位学员最高分答卷统计每题正确率、选项分布与答错名单
-app.get('/api/teacher/quizzes/:id/analysis', auth('teacher'), asyncH(async (req, res) => {
+app.get('/api/teacher/quizzes/:id/analysis', auth('teacher'), async (req, res) => {
   const quizId = Number(req.params.id);
   const row = await q1(
     `SELECT q.*, c.name AS class_name, COALESCE(co.title, '') AS course_title
@@ -4946,9 +4932,9 @@ app.get('/api/teacher/quizzes/:id/analysis', auth('teacher'), asyncH(async (req,
     summary: { submittedCount, memberCount, attemptCount, avgScore, passCount },
     questions,
   });
-}));
+});
 
-app.post('/api/teacher/quizzes/:id/status', auth('teacher'), asyncH(async (req, res) => {
+app.post('/api/teacher/quizzes/:id/status', auth('teacher'), async (req, res) => {
   const quizId = Number(req.params.id);
   const row = await q1('SELECT * FROM integration_quiz WHERE id=?', [quizId]);
   if (!row) return res.status(404).json({ error: '测验不存在' });
@@ -4965,9 +4951,9 @@ app.post('/api/teacher/quizzes/:id/status', auth('teacher'), asyncH(async (req, 
   }
   await addEvent({ userId: req.user.uid, role: 'teacher', classId: row.class_id, courseId: row.course_id || null, eventType: status === 'closed' ? 'quiz_close' : 'quiz_reopen', payload: { quizId, title: row.title } });
   res.json({ ok: true, status });
-}));
+});
 
-app.delete('/api/teacher/quizzes/:id', auth('teacher'), asyncH(async (req, res) => {
+app.delete('/api/teacher/quizzes/:id', auth('teacher'), async (req, res) => {
   const quizId = Number(req.params.id);
   const row = await q1('SELECT * FROM integration_quiz WHERE id=?', [quizId]);
   if (!row) return res.status(404).json({ error: '测验不存在' });
@@ -4980,10 +4966,10 @@ app.delete('/api/teacher/quizzes/:id', auth('teacher'), asyncH(async (req, res) 
   await q("DELETE FROM integration_task_point WHERE class_id=? AND source='integration_quiz' AND source_id=?", [row.class_id, quizId]);
   await addEvent({ userId: req.user.uid, role: 'teacher', classId: row.class_id, eventType: 'quiz_delete', payload: { quizId, title: row.title } });
   res.json({ ok: true });
-}));
+});
 
 // ---- 教师端：正式考试（SurveyKing 引擎，v0.0.6） ----
-app.post('/api/teacher/classes/:id/exams', auth('teacher'), asyncH(async (req, res) => {
+app.post('/api/teacher/classes/:id/exams', auth('teacher'), async (req, res) => {
   const classId = Number(req.params.id);
   const own = await classOwnedBy(classId, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
@@ -5082,9 +5068,9 @@ app.post('/api/teacher/classes/:id/exams', auth('teacher'), asyncH(async (req, r
   const row = await getExamRow(examId);
   const tp = await q1("SELECT id FROM integration_task_point WHERE class_id=? AND source='integration_exam' AND source_id=? LIMIT 1", [classId, examId]);
   res.json({ ok: true, exam: mapExam(row, { taskPointId: tp ? tp.id : null, submittedCount: 0, passedCount: 0 }) });
-}));
+});
 
-app.get('/api/teacher/exams/:id', auth('teacher'), asyncH(async (req, res) => {
+app.get('/api/teacher/exams/:id', auth('teacher'), async (req, res) => {
   const row = await getExamRow(Number(req.params.id));
   if (!row) return res.status(404).json({ error: '考试不存在' });
   const own = await classOwnedBy(row.class_id, req.user.uid);
@@ -5121,10 +5107,10 @@ app.get('/api/teacher/exams/:id', auth('teacher'), asyncH(async (req, res) => {
     submissions,
     stats: { memberCount, ...summarizeExamAttempts(subRows) },
   });
-}));
+});
 
 // 教师人工阅卷：给某一次作答的简答题逐题打分，回写总分 / 及格 / 任务点（可重复改分）
-app.post('/api/teacher/exams/:id/grade', auth('teacher'), asyncH(async (req, res) => {
+app.post('/api/teacher/exams/:id/grade', auth('teacher'), async (req, res) => {
   const row = await getExamRow(Number(req.params.id));
   if (!row) return res.status(404).json({ error: '考试不存在' });
   const own = await classOwnedBy(row.class_id, req.user.uid);
@@ -5166,10 +5152,10 @@ app.post('/api/teacher/exams/:id/grade', auth('teacher'), asyncH(async (req, res
     payload: { examId: row.id, title: row.title, userId: subUserId, userName: u ? u.name : '', attemptId: Number(sub.id), attemptNo, objectiveScore, subjectiveScore, score, totalScore: Number(row.total_score || 0), passed },
   });
   res.json({ ok: true, attemptId: Number(sub.id), attemptNo, score, objectiveScore, subjectiveScore, totalScore: Number(row.total_score || 0), passed, detail });
-}));
+});
 
 // 导出成绩 CSV（全员：未交 / 待批改 / 已批改；多次作答取最高分，附作答次数与待批改次数）
-app.get('/api/teacher/exams/:id/export.csv', auth('teacher'), asyncH(async (req, res) => {
+app.get('/api/teacher/exams/:id/export.csv', auth('teacher'), async (req, res) => {
   const row = await getExamRow(Number(req.params.id));
   if (!row) return res.status(404).json({ error: '考试不存在' });
   const own = await classOwnedBy(row.class_id, req.user.uid);
@@ -5211,9 +5197,9 @@ app.get('/api/teacher/exams/:id/export.csv', auth('teacher'), asyncH(async (req,
   }
   const fn = `${row.title}-成绩.csv`;
   sendCsvDownload(res, `exam-${row.id}-scores.csv`, fn, rows);
-}));
+});
 
-app.get('/api/teacher/classes/:id/exams-summary.csv', auth('teacher'), asyncH(async (req, res) => {
+app.get('/api/teacher/classes/:id/exams-summary.csv', auth('teacher'), async (req, res) => {
   const classId = Number(req.params.id);
   const own = await classOwnedBy(classId, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
@@ -5256,9 +5242,9 @@ app.get('/api/teacher/classes/:id/exams-summary.csv', auth('teacher'), asyncH(as
   }
   const fn = `${own.cls.name}-考试成绩汇总.csv`;
   sendCsvDownload(res, `class-${classId}-exam-summary.csv`, fn, rows);
-}));
+});
 
-app.post('/api/teacher/exams/:id/publish', auth('teacher'), asyncH(async (req, res) => {
+app.post('/api/teacher/exams/:id/publish', auth('teacher'), async (req, res) => {
   const row = await getExamRow(Number(req.params.id));
   if (!row) return res.status(404).json({ error: '考试不存在' });
   const own = await classOwnedBy(row.class_id, req.user.uid);
@@ -5277,9 +5263,9 @@ app.post('/api/teacher/exams/:id/publish', auth('teacher'), asyncH(async (req, r
   await q("UPDATE integration_exam SET status='published' WHERE id=?", [row.id]);
   await addEvent({ userId: req.user.uid, role: 'teacher', classId: row.class_id, courseId: row.course_id || null, eventType: 'exam_publish', payload: { examId: row.id, title: row.title } });
   res.json({ ok: true, status: 'published' });
-}));
+});
 
-app.post('/api/teacher/exams/:id/close', auth('teacher'), asyncH(async (req, res) => {
+app.post('/api/teacher/exams/:id/close', auth('teacher'), async (req, res) => {
   const row = await getExamRow(Number(req.params.id));
   if (!row) return res.status(404).json({ error: '考试不存在' });
   const own = await classOwnedBy(row.class_id, req.user.uid);
@@ -5292,9 +5278,9 @@ app.post('/api/teacher/exams/:id/close', auth('teacher'), asyncH(async (req, res
   }
   await addEvent({ userId: req.user.uid, role: 'teacher', classId: row.class_id, courseId: row.course_id || null, eventType: 'exam_close', payload: { examId: row.id, title: row.title } });
   res.json({ ok: true, status: 'closed', engineSynced });
-}));
+});
 
-app.post('/api/teacher/exams/:id/reset', auth('teacher'), asyncH(async (req, res) => {
+app.post('/api/teacher/exams/:id/reset', auth('teacher'), async (req, res) => {
   const row = await getExamRow(Number(req.params.id));
   if (!row) return res.status(404).json({ error: '考试不存在' });
   const own = await classOwnedBy(row.class_id, req.user.uid);
@@ -5308,9 +5294,9 @@ app.post('/api/teacher/exams/:id/reset', auth('teacher'), asyncH(async (req, res
   const u = await q1('SELECT name FROM users WHERE id=?', [userId]);
   await addEvent({ userId: req.user.uid, role: 'teacher', classId: row.class_id, courseId: row.course_id || null, eventType: 'exam_reset', payload: { examId: row.id, title: row.title, userId, userName: u ? u.name : '' } });
   res.json({ ok: true });
-}));
+});
 
-app.delete('/api/teacher/exams/:id', auth('teacher'), asyncH(async (req, res) => {
+app.delete('/api/teacher/exams/:id', auth('teacher'), async (req, res) => {
   const row = await getExamRow(Number(req.params.id));
   if (!row) return res.status(404).json({ error: '考试不存在' });
   const own = await classOwnedBy(row.class_id, req.user.uid);
@@ -5326,10 +5312,10 @@ app.delete('/api/teacher/exams/:id', auth('teacher'), asyncH(async (req, res) =>
   await q('DELETE FROM integration_exam WHERE id=?', [row.id]);
   await addEvent({ userId: req.user.uid, role: 'teacher', classId: row.class_id, eventType: 'exam_delete', payload: { examId: row.id, title: row.title } });
   res.json({ ok: true, engineSynced });
-}));
+});
 
 // ---- 教师端：作业 / 课堂投票 / 主题讨论（v0.0.5） ----
-app.post('/api/teacher/classes/:id/homeworks', auth('teacher'), parseHomeworkFiles, asyncH(async (req, res) => {
+app.post('/api/teacher/classes/:id/homeworks', auth('teacher'), parseHomeworkFiles, async (req, res) => {
   const classId = Number(req.params.id);
   const own = await classOwnedBy(classId, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
@@ -5363,9 +5349,9 @@ app.post('/api/teacher/classes/:id/homeworks', auth('teacher'), parseHomeworkFil
   await addEvent({ userId: req.user.uid, role: 'teacher', classId, courseId, eventType: 'homework_create', payload: { homeworkId: hwId, title, passScore, deadline, attachmentCount: attachments.length } });
   const row = await q1('SELECT * FROM integration_homework WHERE id=?', [hwId]);
   res.json({ ok: true, homework: { ...mapHomework(row), attachments } });
-}));
+});
 
-app.post('/api/teacher/homeworks/:id/status', auth('teacher'), asyncH(async (req, res) => {
+app.post('/api/teacher/homeworks/:id/status', auth('teacher'), async (req, res) => {
   const hwId = Number(req.params.id);
   const row = await q1('SELECT * FROM integration_homework WHERE id=?', [hwId]);
   if (!row) return res.status(404).json({ error: '作业不存在' });
@@ -5376,9 +5362,9 @@ app.post('/api/teacher/homeworks/:id/status', auth('teacher'), asyncH(async (req
   await q('UPDATE integration_homework SET status=? WHERE id=?', [status, hwId]);
   await addEvent({ userId: req.user.uid, role: 'teacher', classId: row.class_id, courseId: row.course_id || null, eventType: status === 'closed' ? 'homework_close' : 'homework_reopen', payload: { homeworkId: hwId, title: row.title } });
   res.json({ ok: true, status });
-}));
+});
 
-app.post('/api/teacher/homeworks/:id/grade', auth('teacher'), asyncH(async (req, res) => {
+app.post('/api/teacher/homeworks/:id/grade', auth('teacher'), async (req, res) => {
   const hwId = Number(req.params.id);
   const row = await q1('SELECT * FROM integration_homework WHERE id=?', [hwId]);
   if (!row) return res.status(404).json({ error: '作业不存在' });
@@ -5394,9 +5380,9 @@ app.post('/api/teacher/homeworks/:id/grade', auth('teacher'), asyncH(async (req,
   await q('UPDATE integration_homework_submission SET score=?, comment=?, graded_at=NOW() WHERE homework_id=? AND user_id=?', [score, comment, hwId, userId]);
   await addEvent({ userId: req.user.uid, role: 'teacher', classId: row.class_id, courseId: row.course_id || null, eventType: 'homework_grade', payload: { homeworkId: hwId, title: row.title, userId, score, passed: score >= Number(row.pass_score) } });
   res.json({ ok: true, score, passed: score >= Number(row.pass_score) });
-}));
+});
 
-app.post('/api/teacher/homeworks/:id/grade-batch', auth('teacher'), asyncH(async (req, res) => {
+app.post('/api/teacher/homeworks/:id/grade-batch', auth('teacher'), async (req, res) => {
   const hwId = Number(req.params.id);
   const row = await q1('SELECT * FROM integration_homework WHERE id=?', [hwId]);
   if (!row) return res.status(404).json({ error: '作业不存在' });
@@ -5424,9 +5410,9 @@ app.post('/api/teacher/homeworks/:id/grade-batch', auth('teacher'), asyncH(async
     eventType: 'homework_grade_batch', payload: { homeworkId: hwId, title: row.title, count: userIds.length, score, passed, userIds },
   });
   res.json({ ok: true, count: userIds.length, score, passed });
-}));
+});
 
-app.get('/api/teacher/classes/:id/homeworks/export.csv', auth('teacher'), asyncH(async (req, res) => {
+app.get('/api/teacher/classes/:id/homeworks/export.csv', auth('teacher'), async (req, res) => {
   const classId = Number(req.params.id);
   const own = await classOwnedBy(classId, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
@@ -5456,9 +5442,9 @@ app.get('/api/teacher/classes/:id/homeworks/export.csv', auth('teacher'), asyncH
   }
   const fn = `${own.cls.name}-作业成绩汇总.csv`;
   sendCsvDownload(res, `class-${classId}-homework-scores.csv`, fn, rows);
-}));
+});
 
-app.delete('/api/teacher/homeworks/:id', auth('teacher'), asyncH(async (req, res) => {
+app.delete('/api/teacher/homeworks/:id', auth('teacher'), async (req, res) => {
   const hwId = Number(req.params.id);
   const row = await q1('SELECT * FROM integration_homework WHERE id=?', [hwId]);
   if (!row) return res.status(404).json({ error: '作业不存在' });
@@ -5472,9 +5458,9 @@ app.delete('/api/teacher/homeworks/:id', auth('teacher'), asyncH(async (req, res
   await deleteFileRecords(fileRows);
   await addEvent({ userId: req.user.uid, role: 'teacher', classId: row.class_id, eventType: 'homework_delete', payload: { homeworkId: hwId, title: row.title } });
   res.json({ ok: true });
-}));
+});
 
-app.post('/api/teacher/classes/:id/polls', auth('teacher'), asyncH(async (req, res) => {
+app.post('/api/teacher/classes/:id/polls', auth('teacher'), async (req, res) => {
   const classId = Number(req.params.id);
   const own = await classOwnedBy(classId, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
@@ -5489,9 +5475,9 @@ app.post('/api/teacher/classes/:id/polls', auth('teacher'), asyncH(async (req, r
   const pollId = r.insertId;
   await addEvent({ userId: req.user.uid, role: 'teacher', classId, eventType: 'poll_create', payload: { pollId, question, options: options.length, anonymous: !!anonymous } });
   res.json({ ok: true, poll: { id: pollId, classId, question, status: 'open', anonymous: !!anonymous, options: options.map((text) => ({ text, votes: 0, percent: 0 })), totalVotes: 0, myVote: null, myVoted: false } });
-}));
+});
 
-app.post('/api/teacher/polls/:id/status', auth('teacher'), asyncH(async (req, res) => {
+app.post('/api/teacher/polls/:id/status', auth('teacher'), async (req, res) => {
   const pollId = Number(req.params.id);
   const poll = await q1('SELECT * FROM integration_poll WHERE id=?', [pollId]);
   if (!poll) return res.status(404).json({ error: '投票不存在' });
@@ -5502,9 +5488,9 @@ app.post('/api/teacher/polls/:id/status', auth('teacher'), asyncH(async (req, re
   await q('UPDATE integration_poll SET status=? WHERE id=?', [status, pollId]);
   await addEvent({ userId: req.user.uid, role: 'teacher', classId: poll.class_id, eventType: status === 'closed' ? 'poll_close' : 'poll_reopen', payload: { pollId, question: poll.question } });
   res.json({ ok: true, status });
-}));
+});
 
-app.delete('/api/teacher/polls/:id', auth('teacher'), asyncH(async (req, res) => {
+app.delete('/api/teacher/polls/:id', auth('teacher'), async (req, res) => {
   const pollId = Number(req.params.id);
   const poll = await q1('SELECT * FROM integration_poll WHERE id=?', [pollId]);
   if (!poll) return res.status(404).json({ error: '投票不存在' });
@@ -5515,9 +5501,9 @@ app.delete('/api/teacher/polls/:id', auth('teacher'), asyncH(async (req, res) =>
   await q('DELETE FROM integration_poll WHERE id=?', [pollId]);
   await addEvent({ userId: req.user.uid, role: 'teacher', classId: poll.class_id, eventType: 'poll_delete', payload: { pollId, question: poll.question } });
   res.json({ ok: true });
-}));
+});
 
-app.post('/api/teacher/classes/:id/discussions', auth('teacher'), asyncH(async (req, res) => {
+app.post('/api/teacher/classes/:id/discussions', auth('teacher'), async (req, res) => {
   const classId = Number(req.params.id);
   const own = await classOwnedBy(classId, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
@@ -5527,15 +5513,15 @@ app.post('/api/teacher/classes/:id/discussions', auth('teacher'), asyncH(async (
   const r = await q('INSERT INTO integration_discussion (class_id, user_id, author_role, title, content) VALUES (?,?,?,?,?)', [classId, req.user.uid, 'teacher', title, content]);
   await addEvent({ userId: req.user.uid, role: 'teacher', classId, eventType: 'discussion_create', payload: { discussionId: r.insertId, title } });
   res.json({ ok: true, id: r.insertId });
-}));
+});
 
-app.get('/api/teacher/discussions/:id', auth('teacher'), asyncH(async (req, res) => {
+app.get('/api/teacher/discussions/:id', auth('teacher'), async (req, res) => {
   const r = await getDiscussionDetail(Number(req.params.id), 'teacher', req.user.uid);
   if (!r.ok) return res.status(r.status).json({ error: r.msg });
   res.json({ discussion: r.discussion });
-}));
+});
 
-app.post('/api/teacher/discussions/:id/reply', auth('teacher'), asyncH(async (req, res) => {
+app.post('/api/teacher/discussions/:id/reply', auth('teacher'), async (req, res) => {
   const discId = Number(req.params.id);
   const d = await q1('SELECT * FROM integration_discussion WHERE id=?', [discId]);
   if (!d) return res.status(404).json({ error: '讨论不存在' });
@@ -5546,9 +5532,9 @@ app.post('/api/teacher/discussions/:id/reply', auth('teacher'), asyncH(async (re
   const r = await q('INSERT INTO integration_discussion_reply (discussion_id, user_id, author_role, content) VALUES (?,?,?,?)', [discId, req.user.uid, 'teacher', content]);
   await addEvent({ userId: req.user.uid, role: 'teacher', classId: d.class_id, eventType: 'discussion_reply', payload: { discussionId: discId, title: d.title } });
   res.json({ ok: true, id: r.insertId });
-}));
+});
 
-app.post('/api/teacher/discussions/:id/like', auth('teacher'), asyncH(async (req, res) => {
+app.post('/api/teacher/discussions/:id/like', auth('teacher'), async (req, res) => {
   const uid = req.user.uid;
   const discId = Number(req.params.id);
   const d = await q1('SELECT * FROM integration_discussion WHERE id=?', [discId]);
@@ -5563,9 +5549,9 @@ app.post('/api/teacher/discussions/:id/like', auth('teacher'), asyncH(async (req
   }
   const cnt = await q1('SELECT COUNT(*) AS n FROM integration_discussion_like WHERE discussion_id=?', [discId]);
   res.json({ ok: true, liked: !ex, likeCount: Number(cnt?.n || 0) });
-}));
+});
 
-app.post('/api/teacher/discussions/:id/mark', auth('teacher'), asyncH(async (req, res) => {
+app.post('/api/teacher/discussions/:id/mark', auth('teacher'), async (req, res) => {
   const discId = Number(req.params.id);
   const d = await q1('SELECT * FROM integration_discussion WHERE id=?', [discId]);
   if (!d) return res.status(404).json({ error: '讨论不存在' });
@@ -5585,9 +5571,9 @@ app.post('/api/teacher/discussions/:id/mark', auth('teacher'), asyncH(async (req
     await addEvent({ userId: req.user.uid, role: 'teacher', classId: d.class_id, eventType: 'discussion_essence', payload: { discussionId: discId, title: d.title, essence: !!nextEssence } });
   }
   res.json({ ok: true, pinned: !!nextPinned, essence: !!nextEssence });
-}));
+});
 
-app.delete('/api/teacher/discussions/:id', auth('teacher'), asyncH(async (req, res) => {
+app.delete('/api/teacher/discussions/:id', auth('teacher'), async (req, res) => {
   const discId = Number(req.params.id);
   const d = await q1('SELECT * FROM integration_discussion WHERE id=?', [discId]);
   if (!d) return res.status(404).json({ error: '讨论不存在' });
@@ -5598,9 +5584,9 @@ app.delete('/api/teacher/discussions/:id', auth('teacher'), asyncH(async (req, r
   await q('DELETE FROM integration_discussion WHERE id=?', [discId]);
   await addEvent({ userId: req.user.uid, role: 'teacher', classId: d.class_id, eventType: 'discussion_delete', payload: { discussionId: discId, title: d.title } });
   res.json({ ok: true });
-}));
+});
 
-app.post('/api/teacher/classes/:id/signins', auth('teacher'), asyncH(async (req, res) => {
+app.post('/api/teacher/classes/:id/signins', auth('teacher'), async (req, res) => {
   const classId = Number(req.params.id);
   const own = await classOwnedBy(classId, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
@@ -5652,9 +5638,9 @@ app.post('/api/teacher/classes/:id/signins', auth('teacher'), asyncH(async (req,
       signinUrl: sUrl, qrDataUrl: sUrl ? await qrDataUrl(sUrl) : null,
     },
   });
-}));
+});
 
-app.post('/api/teacher/signins/:id/close', auth('teacher'), asyncH(async (req, res) => {
+app.post('/api/teacher/signins/:id/close', auth('teacher'), async (req, res) => {
   const s = await q1('SELECT * FROM integration_signin WHERE id=?', [Number(req.params.id)]);
   if (!s) return res.status(404).json({ error: '签到不存在' });
   const own = await classOwnedBy(s.class_id, req.user.uid);
@@ -5662,9 +5648,9 @@ app.post('/api/teacher/signins/:id/close', auth('teacher'), asyncH(async (req, r
   await q("UPDATE integration_signin SET status='closed', closed_at=NOW() WHERE id=?", [s.id]);
   await addEvent({ userId: req.user.uid, role: 'teacher', classId: s.class_id, eventType: 'signin_close', payload: { signinId: s.id, count: (await q1('SELECT COUNT(*) AS n FROM integration_signin_record WHERE signin_id=?', [s.id])).n } });
   res.json({ ok: true });
-}));
+});
 
-app.get('/api/teacher/signins/:id', auth('teacher'), asyncH(async (req, res) => {
+app.get('/api/teacher/signins/:id', auth('teacher'), async (req, res) => {
   const s = await q1('SELECT * FROM integration_signin WHERE id=?', [Number(req.params.id)]);
   if (!s) return res.status(404).json({ error: '签到不存在' });
   const own = await classOwnedBy(s.class_id, req.user.uid);
@@ -5685,9 +5671,9 @@ app.get('/api/teacher/signins/:id', auth('teacher'), asyncH(async (req, res) => 
       signedCount: records.length,
     },
   });
-}));
+});
 
-app.post('/api/teacher/classes/:id/pick', auth('teacher'), asyncH(async (req, res) => {
+app.post('/api/teacher/classes/:id/pick', auth('teacher'), async (req, res) => {
   const classId = Number(req.params.id);
   const own = await classOwnedBy(classId, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
@@ -5697,10 +5683,10 @@ app.post('/api/teacher/classes/:id/pick', auth('teacher'), asyncH(async (req, re
   const shuffled = [...members].sort(() => Math.random() - 0.5).slice(0, Math.min(count, members.length));
   await addEvent({ userId: req.user.uid, role: 'teacher', classId, eventType: 'random_pick', payload: { picked: shuffled.map((p) => p.name) } });
   res.json({ picked: shuffled });
-}));
+});
 
 // v0.0.9：随机分组（按组数或每组人数，Fisher–Yates 洗牌后轮流分配，组间人数差不超过 1）
-app.post('/api/teacher/classes/:id/groups', auth('teacher'), asyncH(async (req, res) => {
+app.post('/api/teacher/classes/:id/groups', auth('teacher'), async (req, res) => {
   const classId = Number(req.params.id);
   const own = await classOwnedBy(classId, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
@@ -5738,9 +5724,9 @@ app.post('/api/teacher/classes/:id/groups', auth('teacher'), asyncH(async (req, 
   const row = await q1('SELECT * FROM integration_group_set WHERE id=?', [r.insertId]);
   await addEvent({ userId: req.user.uid, role: 'teacher', classId, eventType: 'group_create', payload: { setId: r.insertId, title, groupCount, memberCount: members.length, mode } });
   res.json({ ok: true, groupSet: groupSetShape(row) });
-}));
+});
 
-app.delete('/api/teacher/group-sets/:id', auth('teacher'), asyncH(async (req, res) => {
+app.delete('/api/teacher/group-sets/:id', auth('teacher'), async (req, res) => {
   const row = await q1('SELECT * FROM integration_group_set WHERE id=?', [Number(req.params.id)]);
   if (!row) return res.status(404).json({ error: '分组记录不存在' });
   const own = await classOwnedBy(row.class_id, req.user.uid);
@@ -5748,15 +5734,15 @@ app.delete('/api/teacher/group-sets/:id', auth('teacher'), asyncH(async (req, re
   await q('DELETE FROM integration_group_set WHERE id=?', [row.id]);
   await addEvent({ userId: req.user.uid, role: 'teacher', classId: row.class_id, eventType: 'group_delete', payload: { setId: row.id, groupCount: row.group_count } });
   res.json({ ok: true });
-}));
+});
 
-app.get('/api/teacher/events', auth('teacher'), asyncH(async (req, res) => {
+app.get('/api/teacher/events', auth('teacher'), async (req, res) => {
   const limit = Math.min(100, Number(req.query.limit || 30));
   res.json({ events: await recentEvents({ limit }) });
-}));
+});
 
 // ---- 课堂抢答（v0.0.8） ----
-app.post('/api/teacher/classes/:id/rush', auth('teacher'), asyncH(async (req, res) => {
+app.post('/api/teacher/classes/:id/rush', auth('teacher'), async (req, res) => {
   const classId = Number(req.params.id);
   const own = await classOwnedBy(classId, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
@@ -5766,17 +5752,17 @@ app.post('/api/teacher/classes/:id/rush', auth('teacher'), asyncH(async (req, re
   const r = await q('INSERT INTO integration_rush (class_id, teacher_id, question) VALUES (?,?,?)', [classId, req.user.uid, question]);
   await addEvent({ userId: req.user.uid, role: 'teacher', classId, eventType: 'rush_create', payload: { rushId: r.insertId, question } });
   res.json({ ok: true, id: r.insertId, rush: await getRushDetail(r.insertId) });
-}));
+});
 
-app.get('/api/teacher/rush/:id', auth('teacher'), asyncH(async (req, res) => {
+app.get('/api/teacher/rush/:id', auth('teacher'), async (req, res) => {
   const rush = await getRushDetail(Number(req.params.id));
   if (!rush) return res.status(404).json({ error: '抢答不存在' });
   const own = await classOwnedBy(rush.classId, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
   res.json({ rush });
-}));
+});
 
-app.post('/api/teacher/rush/:id/close', auth('teacher'), asyncH(async (req, res) => {
+app.post('/api/teacher/rush/:id/close', auth('teacher'), async (req, res) => {
   const rushId = Number(req.params.id);
   const rush = await getRushDetail(rushId);
   if (!rush) return res.status(404).json({ error: '抢答不存在' });
@@ -5787,9 +5773,9 @@ app.post('/api/teacher/rush/:id/close', auth('teacher'), asyncH(async (req, res)
     await addEvent({ userId: req.user.uid, role: 'teacher', classId: rush.classId, eventType: 'rush_close', payload: { rushId, question: rush.question } });
   }
   res.json({ ok: true, rush: await getRushDetail(rushId) });
-}));
+});
 
-app.delete('/api/teacher/rush/:id', auth('teacher'), asyncH(async (req, res) => {
+app.delete('/api/teacher/rush/:id', auth('teacher'), async (req, res) => {
   const rushId = Number(req.params.id);
   const rush = await getRushDetail(rushId);
   if (!rush) return res.status(404).json({ error: '抢答不存在' });
@@ -5799,10 +5785,10 @@ app.delete('/api/teacher/rush/:id', auth('teacher'), asyncH(async (req, res) => 
   await q('DELETE FROM integration_rush WHERE id=?', [rushId]);
   await addEvent({ userId: req.user.uid, role: 'teacher', classId: rush.classId, eventType: 'rush_delete', payload: { rushId, question: rush.question } });
   res.json({ ok: true });
-}));
+});
 
 // ---- 课堂投屏只读端（v0.0.8，凭班级码只读访问） ----
-app.get('/api/screen/:classId', asyncH(async (req, res) => {
+app.get('/api/screen/:classId', async (req, res) => {
   const classId = Number(req.params.classId);
   const key = String(req.query.key || '').trim().toUpperCase();
   const cls = await q1(
@@ -5848,7 +5834,7 @@ app.get('/api/screen/:classId', asyncH(async (req, res) => {
     signin, rush, poll, quiz,
     discussions: await listDiscussions(classId, 4, 'student', 0),
   });
-}));
+});
 
 // ---------------------------------------------------------------------------
 // v0.0.13 学习不通 AI 助手（v0.0.15 对接 StudyFlow 轻量学习引擎 + 平台实时学情）
@@ -7119,10 +7105,10 @@ async function getAiConversationOut(id, user) {
       WHERE c.id=? AND c.user_role=? AND c.user_id=?`, [Number(id), user.role, user.uid]);
 }
 
-app.get('/api/assistant/status', auth(), asyncH(async (req, res) => {
+app.get('/api/assistant/status', auth(), async (req, res) => {
   const st = await getAiEngineStatus(true);
   res.json({ assistant: { name: ASSISTANT_NAME, engine: 'StudyFlow', ...st } });
-}));
+});
 
 // ---- v0.11.0 AI 学习导师：教师按班级配置、学员按知识图谱与掌握情况逐步带学 ----
 function tutorConfigOut(config, extra = {}) {
@@ -7135,7 +7121,7 @@ function tutorConfigOut(config, extra = {}) {
   };
 }
 
-app.get('/api/assistant/tutor', auth(), asyncH(async (req, res) => {
+app.get('/api/assistant/tutor', auth(), async (req, res) => {
   const user = req.user;
   const focusNode = typeof req.query.node === 'string' ? req.query.node.slice(0, 32) : null;
   if (user.role === 'teacher') {
@@ -7167,9 +7153,9 @@ app.get('/api/assistant/tutor', auth(), asyncH(async (req, res) => {
     starters: buildStarterQuestions(scope.snapshot, scope.config, focus),
     updatedAt: scope.progressUpdatedAt || null,
   });
-}));
+});
 
-app.get('/api/teacher/classes/:id/ai-config', auth('teacher'), asyncH(async (req, res) => {
+app.get('/api/teacher/classes/:id/ai-config', auth('teacher'), async (req, res) => {
   const classId = Number(req.params.id);
   const own = await classOwnedBy(classId, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
@@ -7182,9 +7168,9 @@ app.get('/api/teacher/classes/:id/ai-config', auth('teacher'), asyncH(async (req
     guidanceModes: Object.entries(GUIDANCE_MODES).map(([id, v]) => ({ id, ...v })),
     defaults: tutorConfigOut(normalizeTutorConfig({})),
   });
-}));
+});
 
-app.put('/api/teacher/classes/:id/ai-config', auth('teacher'), asyncH(async (req, res) => {
+app.put('/api/teacher/classes/:id/ai-config', auth('teacher'), async (req, res) => {
   const classId = Number(req.params.id);
   const own = await classOwnedBy(classId, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
@@ -7210,9 +7196,9 @@ app.put('/api/teacher/classes/:id/ai-config', auth('teacher'), asyncH(async (req
     courseOptions: courseOptions(),
     guidanceModes: Object.entries(GUIDANCE_MODES).map(([id, v]) => ({ id, ...v })),
   });
-}));
+});
 
-app.get('/api/assistant/conversations', auth(), asyncH(async (req, res) => {
+app.get('/api/assistant/conversations', auth(), async (req, res) => {
   const rows = await q(
     `SELECT c.*, cl.name AS class_name,
             (SELECT COUNT(*) FROM integration_ai_message m WHERE m.conversation_id=c.id) AS message_count
@@ -7220,9 +7206,9 @@ app.get('/api/assistant/conversations', auth(), asyncH(async (req, res) => {
       WHERE c.user_role=? AND c.user_id=? ORDER BY c.updated_at DESC, c.id DESC LIMIT 30`,
     [req.user.role, req.user.uid]);
   res.json({ conversations: rows.map(mapAiConversation) });
-}));
+});
 
-app.post('/api/assistant/conversations', auth(), asyncH(async (req, res) => {
+app.post('/api/assistant/conversations', auth(), async (req, res) => {
   const cls = await resolveAssistantClass(req.user, req.body?.classId);
   const title = ctxText(req.body?.title, 120) || '新的对话';
   const r = await q(
@@ -7230,9 +7216,9 @@ app.post('/api/assistant/conversations', auth(), asyncH(async (req, res) => {
     [req.user.uid, req.user.role, title, cls ? cls.id : null]);
   const out = await getAiConversationOut(r.insertId, req.user);
   res.json({ conversation: mapAiConversation(out) });
-}));
+});
 
-app.get('/api/assistant/conversations/:id', auth(), asyncH(async (req, res) => {
+app.get('/api/assistant/conversations/:id', auth(), async (req, res) => {
   const out = await getAiConversationOut(req.params.id, req.user);
   if (!out) return res.status(404).json({ error: '对话不存在或已删除' });
   const messages = await q(
@@ -7254,9 +7240,9 @@ app.get('/api/assistant/conversations/:id', auth(), asyncH(async (req, res) => {
       return { id: m.id, role: m.role, content: m.content, meta, createdAt: m.created_at };
     }),
   });
-}));
+});
 
-app.patch('/api/assistant/conversations/:id', auth(), asyncH(async (req, res) => {
+app.patch('/api/assistant/conversations/:id', auth(), async (req, res) => {
   const conv = await getOwnedAiConversation(req.params.id, req.user);
   if (!conv) return res.status(404).json({ error: '对话不存在或已删除' });
   const title = req.body?.title !== undefined ? ctxText(req.body.title, 120) : conv.title;
@@ -7269,19 +7255,19 @@ app.patch('/api/assistant/conversations/:id', auth(), asyncH(async (req, res) =>
   await q('UPDATE integration_ai_conversation SET title=?, class_id=?, updated_at=NOW() WHERE id=?', [title, classId, conv.id]);
   const out = await getAiConversationOut(conv.id, req.user);
   res.json({ conversation: mapAiConversation(out) });
-}));
+});
 
-app.delete('/api/assistant/conversations/:id', auth(), asyncH(async (req, res) => {
+app.delete('/api/assistant/conversations/:id', auth(), async (req, res) => {
   const conv = await getOwnedAiConversation(req.params.id, req.user);
   if (!conv) return res.status(404).json({ error: '对话不存在或已删除' });
   await q('DELETE FROM integration_ai_action WHERE conversation_id=?', [conv.id]);
   await q('DELETE FROM integration_ai_message WHERE conversation_id=?', [conv.id]);
   await q('DELETE FROM integration_ai_conversation WHERE id=?', [conv.id]);
   res.json({ ok: true });
-}));
+});
 
 // 教师动作提案：确认执行 / 取消（v0.0.16，必须二次确认）
-app.post('/api/assistant/actions/:id/confirm', auth('teacher'), asyncH(async (req, res) => {
+app.post('/api/assistant/actions/:id/confirm', auth('teacher'), async (req, res) => {
   const uid = req.user.uid;
   const row = await loadAiActionRow(req.params.id);
   if (!row || row.user_role !== 'teacher' || Number(row.user_id) !== Number(uid)) {
@@ -7308,9 +7294,9 @@ app.post('/api/assistant/actions/:id/confirm', auth('teacher'), asyncH(async (re
     await q("UPDATE integration_ai_action SET status='pending' WHERE id=? AND status='executing'", [row.id]).catch(() => {});
     throw e;
   }
-}));
+});
 
-app.post('/api/assistant/actions/:id/cancel', auth('teacher'), asyncH(async (req, res) => {
+app.post('/api/assistant/actions/:id/cancel', auth('teacher'), async (req, res) => {
   const row = await loadAiActionRow(req.params.id);
   if (!row || row.user_role !== 'teacher' || Number(row.user_id) !== Number(req.user.uid)) {
     return res.status(404).json({ error: '动作提案不存在或已删除' });
@@ -7325,10 +7311,10 @@ app.post('/api/assistant/actions/:id/cancel', auth('teacher'), asyncH(async (req
   if (Number(r.affectedRows || 0) !== 1) return res.status(409).json({ error: '这个动作状态已改变，请刷新后再看' });
   const action = await getAiActionOut(row.id);
   res.json({ ok: true, action });
-}));
+});
 
 // 发送消息：SSE 流式代理到 StudyFlow 引擎，并把助手回复落库。
-app.post('/api/assistant/conversations/:id/messages', auth(), asyncH(async (req, res) => {
+app.post('/api/assistant/conversations/:id/messages', auth(), async (req, res) => {
   const user = req.user;
   const conv = await getOwnedAiConversation(req.params.id, user);
   if (!conv) return res.status(404).json({ error: '对话不存在或已删除' });
@@ -7459,7 +7445,7 @@ app.post('/api/assistant/conversations/:id/messages', auth(), asyncH(async (req,
     }
   }
   if (!res.writableEnded) res.end();
-}));
+});
 
 // ---- 静态前端（仅支持全新的 hash 路由入口 /）----
 app.use('/api', (req, res) => res.status(404).json({ error: '接口不存在' }));

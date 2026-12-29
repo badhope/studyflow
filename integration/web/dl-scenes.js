@@ -3,6 +3,7 @@
      注意力光束 / 训练循环 / 混淆矩阵与阈值
    - 本地 Three.js r160，无外部依赖；拖动旋转、暂停/播放、重置视角；WebGL 不可用时由页面下方 2D 实验室兜底
    - 统一导出 mountDeepLearningScene(container, idx) / disposeDeepScenes() */
+import { seededRandom } from './rand.js';
 
 export const DL_SCENES = [
   {
@@ -50,6 +51,7 @@ export const DL_SCENES = [
 ];
 
 let threePromise = null;
+let orbitControlsPromise = null;
 const activeInstances = new Set();
 
 function loadThree() {
@@ -57,6 +59,15 @@ function loadThree() {
     threePromise = import('./vendor/three.module.min.js').catch((e) => { threePromise = null; throw e; });
   }
   return threePromise;
+}
+
+function loadOrbitControls() {
+  if (!orbitControlsPromise) {
+    orbitControlsPromise = import('./vendor/three-orbit-controls.js')
+      .then((m) => m.OrbitControls)
+      .catch((e) => { orbitControlsPromise = null; throw e; });
+  }
+  return orbitControlsPromise;
 }
 
 export function disposeDeepScenes() {
@@ -74,10 +85,6 @@ function webglAvailable() {
 }
 
 function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
-function makeRnd(seed) {
-  let s = seed >>> 0;
-  return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
-}
 
 function makeGlowTexture(THREE) {
   const cv = document.createElement('canvas');
@@ -105,8 +112,10 @@ export async function mountDeepLearningScene(container, idx = 0) {
     container.innerHTML = '<div class="dl-3d-fallback-msg">当前设备不支持 WebGL，3D 动态剧场已收起；下方 2D 交互实验仍可正常使用。</div>';
     return { ok: false, dispose() {} };
   }
-  let THREE;
-  try { THREE = await loadThree(); } catch {
+  let THREE, OrbitControls;
+  try {
+    [THREE, OrbitControls] = await Promise.all([loadThree(), loadOrbitControls()]);
+  } catch {
     container.classList.add('dl-3d-failed');
     container.innerHTML = '<div class="dl-3d-fallback-msg">3D 动态引擎加载失败；下方 2D 交互实验仍可正常使用。</div>';
     return { ok: false, dispose() {} };
@@ -165,7 +174,7 @@ export async function mountDeepLearningScene(container, idx = 0) {
   const rim = new THREE.DirectionalLight(0x74c7e6, 0.9); rim.position.set(-6, -1, -4); scene.add(rim);
   const point = new THREE.PointLight(meta.accent, 1.35, 22, 2); point.position.set(0, 0.6, 3.2); scene.add(point);
   {
-    const rnd = makeRnd(1300 + idx * 77);
+    const rnd = seededRandom(1300 + idx * 77);
     const N = 170;
     const pos = new Float32Array(N * 3);
     for (let i = 0; i < N; i++) {
@@ -297,7 +306,7 @@ export async function mountDeepLearningScene(container, idx = 0) {
     for (let li = 0; li < layerPts.length - 1; li++) {
       for (const a of layerPts[li]) for (const b of layerPts[li + 1]) links.push({ a: a.node.position, b: b.node.position, li });
     }
-    const rnd = makeRnd(77);
+    const rnd = seededRandom(77);
     const pulses = Array.from({ length: 16 }, (_, i) => {
       const lk = links[Math.floor(rnd() * links.length)];
       const p = glow(0xa8fff0, 0.5, 0.95);
@@ -361,7 +370,7 @@ export async function mountDeepLearningScene(container, idx = 0) {
       ]));
     }
     const pulses = [];
-    const rnd = makeRnd(301);
+    const rnd = seededRandom(301);
     for (let i = 0; i < 12; i++) {
       const fwd = i < 7;
       const curve = (fwd ? fwdCurves : backCurves)[Math.floor(rnd() * 4)];
@@ -463,7 +472,7 @@ export async function mountDeepLearningScene(container, idx = 0) {
   }
 
   function buildCnn() {
-    const rnd = makeRnd(88);
+    const rnd = seededRandom(88);
     const cell = 0.4, gap = 0.455;
     const input = [];
     const vals = [];
@@ -692,7 +701,7 @@ export async function mountDeepLearningScene(container, idx = 0) {
   }
 
   function buildError() {
-    const rnd = makeRnd(1907);
+    const rnd = seededRandom(1907);
     const samples = [];
     for (let i = 0; i < 44; i++) {
       const pos = i % 2 === 0;
@@ -782,12 +791,29 @@ export async function mountDeepLearningScene(container, idx = 0) {
     return { ok: false, dispose() {} };
   }
 
-  // ---------- 视角与交互 ----------
-  let targetYaw = 0.12, targetPitch = 0.02;
-  let dragging = false, dragOrigin = null, moveAmount = 0;
-  let pointerId = null;
-  const startYaw = 0.12, startPitch = 0.02;
+  // ---------- 视角与交互：Three.js 官方 OrbitControls ----------
+  const START_YAW = 0.12, START_PITCH = 0.12;
+  const orbitTarget = new THREE.Vector3(0, -0.06, 0);
+  let orbit = null;
 
+  function orbitState() {
+    if (!orbit) return { yaw: START_YAW, pitch: START_PITCH };
+    return {
+      yaw: -orbit.getAzimuthalAngle(),
+      pitch: Math.PI / 2 - orbit.getPolarAngle(),
+    };
+  }
+  function setOrbitView(yaw, pitch) {
+    const r = baseDistance;
+    const phi = clamp(Math.PI / 2 - pitch, Math.PI / 2 - 0.42, Math.PI / 2 + 0.32);
+    const theta = -yaw;
+    camera.position.set(
+      r * Math.sin(phi) * Math.sin(theta),
+      orbitTarget.y + r * Math.cos(phi),
+      r * Math.sin(phi) * Math.cos(theta),
+    );
+    camera.lookAt(orbitTarget);
+  }
   function resize() {
     if (disposed) return;
     const w = Math.max(1, container.clientWidth), h = Math.max(1, container.clientHeight);
@@ -799,8 +825,14 @@ export async function mountDeepLearningScene(container, idx = 0) {
     camera.updateProjectionMatrix();
     const asp = w / h;
     baseDistance = asp >= 1.8 ? 7.55 : asp >= 1.3 ? 8.3 : 10.1;
-    camera.position.set(0, 1.15, baseDistance);
-    camera.lookAt(0, -0.06, 0);
+    if (orbit) {
+      const st = orbitState();
+      const prevDamping = orbit.enableDamping;
+      orbit.enableDamping = false;
+      setOrbitView(st.yaw, st.pitch);
+      orbit.update();
+      orbit.enableDamping = prevDamping;
+    }
   }
   resize();
   const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
@@ -815,27 +847,23 @@ export async function mountDeepLearningScene(container, idx = 0) {
   }
   window.addEventListener('resize', resize);
 
-  function onPointerDown(ev) {
-    if (ev.button != null && ev.button !== 0) return;
-    try { canvas.setPointerCapture?.(ev.pointerId); } catch { /* synthetic pointer */ }
-    pointerId = ev.pointerId;
-    dragging = true;
-    moveAmount = 0;
-    dragOrigin = { x: ev.clientX, y: ev.clientY, yaw: targetYaw, pitch: targetPitch };
-    canvas.style.cursor = 'grabbing';
-  }
-  function onPointerMove(ev) {
-    if (!dragging || ev.pointerId !== pointerId || !dragOrigin) return;
-    const dx = ev.clientX - dragOrigin.x, dy = ev.clientY - dragOrigin.y;
-    moveAmount = Math.max(moveAmount, Math.hypot(dx, dy));
-    targetYaw = dragOrigin.yaw + dx * 0.006;
-    targetPitch = clamp(dragOrigin.pitch + dy * 0.0035, -0.32, 0.42);
-  }
-  function onPointerUp(ev) {
-    if (ev.pointerId !== pointerId) return;
-    dragging = false; dragOrigin = null; pointerId = null;
-    canvas.style.cursor = 'grab';
-  }
+  orbit = new OrbitControls(camera, canvas);
+  orbit.enableDamping = true;
+  orbit.dampingFactor = 0.085;
+  orbit.enablePan = false;
+  orbit.enableZoom = false;
+  orbit.rotateSpeed = 0.65;
+  orbit.autoRotate = playing;
+  orbit.autoRotateSpeed = (meta.spin || 0.03) / (2 * Math.PI / 60);
+  orbit.minPolarAngle = Math.PI / 2 - 0.42;
+  orbit.maxPolarAngle = Math.PI / 2 + 0.32;
+  orbit.target.copy(orbitTarget);
+  setOrbitView(START_YAW, START_PITCH);
+  orbit.update();
+  orbit.saveState();
+  // 保留移动端页面纵向滚动：横向拖动仍由 OrbitControls 旋转，纵向手势交还浏览器
+  canvas.style.touchAction = 'pan-y';
+
   const onControlClick = (ev) => {
     const btn = ev.target.closest('[data-dl3d-act]');
     if (!btn) return;
@@ -844,14 +872,14 @@ export async function mountDeepLearningScene(container, idx = 0) {
       playing = !playing;
       playBtn.textContent = playing ? '暂停' : '播放';
       playBtn.classList.toggle('is-paused', !playing);
+      orbit.autoRotate = playing;
     } else if (act === 'reset') {
-      targetYaw = startYaw; targetPitch = startPitch;
+      orbit.enableDamping = false;
+      setOrbitView(START_YAW, START_PITCH);
+      orbit.update();
+      orbit.enableDamping = true;
     }
   };
-  canvas.addEventListener('pointerdown', onPointerDown);
-  canvas.addEventListener('pointermove', onPointerMove);
-  canvas.addEventListener('pointerup', onPointerUp);
-  canvas.addEventListener('pointercancel', onPointerUp);
   controls.addEventListener('click', onControlClick);
 
   // ---------- 动画循环 ----------
@@ -859,18 +887,15 @@ export async function mountDeepLearningScene(container, idx = 0) {
     if (disposed) return;
     raf = requestAnimationFrame(animate);
     if (document.hidden || !onScreen) { lastTime = now; return; }
-    const dt = Math.min(0.05, (now - lastTime) / 1000 || 0.016);
+    const dt = Math.max(0, Math.min(0.05, (now - lastTime) / 1000 || 0.016));
     lastTime = now;
     if (playing) elapsed += dt;
-    if (playing && !dragging) targetYaw += dt * (meta.spin || 0.03);
-    root.rotation.y += (targetYaw - root.rotation.y) * Math.min(1, dt * 4.2);
-    root.rotation.x += (targetPitch - root.rotation.x) * Math.min(1, dt * 4.2);
+    orbit.autoRotate = playing;
+    orbit.update(dt);
     try { impl.update(elapsed, dt); } catch { /* keep scene alive */ }
     renderer.render(scene, camera);
     updateAnchors();
   }
-  root.rotation.y = startYaw;
-  root.rotation.x = startPitch;
   impl.update(0, 0);
   renderer.render(scene, camera);
   updateAnchors();
@@ -880,9 +905,9 @@ export async function mountDeepLearningScene(container, idx = 0) {
   const inst = {
     ok: true,
     canvas,
-    getState: () => ({ playing, elapsed, yaw: root.rotation.y, pitch: root.rotation.x, idx }),
-    play: () => { if (!playing) { playing = true; playBtn.textContent = '暂停'; playBtn.classList.remove('is-paused'); } },
-    pause: () => { if (playing) { playing = false; playBtn.textContent = '播放'; playBtn.classList.add('is-paused'); } },
+    getState: () => ({ playing, elapsed, ...orbitState(), idx }),
+    play: () => { if (!playing) { playing = true; if (orbit) orbit.autoRotate = true; playBtn.textContent = '暂停'; playBtn.classList.remove('is-paused'); } },
+    pause: () => { if (playing) { playing = false; if (orbit) orbit.autoRotate = false; playBtn.textContent = '播放'; playBtn.classList.add('is-paused'); } },
     dispose() {
       if (disposed) return;
       disposed = true;
@@ -891,10 +916,7 @@ export async function mountDeepLearningScene(container, idx = 0) {
       try { ro?.disconnect(); } catch { /* ignore */ }
       try { screenObserver?.disconnect(); } catch { /* ignore */ }
       window.removeEventListener('resize', resize);
-      canvas.removeEventListener('pointerdown', onPointerDown);
-      canvas.removeEventListener('pointermove', onPointerMove);
-      canvas.removeEventListener('pointerup', onPointerUp);
-      canvas.removeEventListener('pointercancel', onPointerUp);
+      orbit?.dispose();
       controls.removeEventListener('click', onControlClick);
       scene.traverse((obj) => {
         if (obj.geometry) { try { obj.geometry.dispose(); } catch { /* ignore */ } }
