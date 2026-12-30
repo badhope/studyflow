@@ -5,16 +5,41 @@
 
 import { tinyCnnForward, TINY_CLASSES } from './dl-cnn.js';
 import { ATTENTION_TOKENS, ATTENTION_STEPS, attentionForward, transformerForward, nextWordDistribution, TRANSFORMER_STEPS, attentionMatrix, autoregressiveSample } from './dl-attention.js';
+import { EXTRA_LAB_SETUPS } from './dl-extra-labs.js';
 
-export const DL_LABS = [
-  { key: 'neuron', title: '神经元与激活函数', short: '拖动输入 · 切换激活 · 看前向传播', hint: '拖动两个输入，切换 ReLU / Sigmoid / Tanh，观察隐藏层与输出概率如何跟着变。' },
-  { key: 'backprop', title: '损失函数与反向传播', short: '拖动 logit · 看损失曲线 · 走一步梯度下降', hint: '改变 logit 和真实标签，看交叉熵损失与梯度如何变化，再点一次「反向传播一步」。' },
-  { key: 'optimizer', title: '优化器对比实验室', short: 'SGD / Momentum / Adam 同一山谷同时跑', hint: '在狭长损失山谷里同时观察 SGD、Momentum 与 Adam 的轨迹和当前损失。' },
-  { key: 'cnn', title: 'CNN 卷积实验室', short: '画输入 · 选卷积核 · 看输出特征图', hint: '在 7×7 输入网格上涂画，切换卷积核、步幅与补零，看输出特征图和卷积窗口扫描。' },
-  { key: 'attention', title: '注意力热力图', short: '点一个词 · 看注意力弧线 · 切因果掩码', hint: '点击句子里的词作为 query，看它把注意力分给了哪些词；打开因果掩码只看前文。' },
-  { key: 'training', title: '训练循环模拟器', short: '调学习率 / 批量 · 看损失曲线 · 四步循环', hint: '调整学习率和 batch size，点「开始训练」，观察训练 / 验证损失和四步训练循环。' },
-  { key: 'error', title: '混淆矩阵与阈值', short: '拖阈值 · 看精确率召回率 F1 怎么变', hint: '拖动分类阈值，看假阳性与假阴性如何变化，再让系统找出最佳 F1 阈值。' },
+export const DL_LAB_GROUPS = [
+  [
+    { key: 'neuron', title: '神经元与激活函数', short: '拖动输入 · 切换激活 · 看前向传播', hint: '拖动两个输入，切换 ReLU / Sigmoid / Tanh，观察隐藏层与输出概率如何跟着变。' },
+  ],
+  [
+    { key: 'backprop', title: '损失函数与反向传播', short: '拖动 logit · 看损失曲线 · 走一步梯度下降', hint: '改变 logit 和真实标签，看交叉熵损失与梯度如何变化，再点一次「反向传播一步」。' },
+  ],
+  [
+    { key: 'optimizer', title: '优化器对比实验室', short: 'SGD / Momentum / Adam 同一山谷同时跑', hint: '在狭长损失山谷里同时观察 SGD、Momentum 与 Adam 的轨迹和当前损失。' },
+    { key: 'regularization', title: '过拟合与正则化实验室', short: '调阶数 / λ / 噪声 · 看决策边界与验证曲线', hint: '改变模型复杂度和 L2 正则强度，看训练与验证损失的差距如何变化；验证集变差就是过拟合信号。' },
+    { key: 'realtf', title: 'TensorFlow.js 真实小模型', short: '浏览器内实时训练 2D 分类 · 看决策边界变化', hint: '这不是预置动画：用 TensorFlow.js 在浏览器里真实训练一个两层 MLP（Adam + 二元交叉熵），观察背景决策边界和 loss 随 epoch 变化。' },
+  ],
+  [
+    { key: 'cnn', title: 'CNN 卷积实验室', short: '画输入 · 选卷积核 · 看输出特征图', hint: '在 7×7 输入网格上涂画，切换卷积核、步幅与补零，看输出特征图和卷积窗口扫描。' },
+  ],
+  [
+    { key: 'attention', title: '注意力热力图', short: '点一个词 · 看注意力弧线 · 切因果掩码', hint: '点击句子里的词作为 query，看它把注意力分给了哪些词；打开因果掩码只看前文。' },
+    { key: 'rnn', title: 'RNN / LSTM / GRU 序列建模', short: '按时间步展开 · 看门控与梯度流', hint: '切换 RNN、LSTM、GRU，点不同时间步看隐藏状态与门控；对比 5 / 10 / 20 步的梯度流，直观看梯度消失。' },
+    { key: 'embedding', title: 'Embedding 与位置编码', short: '看词向量 + 位置编码如何相加', hint: '词嵌入负责「是什么」，位置编码负责「在哪里」；点不同词看相加后的输入向量如何变化。' },
+  ],
+  [
+    { key: 'training', title: '训练循环模拟器', short: '调学习率 / 批量 · 看损失曲线 · 四步循环', hint: '调整学习率和 batch size，点「开始训练」，观察训练 / 验证损失和四步训练循环。' },
+  ],
+  [
+    { key: 'error', title: '混淆矩阵与阈值', short: '拖阈值 · 看精确率召回率 F1 怎么变', hint: '拖动分类阈值，看假阳性与假阴性如何变化，再让系统找出最佳 F1 阈值。' },
+  ],
 ];
+
+// 兼容旧调用：每节课的主实验室（7 项），完整实验室见 DL_LAB_GROUPS
+export const DL_LABS = DL_LAB_GROUPS.map((g) => g[0]);
+export const DL_TOTAL_LABS = DL_LAB_GROUPS.reduce((n, g) => n + g.length, 0);
+export function labsForLesson(lessonIdx) { return DL_LAB_GROUPS[lessonIdx] || []; }
+
 
 const activeCleanups = new Set();
 
@@ -1506,11 +1531,16 @@ function setupErrorLab(root) {
   return cleanup;
 }
 
-const setups = [setupNeuron, setupBackprop, setupOptimizer, setupCNN, setupAttention, setupTraining, setupErrorLab];
+const setups = {
+  neuron: setupNeuron, backprop: setupBackprop, optimizer: setupOptimizer, cnn: setupCNN,
+  attention: setupAttention, training: setupTraining, error: setupErrorLab, ...EXTRA_LAB_SETUPS,
+};
 
-export function mountDeepLearningViz(container, lessonIdx) {
+export function mountDeepLearningViz(container, lessonIdx, labKey = null) {
   if (!container) return null;
-  const setup = setups[lessonIdx];
+  const group = labsForLesson(lessonIdx);
+  const lab = group.find((l) => l.key === labKey) || group[0];
+  const setup = lab && setups[lab.key];
   if (!setup) return null;
   container.innerHTML = '';
   container.classList.add('dv-mounted');

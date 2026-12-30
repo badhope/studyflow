@@ -497,8 +497,8 @@ function initShapeTool(root, on) {
       const inF = val('lin-in', 512), outF = val('lin-out', 128), bias = boolVal('lin-bias', true);
       const params = inF * outF + (bias ? outF : 0);
       setResult(`[B, ${outF}]`, params,
-        `每个样本约 ${fmtInt(inF * outF)} 次乘加`,
-        `params = in_features × out_features + ${bias ? 'out_features' : '0'} = ${inF} × ${outF} + ${bias ? outF : 0} = ${fmtInt(params)}`,
+        `每个样本约 ${fmtInt(inF * outF)} 次乘加 ≈ ${fmtInt(2 * inF * outF)} FLOPs`,
+        `params = in_features × out_features + ${bias ? 'out_features' : '0'} = ${inF} × ${outF} + ${bias ? outF : 0} = ${fmtInt(params)}\nFLOPs（乘加 ≈ 2）≈ 2 × ${fmtInt(inF * outF)} = ${fmtInt(2 * inF * outF)}`,
         '线性层只处理最后一维；输入 [B, …, in_features] 会变成 [B, …, out_features]。');
       return;
     }
@@ -520,8 +520,8 @@ function initShapeTool(root, on) {
       }
       const params = cout * (cin / G) * K * K + (bias ? cout : 0);
       setResult(`[B, ${cout}, ${hOut}, ${wOut}]`, params,
-        `特征图元素：${cout} × ${hOut} × ${wOut} = ${fmtInt(cout * hOut * wOut)}`,
-        `H_out = ⌊(H + 2P − K) / S⌋ + 1 = ⌊(${H} + 2×${P} − ${K}) / ${S}⌋ + 1 = ${hOut}\nparams = C_out × (C_in / groups) × K² + ${bias ? 'C_out' : '0'} = ${fmtInt(params)}`,
+        `特征图元素：${cout} × ${hOut} × ${wOut} = ${fmtInt(cout * hOut * wOut)}\nFLOPs（乘加 ≈ 2）≈ ${fmtInt(2 * cout * (cin / G) * K * K * hOut * wOut)}`,
+        `H_out = ⌊(H + 2P − K) / S⌋ + 1 = ⌊(${H} + 2×${P} − ${K}) / ${S}⌋ + 1 = ${hOut}\nparams = C_out × (C_in / groups) × K² + ${bias ? 'C_out' : '0'} = ${fmtInt(params)}\nFLOPs ≈ 2 × C_out × (C_in/groups) × K² × H_out × W_out = ${fmtInt(2 * cout * (cin / G) * K * K * hOut * wOut)}`,
         G > 1 ? `分组卷积把输入通道分成 ${G} 组分别卷积，参数量与计算量约为普通卷积的 1/${G}。` : '偏置 bias 每个输出通道一个；输出形状不含 batch 维的 B。');
       return;
     }
@@ -534,9 +534,10 @@ function initShapeTool(root, on) {
     const headDim = D / heads;
     const params = 4 * (D * D + D);
     const scoreCount = B * heads * T * T;
+    const attnFlops = 2 * B * (4 * T * D * D + 2 * T * T * D);
     setResult(`[${B}, ${T}, ${D}]`, params,
-      `注意力矩阵 [${B}, ${heads}, ${T}, ${T}]：${fmtInt(scoreCount)} 个元素（FP32 约 ${(scoreCount * 4 / 1048576).toFixed(2)} MB）`,
-      `四个投影（Q/K/V/Out，默认带 bias）：4 × (D² + D) = 4 × (${D}² + ${D}) = ${fmtInt(params)}`,
+      `注意力矩阵 [${B}, ${heads}, ${T}, ${T}]：${fmtInt(scoreCount)} 个元素（FP32 约 ${(scoreCount * 4 / 1048576).toFixed(2)} MB）\nFLOPs（QKᵀ + AV + 4 投影）≈ ${fmtInt(attnFlops)}`,
+      `四个投影（Q/K/V/Out，默认带 bias）：4 × (D² + D) = 4 × (${D}² + ${D}) = ${fmtInt(params)}\nFLOPs ≈ 2 × B × (4 T D² + 2 T² D) = ${fmtInt(attnFlops)}`,
       `每个头 ${headDim} 维；T×T 的注意力分数表随序列长度平方增长，这是长上下文显存与计算的主要来源之一。不含 LayerNorm / FFN。`);
   };
   modeBtns.forEach((b) => on(b, 'click', () => {

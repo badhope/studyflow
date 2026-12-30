@@ -359,6 +359,12 @@ AI 助手默认以**本地演示模式**（`AI_MOCK=1`）启动，无需模型 K
   - [x] PlayEdu 资源上传打通：RustFS 开启 `RUSTFS_SERVER_DOMAINS=s3.study.badhope.top`，证书 / 网关 / 香港中转覆盖 `playedu.s3`；S3 桶策略仅开放 `images/*` 只读；创建 2 名示范学员、1 门 2 课时示范课程（含封面 / 视频）并加入班级 1
   - [x] 验收中修复：`PUBLIC_LINK_BASE_FOR_UI` 未定义、CSP 拦截 SRS HLS、香港 Nginx 重复 CORS 头、游客资源中心路由、`/api/media` 封面 404、登录页示例账号失效
   - [x] 验收：线上健康 0.4.0 / schemaVersion 1；引擎单测 12/12；部署静态预检通过；Playwright 实测教师资料 / 通知 / 直播、学员首页未读 / 班级直播与资源、公开直播 HLS `readyState=4`、游客资源中心 12 卡、手机 390px 零横向溢出；PlayEdu 学员登录 / 课程 / 视频签名 206；9 张 `hub-v040-*.png` 截图入库
+- [x] **v1.0.0 总计划书收官：内容 / 学习闭环 / AI 导师 / 考试 / 课堂 / 作业 / 体验全量推进**（2026-12-30，见 `docs/v100-master-plan-acceptance.md`）：
+  - [x] 内容与 2D 实验：第 3 课「过拟合与正则化」「TensorFlow.js 真实小模型」、第 5 课「RNN/LSTM/GRU」「Embedding 与位置编码」；100+ 术语表抽屉；基础课 20 题误解反馈；课程块图片/资料块
+  - [x] 学习闭环与 AI 导师：错题本新题型 / 恢复 / 加权趋势；今日学习计划 `#/review`；记忆历史快照；AI 错题分级讲解、针对性练习、班级资料 RAG（pdfjs-dist / mammoth / MiniSearch）、导出与收藏
+  - [x] 考试与课堂：多知识点/难度抽题、切屏阈值自动交卷与全屏/复制粘贴/离线监测、题序打乱、代码查重；SRS DVR 直播回放、课堂 AI 复盘、投屏历史场次、白板 PNG 导出
+  - [x] 作业与体验：提交历史 / Rubric / ZIP 打包 / AI 批改建议 / 附件扫描配额与 kkFileView 预览；Ctrl+K 全局搜索、通知中心、安卓版本检测、备份校验脚本
+  - [x] 验收：服务端单测 35/35、AI 12/12；生产 Playwright 30/30（桌面 + 手机 390 零报错无溢出）；11 张 v1.0.0 截图；`docs/ecosystem-decisions.md` / `docs/licenses.md`
 - [x] **v0.25.0「去伪 3D，2D 优先」：基础课和常规实验不上 3D，知识星图保留但可选**（2026-12-30，见 `docs/v025-2d-first-acceptance.md`）：
   - [x] 课程中心：删除 Three.js 3D 神经网络球 `hero-orb.js`；首屏改内联 2D SVG 神经网络示意图 +「读一节 → 动手实验 → 自测巩固」三步路径
   - [x] 深度学习 7 节课：删除每节顶部 3D 动态剧场 `dl-scenes.js`，只留 2D 交互实验室头部与 2D 实验室；Transformer 矩阵 / 层数 / 采样、TinyCNN 等 2D 功能全部保留

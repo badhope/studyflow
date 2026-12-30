@@ -32,16 +32,18 @@ const mime = require('mime-types');
 const { getPreciseDistance } = require('geolib');
 const { createParser: createSseParser } = require('eventsource-parser');
 const { stringify: csvStringify } = require('csv-stringify/sync');
-const { CODE_LANGUAGES, CODE_LIMITS, availableCodeLanguages, languageAvailable, runCodeSandbox, runCodePractice } = require('./code-sandbox');
+const archiver = require('archiver');
+const { CODE_LANGUAGES, CODE_LIMITS, availableCodeLanguages, languageAvailable, runCodeSandbox, runCodePractice, sandboxIsolationInfo } = require('./code-sandbox');
 const {
   DEFAULT_COURSE_ID, GUIDANCE_MODES, normalizeTutorConfig, validateTutorConfigInput, rowToTutorConfig,
-  getCourse, courseOptions, computeTutorSnapshot, resolveFocus, buildStarterQuestions, buildTutorPromptBlock,
+  COURSES, getCourse, courseOptions, computeTutorSnapshot, resolveFocus, buildStarterQuestions, buildTutorPromptBlock,
 } = require('./tutor');
 const { retrieveCourseContext } = require('./course-search');
 const { composeLearnerMemory, buildLearnerMemoryPrompt } = require('./learner-memory');
 const { composeKnowledgeTracing } = require('./knowledge-tracing');
 const { composeMasteryPath } = require('./mastery-path');
 const { normalizeCourseBlocks, BLOCK_TYPES } = require('./course-blocks');
+const { extractResourceText, searchResourceChunks } = require('./resource-rag');
 const { normalizeCompetitionQuestion, normalizeSelection, selectionToMask, maskToSelection, isSelectionCorrect } = require('./competition');
 const HUB_VERSION = require('../package.json').version;
 const SCHEMA_VERSION = '1';
@@ -504,6 +506,96 @@ async function ensureSchema() {
       UNIQUE KEY uk_wrong_removal_user_hash (user_id, question_hash),
       KEY idx_wrong_removal_user (user_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·学员手动移出错题本记录（v0.0.23）'`,
+    `CREATE TABLE IF NOT EXISTS integration_class_recap (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      class_id INT UNSIGNED NOT NULL,
+      teacher_id INT NOT NULL,
+      title VARCHAR(160) NOT NULL,
+      summary_json JSON NOT NULL,
+      text MEDIUMTEXT NOT NULL,
+      status VARCHAR(16) NOT NULL DEFAULT 'draft',
+      published_at DATETIME NULL,
+      created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+      KEY idx_recap_class (class_id, id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·课堂 AI 复盘（v0.30.0）'`,
+    `CREATE TABLE IF NOT EXISTS integration_live_recording (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      room_id INT UNSIGNED NULL,
+      class_id INT UNSIGNED NOT NULL,
+      stream_key VARCHAR(80) NOT NULL DEFAULT '',
+      title VARCHAR(160) NOT NULL DEFAULT '',
+      replay_url VARCHAR(600) NOT NULL DEFAULT '',
+      file_size BIGINT NULL,
+      status VARCHAR(16) NOT NULL DEFAULT 'ready',
+      created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+      KEY idx_rec_class (class_id, id),
+      KEY idx_rec_stream (stream_key)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·直播回放索引（v0.30.0）'`,
+    `CREATE TABLE IF NOT EXISTS integration_exam_settings (
+      exam_id INT UNSIGNED NOT NULL PRIMARY KEY,
+      auto_submit_switch INT NOT NULL DEFAULT 0 COMMENT '切屏达到 N 次自动交卷，0=仅记录',
+      shuffle_questions TINYINT(1) NOT NULL DEFAULT 0 COMMENT 'v0.29.0 按学员/按次打乱题序',
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·考试防作弊设置（v0.29.0）'`,
+    `CREATE TABLE IF NOT EXISTS integration_exam_integrity_event (
+      exam_id INT UNSIGNED NOT NULL,
+      user_id INT NOT NULL,
+      event_type VARCHAR(24) NOT NULL,
+      count INT NOT NULL DEFAULT 0,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      PRIMARY KEY (exam_id, user_id, event_type)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·考试完整性事件计数（v0.29.0）'`,
+    `CREATE TABLE IF NOT EXISTS integration_targeted_practice (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      user_id INT NOT NULL,
+      knowledge_point VARCHAR(60) NOT NULL DEFAULT '',
+      title VARCHAR(160) NOT NULL DEFAULT '',
+      source VARCHAR(24) NOT NULL DEFAULT 'bank',
+      questions_json JSON NOT NULL,
+      answers_json JSON NULL,
+      status VARCHAR(16) NOT NULL DEFAULT 'open',
+      score INT NULL,
+      correct_count INT NULL,
+      submitted_at DATETIME(3) NULL,
+      created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+      KEY idx_tp_user (user_id, id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·AI 针对性练习（v0.28.0）'`,
+    `CREATE TABLE IF NOT EXISTS integration_ai_favorite (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      user_id INT NOT NULL,
+      conversation_id INT UNSIGNED NULL,
+      message_id INT UNSIGNED NULL,
+      title VARCHAR(160) NOT NULL DEFAULT '',
+      content MEDIUMTEXT NOT NULL,
+      created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+      KEY idx_fav_user (user_id, id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·AI 回答收藏笔记（v0.28.0）'`,
+    `CREATE TABLE IF NOT EXISTS integration_resource_text (
+      resource_id INT UNSIGNED NOT NULL PRIMARY KEY,
+      status VARCHAR(16) NOT NULL DEFAULT 'pending' COMMENT 'ok / failed / pending',
+      engine VARCHAR(32) NOT NULL DEFAULT '',
+      text MEDIUMTEXT NULL,
+      error VARCHAR(500) NOT NULL DEFAULT '',
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·课程资料抽取文本（v0.28.0）'`,
+    `CREATE TABLE IF NOT EXISTS integration_study_plan_check (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      user_id INT NOT NULL,
+      item_key VARCHAR(120) NOT NULL,
+      day_key CHAR(10) NOT NULL,
+      done_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE KEY uk_plan_user_item_day (user_id, item_key, day_key),
+      KEY idx_plan_user_day (user_id, day_key)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·今日学习计划完成勾选（v0.27.0）'`,
+    `CREATE TABLE IF NOT EXISTS integration_memory_snapshot (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      user_id INT NOT NULL,
+      class_id INT NOT NULL DEFAULT 0,
+      fingerprint CHAR(40) NOT NULL,
+      summary_json JSON NOT NULL,
+      created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+      KEY idx_mem_snap_user (user_id, class_id, id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·导师记忆变化快照（v0.27.0）'`,
     `CREATE TABLE IF NOT EXISTS integration_class_resource (
       id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
       class_id INT UNSIGNED NOT NULL,
@@ -680,6 +772,15 @@ async function ensureSchema() {
       created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
       KEY idx_breakout_group (breakout_id, group_index, id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·分组讨论组内消息（v0.24.0）'`,
+    `CREATE TABLE IF NOT EXISTS integration_homework_submission_history (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      homework_id INT UNSIGNED NOT NULL,
+      user_id INT NOT NULL,
+      content MEDIUMTEXT NOT NULL,
+      attachments_json TEXT NULL,
+      submitted_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+      KEY idx_hwh (homework_id, user_id, id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·作业多次提交历史（v0.31.0）'`,
     `CREATE TABLE IF NOT EXISTS integration_schema_meta (
       k VARCHAR(32) NOT NULL PRIMARY KEY,
       v VARCHAR(64) NOT NULL,
@@ -693,6 +794,8 @@ async function ensureSchema() {
     throw new Error('检测到旧版 integration_* 数据表结构（无 integration_schema_meta）；本项目已放弃旧库兼容，请先备份并清空 integration_* 与 learn_event 表后重新启动');
   }
   for (const sql of tables) await pool.query(sql);
+  const rubricCol = await q1("SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='integration_homework' AND COLUMN_NAME='rubric_json'");
+  if (!rubricCol || !Number(rubricCol.n)) await pool.query('ALTER TABLE integration_homework ADD COLUMN rubric_json TEXT NULL');
   const meta = await q1("SELECT v FROM integration_schema_meta WHERE k='schema_version'");
   if (!meta) {
     await q("INSERT INTO integration_schema_meta (k, v) VALUES ('schema_version', ?)", [SCHEMA_VERSION]);
@@ -1021,6 +1124,8 @@ async function computeClassAnalytics(classId) {
 const QUIZ_TYPES = new Set(['single', 'multiple', 'judge', 'fill', 'calc']);
 const QUIZ_TYPE_LABEL = { single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', calc: '计算题' };
 const WRONGBOOK_TYPES = new Set(['single', 'multiple', 'judge']);
+const WRONGBOOK_TEXT_TYPES = new Set(['fill', 'calc', 'code']);
+const WRONGBOOK_ALL_TYPES = new Set(['single', 'multiple', 'judge', 'fill', 'calc', 'code']);
 // v0.0.24 正式考试与班级题库新增：填空 / 计算（本地自动判分）、编程（教师人工阅卷）
 const QUESTION_TYPES = new Set(['single', 'multiple', 'judge', 'fill', 'calc', 'code']);
 const QUESTION_TYPE_LABEL = { single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', calc: '计算题', code: '编程题', subjective: '简答题' };
@@ -1489,6 +1594,7 @@ const normDeadline = (raw) => {
 const mapHomework = (row) => ({
   id: row.id, classId: row.class_id, courseId: row.course_id, title: row.title, content: row.content || '',
   deadline: row.deadline || null, passScore: row.pass_score, status: row.status, createdAt: row.created_at,
+  rubric: row.rubric_json || '',
 });
 
 // ---- v0.0.11 作业附件：校验、落盘、读取与清理 ----
@@ -1516,6 +1622,13 @@ function prepareUploadedFiles(rawFiles) {
     if (!ALLOWED_UPLOAD_EXTS.has(ext)) {
       throw new HttpError(400, `不支持的文件类型：${originalName}（支持 PDF / Office / 文本 / 压缩包 / 图片）`);
     }
+    // v0.31.0 基础病毒/恶意文件扫描：EICAR 测试特征 + 可执行文件魔数（MZ/ELF）拦截
+    const probe = f.buffer.subarray(0, 256).toString('latin1');
+    if (probe.includes('X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR')) throw new HttpError(400, `附件「${originalName}」未通过病毒扫描（EICAR 测试特征），已拒绝上传`);
+    const magic = f.buffer.subarray(0, 4);
+    const isMz = magic[0] === 0x4d && magic[1] === 0x5a;
+    const isElf = magic[0] === 0x7f && magic[1] === 0x45 && magic[2] === 0x4c && magic[3] === 0x46;
+    if (isMz || isElf) throw new HttpError(400, `附件「${originalName}」看起来是可执行程序，未通过安全扫描，已拒绝上传`);
     const mimeType = String(f.mimetype || 'application/octet-stream').slice(0, 100) || 'application/octet-stream';
     const storageName = crypto.randomBytes(16).toString('hex') + ext;
     return { originalName, ext, mimeType, size: f.size, buffer: f.buffer, storageName };
@@ -1536,11 +1649,20 @@ function parseHomeworkFiles(req, res, next) {
     return res.status(400).json({ error: '附件上传失败：' + (err.message || '格式错误') });
   });
 }
+const FILE_PREVIEW_EXTS = new Set(['.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.txt', '.md', '.csv', '.png', '.jpg', '.jpeg', '.webp', '.gif']);
+const filePreviewable = (name) => FILE_PREVIEW_EXTS.has(path.extname(String(name || '')).toLowerCase());
 const fileShape = (r) => ({
   id: r.id, name: r.original_name, mime: r.mime_type, size: Number(r.size || 0), uploadedAt: r.created_at,
+  previewUrl: filePreviewable(r.original_name) ? `/api/files/${r.id}/preview` : null,
 });
 async function storeUploadedFiles(files, meta) {
   if (!files || !files.length) return [];
+  const quotaMb = Number(process.env.CLASS_STORAGE_QUOTA_MB || 500);
+  const used = Number((await q1('SELECT COALESCE(SUM(size),0) AS s FROM integration_file WHERE class_id=?', [meta.classId]))?.s || 0);
+  const incoming = files.reduce((a, f) => a + Number(f.size || 0), 0);
+  if (quotaMb > 0 && used + incoming > quotaMb * 1024 * 1024) {
+    throw new HttpError(413, `班级附件空间不足：已用 ${(used / 1024 / 1024).toFixed(1)} MB，上限 ${quotaMb} MB（可由管理员调整 CLASS_STORAGE_QUOTA_MB）`);
+  }
   fs.mkdirSync(UPLOAD_DIR, { recursive: true });
   const written = [];
   const ids = [];
@@ -1988,9 +2110,8 @@ function normalizeExamQuestions(raw) {
 function normalizeExamDrawRules(raw) {
   if (raw == null) return { rules: [] };
   if (!Array.isArray(raw)) return { error: '随机抽题规则格式不正确' };
-  if (raw.length > 3) return { error: '随机抽题规则最多 3 条' };
+  if (raw.length > 6) return { error: '随机抽题规则最多 6 条' };
   const allowed = ['single', 'multiple', 'judge'];
-  const seen = new Set();
   const rules = [];
   for (let i = 0; i < raw.length; i++) {
     const it = raw[i] || {};
@@ -1999,21 +2120,28 @@ function normalizeExamDrawRules(raw) {
     const count = Number(it.count == null ? 0 : it.count);
     if (!Number.isInteger(count) || count < 0 || count > 50) return { error: `随机抽题第 ${i + 1} 条抽题数量需为 0–50 的整数` };
     if (count === 0) continue;
-    if (seen.has(type)) return { error: '同一题型只能设置一条随机抽题规则' };
-    seen.add(type);
     const score = Number(it.score);
     if (!Number.isInteger(score) || score < 1 || score > 100) return { error: `随机抽题第 ${i + 1} 条每题分值需为 1–100 的整数` };
-    const kpRaw = String(it.knowledgePoint == null ? '' : it.knowledgePoint).trim();
-    if (kpRaw.length > 40) return { error: `随机抽题第 ${i + 1} 条知识点不能超过 40 字` };
-    const knowledgePoint = kpRaw && kpRaw.toLowerCase() !== 'all' ? kpRaw : '';
-    const diffRaw = String(it.difficulty == null ? '' : it.difficulty).trim();
-    let difficulty = '';
-    if (diffRaw && diffRaw.toLowerCase() !== 'all') {
-      const d = normalizeDifficulty(diffRaw, '');
-      if (!d) return { error: `随机抽题第 ${i + 1} 条难度只能为简单 / 中等 / 困难` };
-      difficulty = d;
+    // v0.29.0：支持多知识点 + 难度区间 / 难度多选；兼容旧的单个 knowledgePoint / difficulty 字段
+    let kps = [];
+    if (Array.isArray(it.knowledgePoints)) kps = it.knowledgePoints.map((x) => String(x == null ? '' : x).trim().slice(0, 40)).filter((x) => x && x.toLowerCase() !== 'all');
+    else if (it.knowledgePoint != null && String(it.knowledgePoint).trim() && String(it.knowledgePoint).toLowerCase() !== 'all') kps = [String(it.knowledgePoint).trim().slice(0, 40)];
+    kps = [...new Set(kps)];
+    if (kps.length > 12) return { error: `随机抽题第 ${i + 1} 条知识点最多 12 个` };
+    let diffs = [];
+    if (Array.isArray(it.difficulties)) diffs = it.difficulties.map((x) => normalizeDifficulty(x, '')).filter(Boolean);
+    else if (it.difficulty != null && String(it.difficulty).trim() && String(it.difficulty).toLowerCase() !== 'all') {
+      const d = normalizeDifficulty(it.difficulty, ''); if (!d) return { error: `随机抽题第 ${i + 1} 条难度只能为简单 / 中等 / 困难` }; diffs = [d];
+    } else if (it.difficultyMin || it.difficultyMax) {
+      const minD = it.difficultyMin ? normalizeDifficulty(it.difficultyMin, '') : 'easy';
+      const maxD = it.difficultyMax ? normalizeDifficulty(it.difficultyMax, '') : 'hard';
+      if (!minD || !maxD) return { error: `随机抽题第 ${i + 1} 条难度区间只能为简单 / 中等 / 困难` };
+      const order = { easy: 0, medium: 1, hard: 2 };
+      if (order[minD] > order[maxD]) return { error: `随机抽题第 ${i + 1} 条难度区间下限不能高于上限` };
+      diffs = DIFFICULTY_VALUES.filter((d) => order[d] >= order[minD] && order[d] <= order[maxD]);
     }
-    rules.push({ type, count, score, ...(knowledgePoint ? { knowledgePoint } : {}), ...(difficulty ? { difficulty } : {}) });
+    diffs = [...new Set(diffs)];
+    rules.push({ type, count, score, ...(kps.length ? { knowledgePoints: kps } : {}), ...(diffs.length ? { difficulties: diffs, difficultyMin: diffs[0], difficultyMax: diffs[diffs.length - 1] } : {}) });
   }
   if (rules.reduce((a, r) => a + r.count, 0) > 50) return { error: '随机抽题总数不能超过 50 道' };
   return { rules };
@@ -2433,7 +2561,7 @@ app.get('/api/me', (req, res) => {
 
 app.get('/api/health', async (req, res) => {
   const r = await q1('SELECT COUNT(*) AS n FROM integration_class');
-  res.json({ ok: true, service: 'integration-hub', version: HUB_VERSION, schemaVersion: SCHEMA_VERSION, classes: r ? r.n : 0, codeSandbox: availableCodeLanguages(), time: new Date().toISOString() });
+  res.json({ ok: true, service: 'integration-hub', version: HUB_VERSION, schemaVersion: SCHEMA_VERSION, classes: r ? r.n : 0, codeSandbox: availableCodeLanguages(), codeSandboxIsolation: sandboxIsolationInfo(), time: new Date().toISOString() });
 });
 
 // v0.0.28 代码沙箱支持的语言与当前服务器可用性
@@ -2452,6 +2580,40 @@ app.get('/api/media/:rid', async (req, res) => {
   res.setHeader('Cache-Control', 'public, max-age=3600');
   const buf = Buffer.from(await upstream.arrayBuffer());
   res.end(buf);
+});
+
+// v0.31.0 附件在线预览：HMAC 短期公开链接供 kkFileView 抓取 + 权限校验后跳转
+const FILE_PREVIEW_SECRET = process.env.FILE_PREVIEW_SECRET || SESSION_SECRET;
+const signFilePreview = (id, exp) => crypto.createHmac('sha256', FILE_PREVIEW_SECRET).update(`${id}:${exp}`).digest('hex').slice(0, 32);
+app.get('/api/public/files/:id', async (req, res) => {
+  const id = Number(req.params.id); const exp = Number(req.query.exp || 0); const token = String(req.query.token || '');
+  if (!Number.isInteger(id) || !Number.isFinite(exp) || exp < Date.now() || token !== signFilePreview(id, exp)) return res.status(403).end();
+  const f = await q1('SELECT * FROM integration_file WHERE id=?', [id]);
+  if (!f) return res.status(404).end();
+  const abs = path.join(UPLOAD_DIR, path.basename(String(f.storage_name || '')));
+  try { const st = await fs.promises.stat(abs); if (!st.isFile()) throw new Error('x'); } catch { return res.status(404).end(); }
+  const ext = path.extname(String(f.original_name || '')).toLowerCase();
+  const inlineText = ['.txt', '.md', '.csv'].includes(ext);
+  res.setHeader('Content-Type', inlineText ? 'text/plain; charset=utf-8' : (mime.contentType(String(f.original_name || '')) || 'application/octet-stream'));
+  res.setHeader('Content-Disposition', contentDisposition(f.original_name, { type: 'inline' }));
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.sendFile(abs);
+});
+app.get('/api/files/:id/preview', auth(), async (req, res) => {
+  const id = Number(req.params.id);
+  const f = await q1('SELECT * FROM integration_file WHERE id=?', [id]);
+  if (!f) return res.status(404).json({ error: '附件不存在' });
+  if (req.user.role === 'teacher') { const own = await classOwnedBy(f.class_id, req.user.uid); if (!own.ok) return res.status(own.status).json({ error: own.msg }); }
+  else if (req.user.role === 'student') {
+    const member = await q1('SELECT 1 AS ok FROM integration_class_member WHERE class_id=? AND user_id=?', [f.class_id, req.user.uid]);
+    if (!member) return res.status(403).json({ error: '你不在该班级中' });
+    if (f.kind !== 'homework_ref' && Number(f.user_id) !== Number(req.user.uid)) return res.status(403).json({ error: '只能预览自己的作业附件' });
+  } else return res.status(403).json({ error: '没有权限预览该附件' });
+  if (!filePreviewable(f.original_name)) return res.status(400).json({ error: '该附件类型不支持在线预览，请下载查看' });
+  const exp = Date.now() + 10 * 60 * 1000;
+  const publicUrl = `${PUBLIC_HUB_URL}/api/public/files/${id}?exp=${exp}&token=${signFilePreview(id, exp)}`;
+  const encoded = Buffer.from(publicUrl, 'utf8').toString('base64');
+  res.redirect(`${KKFILEVIEW_PUBLIC_URL}/onlinePreview?url=${encodeURIComponent(encoded)}`);
 });
 
 // ---- v0.0.11 作业附件下载（教师需为班级所有者；学员仅可下载本班作业要求附件与自己的提交附件） ----
@@ -2527,6 +2689,39 @@ app.get('/api/resources/:id/download', auth(), async (req, res) => {
   });
 });
 
+async function indexResourceText(resource) {
+  const r = typeof resource === 'object' && resource ? resource : await q1('SELECT * FROM integration_class_resource WHERE id=?', [Number(resource)]);
+  if (!r) return { ok: false, status: 'failed', error: '资料不存在' };
+  let out;
+  try {
+    const abs = path.join(UPLOAD_DIR, path.basename(String(r.storage_name || '')));
+    const buf = await fs.promises.readFile(abs);
+    out = await extractResourceText(buf, { originalName: r.original_name, mimeType: r.mime_type });
+  } catch (e) {
+    out = { ok: false, text: '', engine: '', error: `读取文件失败：${String(e && e.message || e).slice(0, 160)}` };
+  }
+  const status = out.ok ? 'ok' : 'failed';
+  await q(
+    `INSERT INTO integration_resource_text (resource_id, status, engine, text, error) VALUES (?,?,?,?,?)
+     ON DUPLICATE KEY UPDATE status=VALUES(status), engine=VALUES(engine), text=VALUES(text), error=VALUES(error)`,
+    [r.id, status, out.engine || '', out.text || '', String(out.error || '').slice(0, 500)]);
+  return { ok: !!out.ok, status, engine: out.engine || '', error: out.error || '', chars: (out.text || '').length };
+}
+
+async function retrieveResourceContextForStudent(user, requestedClassId, query) {
+  const cid = Number(requestedClassId || 0);
+  const rows = await q(
+    `SELECT r.id AS resource_id, r.class_id, r.title, r.original_name, rt.text
+       FROM integration_class_resource r
+       JOIN integration_class_member m ON m.class_id=r.class_id AND m.user_id=?
+       JOIN integration_resource_text rt ON rt.resource_id=r.id AND rt.status='ok'
+      ${cid ? 'AND r.class_id=?' : ''}
+      ORDER BY r.id DESC LIMIT 40`, cid ? [user.uid, cid] : [user.uid]);
+  if (!rows.length) return { refs: [], block: '', matched: false };
+  const resources = rows.map((r) => ({ resourceId: r.resource_id, classId: r.class_id, title: r.title, originalName: r.original_name, text: r.text }));
+  return searchResourceChunks(resources, query, { limit: 2, maxContextChars: 1200 });
+}
+
 app.post('/api/teacher/classes/:id/resources', auth('teacher'), parseResourceUpload, async (req, res) => {
   const classId = Number(req.params.id);
   const own = await classOwnedBy(classId, req.user.uid);
@@ -2544,8 +2739,10 @@ app.post('/api/teacher/classes/:id/resources', auth('teacher'), parseResourceUpl
       [classId, req.user.uid, title, f.originalName, f.mimeType, f.size, f.storageName, token]
     );
     const row = await q1('SELECT * FROM integration_class_resource WHERE id=?', [r.insertId]);
-    await addEvent({ userId: req.user.uid, role: 'teacher', classId, eventType: 'resource_upload', payload: { title: row.title } });
-    res.json({ resource: mapResource(row) });
+    let indexInfo = null;
+    try { indexInfo = await indexResourceText(row); } catch (e) { indexInfo = { ok: false, status: 'failed', error: String(e && e.message || e).slice(0, 160) }; }
+    await addEvent({ userId: req.user.uid, role: 'teacher', classId, eventType: 'resource_upload', payload: { title: row.title, indexStatus: indexInfo.status } });
+    res.json({ resource: mapResource(row), index: indexInfo });
   } catch (e) {
     try { await fs.promises.unlink(abs); } catch { /* ignore */ }
     throw e;
@@ -2557,9 +2754,28 @@ app.delete('/api/teacher/resources/:id', auth('teacher'), async (req, res) => {
   if (!r) return res.status(404).json({ error: '资料不存在' });
   const own = await classOwnedBy(r.class_id, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  await q('DELETE FROM integration_resource_text WHERE resource_id=?', [r.id]);
   await q('DELETE FROM integration_class_resource WHERE id=?', [r.id]);
   try { await fs.promises.unlink(path.join(UPLOAD_DIR, path.basename(String(r.storage_name || '')))); } catch (e) { if (e.code !== 'ENOENT') console.warn('[hub] resource unlink failed:', e.message); }
   res.json({ ok: true });
+});
+
+// v0.28.0 课程资料索引状态与重新索引（教师）
+app.get('/api/teacher/resources/:id/index', auth('teacher'), async (req, res) => {
+  const r = await q1('SELECT * FROM integration_class_resource WHERE id=?', [Number(req.params.id)]);
+  if (!r) return res.status(404).json({ error: '资料不存在' });
+  const own = await classOwnedBy(r.class_id, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  const st = await q1("SELECT resource_id, status, engine, error, CHAR_LENGTH(COALESCE(text, '')) AS chars, updated_at FROM integration_resource_text WHERE resource_id=?", [r.id]);
+  res.json({ index: st ? { status: st.status, engine: st.engine, error: st.error, chars: Number(st.chars || 0), updatedAt: st.updated_at } : { status: 'pending', engine: '', error: '', chars: 0 } });
+});
+app.post('/api/teacher/resources/:id/index', auth('teacher'), async (req, res) => {
+  const r = await q1('SELECT * FROM integration_class_resource WHERE id=?', [Number(req.params.id)]);
+  if (!r) return res.status(404).json({ error: '资料不存在' });
+  const own = await classOwnedBy(r.class_id, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  const index = await indexResourceText(r);
+  res.json({ ok: true, index });
 });
 
 // ---- v0.4.0 课程通知（教师发布 / 学员已读） ----
@@ -2750,6 +2966,29 @@ app.post('/api/srs/on_publish', async (req, res) => {
 });
 
 app.post('/api/srs/on_unpublish', (req, res) => res.type('text/plain').send('0'));
+
+// v0.30.0 SRS on_dvr 回调：直播录制完成后写入回放索引（文件仍在香港入口机 html/record）
+app.post('/api/srs/on_dvr', async (req, res) => {
+  try {
+    const body = req.body || {};
+    const stream = String(body.stream || req.query.stream || '');
+    const file = String(body.file || req.query.file || '');
+    if (!stream || !file) return res.json({ ok: true, ignored: true });
+    const room = await q1('SELECT * FROM integration_live_room WHERE stream_key=? ORDER BY id DESC LIMIT 1', [stream]);
+    if (!room) return res.json({ ok: true, ignored: true });
+    const clean = file.replace(/\\/g, '/');
+    const marker = '/html/';
+    let rel = clean.includes(marker) ? clean.slice(clean.indexOf(marker) + marker.length) : clean.replace(/^.*?\/record\//, 'record/');
+    rel = rel.replace(/^\/+/, '');
+    const url = `${PUBLIC_SRS_URL}/${rel}`;
+    let size = null;
+    try { const st = await fs.promises.stat(file); size = st.size; } catch { /* remote/unknown */ }
+    const r = await pool.query(
+      'INSERT INTO integration_live_recording (room_id, class_id, stream_key, title, replay_url, file_size) VALUES (?,?,?,?,?,?)',
+      [room.id, room.class_id, stream, room.title || '直播回放', url, size]);
+    res.json({ ok: true, id: Number(r[0].insertId), replayUrl: url });
+  } catch (e) { console.warn('[hub] on_dvr failed:', e.message); res.json({ ok: true }); }
+});
 
 app.get('/api/public/live/:id', async (req, res) => {
   const row = await q1(
@@ -3022,6 +3261,7 @@ app.get('/api/student/classes/:id', auth('student'), async (req, res) => {
   const chatLatestRow = await q1('SELECT COALESCE(MAX(id), 0) AS mx FROM integration_chat_message WHERE class_id=?', [classId]);
   const chatUnread = await chatUnreadCount(classId, 'student', uid);
   const live = await getActiveLive(classId);
+  const liveRecordings = await q('SELECT id, room_id, title, replay_url, file_size, created_at FROM integration_live_recording WHERE class_id=? ORDER BY id DESC LIMIT 20', [classId]).catch(() => []);
   res.json({
     cls,
     courses,
@@ -3038,6 +3278,7 @@ app.get('/api/student/classes/:id', auth('student'), async (req, res) => {
     chatLatestId: Number(chatLatestRow?.mx || 0),
     chatUnread,
     live,
+    liveRecordings: liveRecordings.map((r) => ({ id: r.id, roomId: r.room_id, title: r.title, replayUrl: r.replay_url, fileSize: r.file_size, createdAt: r.created_at })),
     signins: signins.map((s) => ({ ...s, mode: s.mode || 'code', placeName: s.place_name || '', radiusM: Number(s.radius_m || 100), expiresAt: s.expires_at, active: !!Number(s.active), signed: !!Number(s.signed) })),
   });
 });
@@ -3184,7 +3425,7 @@ function resolveQuestionKp(qq, lookup) {
   return lookup.get(questionKpSignature(qq.type, qq.stem || qq.title, opts)) || '';
 }
 
-async function buildStudentWrongBook(uid) {
+async function buildStudentWrongBook(uid, opts = {}) {
   const items = new Map();
   const lockedQuizzes = [];
   let lockedWrongCount = 0;
@@ -3197,7 +3438,7 @@ async function buildStudentWrongBook(uid) {
        JOIN integration_class_member m ON m.class_id=qb.class_id AND m.user_id=?`, [uid]);
   const kpLookup = buildQuestionKpLookup(bankRows.map(mapQuestionBankRow));
 
-  const addOccurrence = ({ type, stem, options, correctIndexes, myIndexes, analysis, knowledgePoint, source, wrongAt }) => {
+  const addOccurrence = ({ type, stem, options = [], correctIndexes = [], myIndexes = [], analysis, knowledgePoint, source, wrongAt, answerText = '', myAnswerText = '', tolerance = null, meta = null }) => {
     const key = [type, stem, options.join('\u0001'), correctIndexes.join(',')].join('\u0002');
     const ts = wrongBookTime(wrongAt);
     const kp = String(knowledgePoint || '').trim().slice(0, 40);
@@ -3205,7 +3446,8 @@ async function buildStudentWrongBook(uid) {
     if (!entry) {
       entry = {
         key, type, stem, options, correctIndexes, myIndexes, analysis: analysis || '',
-        knowledgePoint: kp,
+        knowledgePoint: kp, answerText: answerText || '', myAnswerText: myAnswerText || '',
+        tolerance: tolerance == null ? null : Number(tolerance), meta: meta || null,
         occurrences: 0, sources: [], latestSource: null, lastWrongAt: wrongAt, _ts: 0,
       };
       items.set(key, entry);
@@ -3217,20 +3459,31 @@ async function buildStudentWrongBook(uid) {
       entry.myIndexes = myIndexes;
       entry.correctIndexes = correctIndexes;
       entry.analysis = analysis || '';
+      entry.answerText = answerText || '';
+      entry.myAnswerText = myAnswerText || '';
+      entry.tolerance = tolerance == null ? null : Number(tolerance);
+      entry.meta = meta || null;
       if (kp) entry.knowledgePoint = kp;
       entry.lastWrongAt = wrongAt;
       entry.latestSource = source;
     }
   };
+  const wrongRefText = (qq) => {
+    if (qq.type === 'fill') return ((Array.isArray(qq.acceptedAnswers) && qq.acceptedAnswers.length) ? qq.acceptedAnswers : normalizeAcceptedAnswers(qq.answer)).join(' / ');
+    if (qq.type === 'calc') return String(qq.answer == null ? '' : qq.answer);
+    return String(qq.referenceAnswer || '').slice(0, 2000);
+  };
 
   // 随堂测验：以最近一次作答为准；仍可重答的测验只提示错题数量，不下发题干答案解析，避免提前泄题
+  const classFilter = opts.classId ? Number(opts.classId) : 0;
   const quizRows = await q(
     `SELECT q.*, c.name AS class_name
        FROM integration_quiz q
        JOIN integration_class c ON c.id=q.class_id
        JOIN integration_class_member m ON m.class_id=q.class_id AND m.user_id=?
        JOIN integration_quiz_submission s ON s.quiz_id=q.id AND s.user_id=?
-      ORDER BY q.id DESC`, [uid, uid]);
+      ${classFilter ? 'WHERE q.class_id=?' : ''}
+      ORDER BY q.id DESC`, classFilter ? [uid, uid, classFilter] : [uid, uid]);
   for (const row of quizRows) {
     const quiz = mapQuiz(row);
     const attempts = await loadQuizAttempts(quiz.id, uid);
@@ -3240,24 +3493,34 @@ async function buildStudentWrongBook(uid) {
     const canSubmit = quiz.status === 'open' && (quiz.maxAttempts === 0 || attempts.length < quiz.maxAttempts);
     let wrongCount = 0;
     quiz.questions.forEach((qq, i) => {
-      if (!WRONGBOOK_TYPES.has(qq.type)) return;
+      if (!WRONGBOOK_ALL_TYPES.has(qq.type)) return;
       const given = answers[i];
       if (quizAnswerIsCorrect(qq, given)) return;
       wrongCount += 1;
       if (canSubmit) return;
+      const kpResolved = resolveQuestionKp(qq, kpLookup);
+      const src = {
+        kind: 'quiz', id: quiz.id, title: quiz.title, classId: quiz.classId, className: row.class_name || '',
+        attemptNo: latest.attemptNo, score: latest.score, submittedAt: latest.submittedAt,
+        href: `#/student/quiz/${quiz.id}`,
+      };
+      if (WRONGBOOK_TEXT_TYPES.has(qq.type)) {
+        addOccurrence({
+          type: qq.type, stem: qq.stem, options: [], correctIndexes: [], myIndexes: [],
+          answerText: wrongRefText(qq), myAnswerText: String(given == null ? '' : given),
+          tolerance: qq.type === 'calc' ? (qq.tolerance == null ? CALC_DEFAULT_TOLERANCE : Number(qq.tolerance)) : null,
+          meta: qq.type === 'fill' ? { acceptedAnswers: (Array.isArray(qq.acceptedAnswers) && qq.acceptedAnswers.length) ? qq.acceptedAnswers : normalizeAcceptedAnswers(qq.answer) } : null,
+          analysis: qq.analysis || '', knowledgePoint: kpResolved, source: src, wrongAt: latest.submittedAt,
+        });
+        return;
+      }
       const myIndexes = quizAnswerIndexes(qq, given);
       const correctIndexes = quizCorrectIndexes(qq);
       if (!correctIndexes.length || correctIndexes.some((n) => n < 0 || n >= qq.options.length)) return;
       addOccurrence({
         type: qq.type, stem: qq.stem, options: qq.options.slice(),
         correctIndexes, myIndexes, analysis: qq.analysis || '',
-        knowledgePoint: resolveQuestionKp(qq, kpLookup),
-        source: {
-          kind: 'quiz', id: quiz.id, title: quiz.title, classId: quiz.classId, className: row.class_name || '',
-          attemptNo: latest.attemptNo, score: latest.score, submittedAt: latest.submittedAt,
-          href: `#/student/quiz/${quiz.id}`,
-        },
-        wrongAt: latest.submittedAt,
+        knowledgePoint: kpResolved, source: src, wrongAt: latest.submittedAt,
       });
     });
     if (canSubmit) {
@@ -3282,7 +3545,8 @@ async function buildStudentWrongBook(uid) {
        JOIN integration_class_member m ON m.class_id=e.class_id AND m.user_id=?
       WHERE e.status <> 'draft'
         AND EXISTS (SELECT 1 FROM integration_exam_submission s WHERE s.exam_id=e.id AND s.user_id=?)
-      ORDER BY e.id DESC`, [uid, uid]);
+        ${classFilter ? 'AND e.class_id=?' : ''}
+      ORDER BY e.id DESC`, classFilter ? [uid, uid, classFilter] : [uid, uid]);
   for (const row of examRows) {
     const exam = mapExam(row);
     const attempts = await loadExamAttempts(exam.id, uid);
@@ -3292,7 +3556,28 @@ async function buildStudentWrongBook(uid) {
     const questions = parseExamQuestions(row);
     const review = buildExamReview(questions, best);
     review.forEach((r) => {
-      if (!EXAM_SK_TYPES.has(r.type) || r.correct || r.pending) return;
+      if (!WRONGBOOK_ALL_TYPES.has(r.type) || r.correct || r.pending) return;
+      if (r.type === 'code' && !r.graded) return;
+      const src = {
+        kind: 'exam', id: exam.id, title: exam.title, classId: exam.classId, className: row.class_name || '',
+        attemptNo: best.attemptNo, score: best.score, totalScore: best.totalScore || exam.totalScore,
+        submittedAt: best.submittedAt, href: `#/student/exam/${exam.id}`,
+      };
+      const qqRaw = questions.find((q) => q.id === r.id) || {};
+      if (WRONGBOOK_TEXT_TYPES.has(r.type)) {
+        const refText = r.type === 'fill' || r.type === 'calc' ? (r.referenceAnswer || wrongRefText(qqRaw)) : (r.referenceAnswer || '');
+        addOccurrence({
+          type: r.type, stem: r.title, options: [], correctIndexes: [], myIndexes: [],
+          answerText: refText, myAnswerText: String(r.myText == null ? '' : r.myText).slice(0, 5000),
+          tolerance: r.type === 'calc' ? (qqRaw.tolerance == null ? CALC_DEFAULT_TOLERANCE : Number(qqRaw.tolerance)) : null,
+          meta: r.type === 'fill'
+            ? { acceptedAnswers: (Array.isArray(qqRaw.acceptedAnswers) && qqRaw.acceptedAnswers.length) ? qqRaw.acceptedAnswers : normalizeAcceptedAnswers(qqRaw.answer) }
+            : (r.type === 'code' ? { language: r.codeLanguage || qqRaw.language || CODE_DEFAULT_LANGUAGE, testCases: Array.isArray(qqRaw.testCases) ? qqRaw.testCases : [] } : null),
+          analysis: r.analysis || '', knowledgePoint: resolveQuestionKp({ type: r.type, stem: r.title, options: [], knowledgePoint: r.knowledgePoint || '' }, kpLookup), source: src, wrongAt: best.submittedAt,
+        });
+        return;
+      }
+      if (!EXAM_SK_TYPES.has(r.type)) return;
       const opts = Array.isArray(r.options) ? r.options : [];
       const correctIndexes = opts.map((o, i) => (o.correct ? i : -1)).filter((i) => i >= 0);
       const myIndexes = (r.myOptionIds || [])
@@ -3304,12 +3589,29 @@ async function buildStudentWrongBook(uid) {
         type: r.type, stem: r.title, options: opts.map((o) => o.title),
         correctIndexes, myIndexes, analysis: r.analysis || '',
         knowledgePoint: resolveQuestionKp({ type: r.type, stem: r.title, options: r.options.map((o) => o.title), knowledgePoint: r.knowledgePoint || '' }, kpLookup),
-        source: {
-          kind: 'exam', id: exam.id, title: exam.title, classId: exam.classId, className: row.class_name || '',
-          attemptNo: best.attemptNo, score: best.score, totalScore: best.totalScore || exam.totalScore,
-          submittedAt: best.submittedAt, href: `#/student/exam/${exam.id}`,
-        },
-        wrongAt: best.submittedAt,
+        source: src, wrongAt: best.submittedAt,
+      });
+    });
+  }
+
+  // v0.28.0 针对性练习里做错的题也纳入错题本
+  const tpRows = classFilter ? [] : await q("SELECT * FROM integration_targeted_practice WHERE user_id=? AND status='submitted' ORDER BY id DESC", [uid]);
+  for (const tp of tpRows) {
+    const pqs = typeof tp.questions_json === 'string' ? safeJson(tp.questions_json) : tp.questions_json;
+    const pans = typeof tp.answers_json === 'string' ? safeJson(tp.answers_json) : tp.answers_json;
+    if (!Array.isArray(pqs)) continue;
+    pqs.forEach((qq, i) => {
+      const ans = Array.isArray(pans) ? pans[i] : undefined;
+      if (targetedPracticeCorrect(qq, ans)) return;
+      const opts = Array.isArray(qq.options) ? qq.options : [];
+      const correctIdx = qq.type === 'multiple' ? (qq.answer || []).map(Number).sort((a, b) => a - b) : [Number(qq.answer)];
+      const myIdx = Array.isArray(ans) ? ans.map(Number).filter((n) => Number.isInteger(n)).sort((a, b) => a - b) : (Number.isInteger(Number(ans)) ? [Number(ans)] : []);
+      if (!correctIdx.length || correctIdx.some((n) => n < 0 || n >= opts.length)) return;
+      addOccurrence({
+        type: qq.type, stem: qq.stem, options: opts.slice(), correctIndexes: correctIdx, myIndexes: myIdx,
+        analysis: qq.analysis || '', knowledgePoint: qq.knowledgePoint || tp.knowledge_point || '',
+        source: { kind: 'practice', id: tp.id, title: tp.title, classId: null, className: '', submittedAt: tp.submitted_at, score: tp.score, href: `#/student/practice/${tp.id}` },
+        wrongAt: tp.submitted_at,
       });
     });
   }
@@ -3341,9 +3643,10 @@ async function buildStudentWrongBook(uid) {
   });
   // v0.0.23 手动移出错题本：移除时间不早于最近出错时间时隐藏；之后再次做错会自动回到错题本
   let removedCount = 0;
+  const removedDecorated = [];
   const visibleDecorated = decorated.filter((it) => {
     const rm = removalMap.get(it.id);
-    if (rm && rm.removed_at && wrongBookTime(rm.removed_at) >= it._ts) { removedCount += 1; return false; }
+    if (rm && rm.removed_at && wrongBookTime(rm.removed_at) >= it._ts) { removedCount += 1; removedDecorated.push(it); return false; }
     return true;
   });
   // 待攻克排在前面，已掌握收在后面；同组内按最近出错时间倒序
@@ -3353,6 +3656,8 @@ async function buildStudentWrongBook(uid) {
   const examWrong = itemsOut.filter((x) => x.latestSource && x.latestSource.kind === 'exam').length;
   const masteredCount = itemsOut.filter((x) => x.mastered).length;
   const pending = itemsOut.length - masteredCount;
+  const byType = {};
+  for (const it of itemsOut) byType[it.type] = (byType[it.type] || 0) + 1;
   const kpMap = new Map();
   for (const it of itemsOut) {
     const name = it.knowledgePoint;
@@ -3368,17 +3673,32 @@ async function buildStudentWrongBook(uid) {
   });
   return {
     summary: {
-      totalWrong: itemsOut.length, pending, mastered: masteredCount, quizWrong, examWrong,
+      totalWrong: itemsOut.length, pending, mastered: masteredCount, quizWrong, examWrong, byType,
       lockedWrongCount, lockedQuizCount: lockedQuizzes.length,
       reviewedQuizCount, reviewedExamCount, removed: removedCount, knowledgePoints,
     },
     lockedQuizzes,
     items: itemsOut,
+    removedItems: removedDecorated.map(({ _ts, _key, ...it }) => it),
   };
 }
 
 app.get('/api/student/wrong-book', auth('student'), async (req, res) => {
-  res.json(await buildStudentWrongBook(req.user.uid));
+  const cid = Number(req.query.classId || 0);
+  if (cid) {
+    const member = await q1('SELECT 1 AS ok FROM integration_class_member WHERE class_id=? AND user_id=?', [cid, req.user.uid]);
+    if (!member) return res.status(403).json({ error: '你不在该班级中' });
+  }
+  res.json(await buildStudentWrongBook(req.user.uid, { classId: cid || null }));
+});
+
+// v0.27.0 恢复被手动移出的错题（删除 removal 记录；题目若仍满足出错条件会自动回到错题本）
+app.post('/api/student/wrong-book/:id/restore', auth('student'), async (req, res) => {
+  const uid = req.user.uid;
+  const id = String(req.params.id || '').trim().toLowerCase();
+  if (!/^[0-9a-f]{40}$/.test(id)) return res.status(400).json({ error: '错题编号不正确' });
+  await q('DELETE FROM integration_wrong_removal WHERE user_id=? AND question_hash=?', [uid, id]);
+  res.json({ ok: true, ...(await buildStudentWrongBook(uid)) });
 });
 
 // v0.0.21 学员标记 / 取消「已掌握」；只允许操作自己错题本中已解锁的题，返回更新后的完整错题本
@@ -3436,6 +3756,9 @@ function wrongAnswerLabel(indexes, options) {
 function wrongOptionsText(options) {
   return (options || []).map((o, i) => `${WRONG_LETTERS[i] || (i + 1)}. ${o}`).join('；');
 }
+function wrongTypeLabel(type) {
+  return ({ single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', calc: '计算题', code: '编程题' })[type] || '题目';
+}
 function mapWrongPractice(row) {
   if (!row) return null;
   return {
@@ -3464,12 +3787,24 @@ function wrongPracticeView(row) {
       ...base,
       questions: questions.map((qq, i) => ({
         no: i + 1, type: qq.type, stem: qq.stem, options: qq.options || [], knowledgePoint: qq.knowledgePoint || WRONG_BOOK_UNCLASSIFIED,
+        textAnswer: WRONGBOOK_TEXT_TYPES.has(qq.type), language: qq.language || '', selfCheck: qq.type === 'code' && !(Array.isArray(qq.testCases) && qq.testCases.length),
       })),
     };
   }
   return {
     ...base,
     questions: questions.map((qq, i) => {
+      if (WRONGBOOK_TEXT_TYPES.has(qq.type)) {
+        const raw = answers[i];
+        const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : { text: String(raw == null ? '' : raw), correct: false };
+        return {
+          no: i + 1, type: qq.type, stem: qq.stem, options: [],
+          knowledgePoint: qq.knowledgePoint || WRONG_BOOK_UNCLASSIFIED,
+          textAnswer: true, correctIndexes: [], myIndexes: [], submittedIndexes: [],
+          submittedText: String(obj.text || ''), answerText: qq.answerText || '', selfCheck: !!obj.selfCheck,
+          language: qq.language || '', correct: !!obj.correct, analysis: qq.analysis || '', wrongId: qq.wrongId || '',
+        };
+      }
       const submitted = Array.isArray(answers[i]) ? answers[i] : [];
       const correctIndexes = Array.isArray(qq.correctIndexes) ? qq.correctIndexes.slice().sort((a, b) => a - b) : [];
       const correct = submitted.length === correctIndexes.length && submitted.every((x, k) => x === correctIndexes[k]);
@@ -3495,11 +3830,13 @@ app.get('/api/student/wrong-book/export.csv', auth('student'), async (req, res) 
   const status = String(req.query.status || 'all');
   if (!['all', 'pending', 'mastered'].includes(status)) return res.status(400).json({ error: '学习状态筛选不正确' });
   const kp = String(req.query.kp || 'all').trim();
+  const typeQ = String(req.query.type || 'all').trim();
   const wb = await buildStudentWrongBook(req.user.uid);
   const items = wb.items.filter((it) => {
     if (status === 'pending' && it.mastered) return false;
     if (status === 'mastered' && !it.mastered) return false;
     if (kp && kp !== 'all' && it.knowledgePoint !== kp) return false;
+    if (typeQ && typeQ !== 'all' && it.type !== typeQ) return false;
     return true;
   });
   const header = ['序号', '题型', '知识点', '题干', '选项', '正确答案', '你上次的选择', '解析', '共错次数', '最近来源', '最近出错时间', '掌握状态'];
@@ -3507,10 +3844,12 @@ app.get('/api/student/wrong-book/export.csv', auth('student'), async (req, res) 
   items.forEach((it, i) => {
     const src = it.latestSource || {};
     const kind = src.kind === 'exam' ? '正式考试' : '随堂测验';
+    const isText = WRONGBOOK_TEXT_TYPES.has(it.type);
     rows.push([
-      i + 1, it.type === 'multiple' ? '多选题' : it.type === 'judge' ? '判断题' : '单选题',
-      it.knowledgePoint || WRONG_BOOK_UNCLASSIFIED, it.stem, wrongOptionsText(it.options),
-      wrongAnswerLabel(it.correctIndexes, it.options), wrongAnswerLabel(it.myIndexes, it.options),
+      i + 1, wrongTypeLabel(it.type),
+      it.knowledgePoint || WRONG_BOOK_UNCLASSIFIED, it.stem, isText ? '（文本 / 代码作答）' : wrongOptionsText(it.options),
+      isText ? (it.answerText || '') : wrongAnswerLabel(it.correctIndexes, it.options),
+      isText ? (it.myAnswerText || '未作答') : wrongAnswerLabel(it.myIndexes, it.options),
       it.analysis || '', it.occurrences || 0, `${kind}「${src.title || ''}」`,
       fmtCsvTime(src.submittedAt || it.lastWrongAt), it.mastered ? '已掌握' : '待攻克',
     ]);
@@ -3567,6 +3906,21 @@ app.post('/api/student/wrong-book/practice', auth('student'), async (req, res) =
   }
   const picked = shuffleCopy(poolItems).slice(0, count === 0 ? WRONG_PRACTICE_LIMIT : count);
   const questions = picked.map((it) => {
+    const src0 = it.latestSource || {};
+    if (WRONGBOOK_TEXT_TYPES.has(it.type)) {
+      const meta = it.meta && typeof it.meta === 'object' ? it.meta : {};
+      return {
+        wrongId: it.id, type: it.type, stem: it.stem, options: [], correctIndexes: [], myIndexes: [],
+        answerText: it.answerText || '', myAnswerText: it.myAnswerText || '',
+        tolerance: it.tolerance == null ? null : Number(it.tolerance),
+        acceptedAnswers: Array.isArray(meta.acceptedAnswers) ? meta.acceptedAnswers : [],
+        language: meta.language || CODE_DEFAULT_LANGUAGE,
+        testCases: Array.isArray(meta.testCases) ? meta.testCases.slice(0, CODE_LIMITS.testMax) : [],
+        analysis: it.analysis || '', knowledgePoint: it.knowledgePoint || WRONGBOOK_UNCLASSIFIED,
+        occurrences: it.occurrences || 0,
+        latestSource: { kind: src0.kind || '', title: src0.title || '', submittedAt: src0.submittedAt || it.lastWrongAt || null },
+      };
+    }
     let options = it.options.slice();
     let correctIndexes = it.correctIndexes.slice();
     let myIndexes = (it.myIndexes || []).slice();
@@ -3618,6 +3972,14 @@ app.post('/api/student/wrong-book/practice/:id/submit', auth('student'), async (
   const normalized = [];
   for (let i = 0; i < questions.length; i++) {
     const qq = questions[i];
+    if (WRONGBOOK_TEXT_TYPES.has(qq.type)) {
+      const raw = rawAnswers[i];
+      const text = String(raw == null ? '' : raw).trim();
+      if (!text) return res.status(400).json({ error: `第 ${i + 1} 题还没有作答` });
+      if (text.length > 5000) return res.status(400).json({ error: `第 ${i + 1} 题答案过长（最多 5000 字）` });
+      normalized.push({ text, correct: false, selfCheck: false });
+      continue;
+    }
     const raw = Array.isArray(rawAnswers[i]) ? rawAnswers[i] : (rawAnswers[i] == null ? [] : [rawAnswers[i]]);
     const arr = [...new Set(raw.map(Number).filter((n) => Number.isInteger(n)))].sort((a, b) => a - b);
     if (!arr.length) return res.status(400).json({ error: `第 ${i + 1} 题还没有作答` });
@@ -3626,11 +3988,43 @@ app.post('/api/student/wrong-book/practice/:id/submit', auth('student'), async (
     normalized.push(arr);
   }
   let correctCount = 0;
-  questions.forEach((qq, i) => {
+  for (let i = 0; i < questions.length; i += 1) {
+    const qq = questions[i];
+    if (WRONGBOOK_TEXT_TYPES.has(qq.type)) {
+      const rec = normalized[i];
+      const text = rec.text;
+      let ok = false;
+      if (qq.type === 'fill') {
+        const accepted = Array.isArray(qq.acceptedAnswers) && qq.acceptedAnswers.length ? qq.acceptedAnswers : String(qq.answerText || '').split('/').map((x) => x.trim()).filter(Boolean);
+        const norm = normalizeTextAnswer(text);
+        ok = accepted.length ? accepted.some((a) => normalizeTextAnswer(a) === norm) : norm === normalizeTextAnswer(qq.answerText || '');
+      } else if (qq.type === 'calc') {
+        const num = Number(text);
+        const ans = Number(qq.answerText);
+        const tol = qq.tolerance == null ? CALC_DEFAULT_TOLERANCE : Number(qq.tolerance);
+        ok = text !== '' && Number.isFinite(num) && Number.isFinite(ans) && Math.abs(num - ans) <= tol + 1e-12;
+      } else if (qq.type === 'code') {
+        const tests = Array.isArray(qq.testCases) ? qq.testCases : [];
+        if (tests.length && languageAvailable(qq.language || CODE_DEFAULT_LANGUAGE)) {
+          try {
+            const cr = await runCodeSandbox({ source: text, language: qq.language || CODE_DEFAULT_LANGUAGE, testCases: tests, timeLimitMs: CODE_DEFAULT_TIME_MS, memoryLimitMb: CODE_DEFAULT_MEMORY_MB });
+            const total = Number(cr.totalCount || tests.length);
+            ok = total > 0 && Number(cr.passedCount || 0) >= total;
+            rec.selfCheck = false;
+          } catch { ok = false; }
+        } else {
+          // 无测试用例时按“已提交并对照参考解析自评”处理，不计入正式成绩
+          ok = true; rec.selfCheck = true;
+        }
+      }
+      rec.correct = ok;
+      if (ok) correctCount += 1;
+      continue;
+    }
     const correctIndexes = Array.isArray(qq.correctIndexes) ? qq.correctIndexes.slice().sort((a, b) => a - b) : [];
     const mine = normalized[i];
     if (mine.length === correctIndexes.length && mine.every((x, k) => x === correctIndexes[k])) correctCount += 1;
-  });
+  }
   const score = Math.round((correctCount / Math.max(1, questions.length)) * 100);
   const r = await pool.query(
     `UPDATE integration_wrong_practice
@@ -3656,9 +4050,17 @@ app.get('/api/student/wrong-book/practice/:id/export.csv', auth('student'), asyn
   else header.push('作答区');
   const rows = [header];
   questions.forEach((qq, i) => {
-    const typeLabel = qq.type === 'multiple' ? '多选题' : qq.type === 'judge' ? '判断题' : '单选题';
-    const rowCells = [i + 1, typeLabel, qq.knowledgePoint || WRONG_BOOK_UNCLASSIFIED, qq.stem, wrongOptionsText(qq.options)];
+    const typeLabel = wrongTypeLabel(qq.type);
+    const isText = WRONGBOOK_TEXT_TYPES.has(qq.type);
+    const rowCells = [i + 1, typeLabel, qq.knowledgePoint || WRONG_BOOK_UNCLASSIFIED, qq.stem, isText ? '（文本 / 代码作答）' : wrongOptionsText(qq.options)];
     if (submitted) {
+      if (isText) {
+        const raw = answers[i];
+        const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : { text: String(raw == null ? '' : raw), correct: false, selfCheck: false };
+        rowCells.push(qq.answerText || '', String(obj.text || ''), obj.selfCheck ? '自评' : (obj.correct ? '正确' : '错误'), qq.analysis || '');
+        rows.push(rowCells);
+        return;
+      }
       const mine = Array.isArray(answers[i]) ? answers[i] : [];
       const correctIndexes = Array.isArray(qq.correctIndexes) ? qq.correctIndexes.slice().sort((a, b) => a - b) : [];
       const ok = mine.length === correctIndexes.length && mine.every((x, k) => x === correctIndexes[k]);
@@ -3689,6 +4091,16 @@ app.delete('/api/student/wrong-book/:id', auth('student'), async (req, res) => {
 function pickBestQuizAttempt(attempts) {
   if (!attempts.length) return null;
   return attempts.slice().sort((a, b) => Number(b.score) - Number(a.score) || Number(b.attemptNo) - Number(a.attemptNo))[0];
+}
+
+function targetedPracticeCorrect(qq, answer) {
+  if (!qq) return false;
+  if (qq.type === 'multiple') {
+    const a = Array.isArray(answer) ? answer.map(Number).filter((n) => Number.isInteger(n)).sort((x, y) => x - y) : [];
+    const b = Array.isArray(qq.answer) ? qq.answer.map(Number).filter((n) => Number.isInteger(n)).sort((x, y) => x - y) : [];
+    return a.length === b.length && a.every((v, i) => v === b[i]);
+  }
+  return Number(answer) === Number(qq.answer);
 }
 
 // 把一次答题记录拆成「知识点 × 对错」样本；随堂测验取每人最高分一次，正式考试取最高已批改一次，口径与学情一致
@@ -3750,6 +4162,19 @@ async function collectKpSamples({ classId = null, studentUid = null } = {}) {
       }
     }
   }
+  // v0.28.0 针对性练习也作为学员个人知识追踪样本（只用于学员自身掌握度，不进教师班级统计）
+  if (studentUid && !classId) {
+    const tpRows = await q("SELECT * FROM integration_targeted_practice WHERE user_id=? AND status='submitted' ORDER BY id", [studentUid]);
+    for (const tp of tpRows) {
+      const pqs = typeof tp.questions_json === 'string' ? safeJson(tp.questions_json) : tp.questions_json;
+      const pans = typeof tp.answers_json === 'string' ? safeJson(tp.answers_json) : tp.answers_json;
+      if (!Array.isArray(pqs)) continue;
+      pqs.forEach((qq, i) => {
+        const name = qq.knowledgePoint || tp.knowledge_point || WRONG_BOOK_UNCLASSIFIED;
+        pushSample({ name, correct: targetedPracticeCorrect(qq, Array.isArray(pans) ? pans[i] : undefined), ts: wrongBookTime(tp.submitted_at), studentId: studentUid, studentName: '', eventKey: `practice:${tp.id}` });
+      });
+    }
+  }
   return samples;
 }
 
@@ -3776,12 +4201,18 @@ function summarizeKpSamples(samples) {
     const avgOf = (arr) => arr.length ? Math.round(arr.reduce((a, b) => a + b, 0) / arr.length) : null;
     const recentAccuracy = avgOf(eventAccs.slice(-5));
     const previousAccuracy = avgOf(eventAccs.slice(-10, -5));
+    const weightedAccuracy = total ? Math.round((correct / total) * 100) : 0;
+    const recentEvents = events.slice(-5);
+    const recentTotal = recentEvents.reduce((a, ev) => a + ev.total, 0);
+    const recentCorrect = recentEvents.reduce((a, ev) => a + ev.correct, 0);
+    const recentWeightedAccuracy = recentTotal ? Math.round((recentCorrect / recentTotal) * 100) : null;
     const delta = previousAccuracy == null ? null : recentAccuracy - previousAccuracy;
     const trend = previousAccuracy == null ? 'new' : (delta >= 10 ? 'up' : (delta <= -10 ? 'down' : 'flat'));
     const ids = new Set(list.map((x) => x.studentId).filter((v) => v != null));
     const wrongStudents = [...new Set(list.filter((x) => !x.correct && x.studentName).map((x) => x.studentName))];
     return {
       name, total, correct, wrong: total - correct, accuracy: total ? Math.round((correct / total) * 100) : 0,
+      weightedAccuracy, recentWeightedAccuracy,
       recentAccuracy, previousAccuracy, delta, trend, assessmentCount: events.length,
       studentCount: ids.size, wrongStudents, wrongStudentCount: wrongStudents.length,
     };
@@ -3797,9 +4228,14 @@ function summarizeKpSamples(samples) {
 
 app.get('/api/student/wrong-book/weak-kps', auth('student'), async (req, res) => {
   const uid = req.user.uid;
-  const samples = await collectKpSamples({ studentUid: uid });
+  const cid = Number(req.query.classId || 0);
+  if (cid) {
+    const member = await q1('SELECT 1 AS ok FROM integration_class_member WHERE class_id=? AND user_id=?', [cid, uid]);
+    if (!member) return res.status(403).json({ error: '你不在该班级中' });
+  }
+  const samples = await collectKpSamples(cid ? { classId: cid } : { studentUid: uid });
   const knowledgePoints = summarizeKpSamples(samples);
-  const wb = await buildStudentWrongBook(uid);
+  const wb = await buildStudentWrongBook(uid, { classId: cid || null });
   const statMap = new Map((wb.summary.knowledgePoints || []).map((k) => [k.name, k]));
   for (const k of knowledgePoints) {
     const st = statMap.get(k.name);
@@ -3831,6 +4267,118 @@ app.get('/api/teacher/classes/:id/weak-kps', auth('teacher'), async (req, res) =
     summary: { sampleCount: samples.length, knowledgePointCount: knowledgePoints.length, studentCount },
     knowledgePoints,
   });
+});
+
+// ================= v0.30.0 课堂互动、直播回放与 AI 复盘 =================
+// E2：生成课堂复盘（确定性统计 + 在线时 AI 润色），教师确认后可发布为班级公告
+app.post('/api/teacher/classes/:id/recap', auth('teacher'), async (req, res) => {
+  const classId = Number(req.params.id);
+  const own = await classOwnedBy(classId, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  try {
+    const members = await q('SELECT m.user_id, u.name FROM integration_class_member m JOIN users u ON u.id=m.user_id WHERE m.class_id=?', [classId]);
+    const memberIds = new Set(members.map((m) => Number(m.user_id)));
+    const nameOf = new Map(members.map((m) => [Number(m.user_id), m.name || '学员']));
+    const signin = await q1('SELECT * FROM integration_signin WHERE class_id=? ORDER BY id DESC LIMIT 1', [classId]);
+    let signinInfo = null;
+    if (signin) {
+      const recs = await q('SELECT user_id FROM integration_signin_record WHERE signin_id=?', [signin.id]);
+      const signed = new Set(recs.map((r) => Number(r.user_id)));
+      const missing = members.filter((m) => !signed.has(Number(m.user_id))).map((m) => m.name || '学员');
+      signinInfo = { id: signin.id, title: signin.title || '', mode: signin.mode || 'code', signed: signed.size, total: members.length, missing: missing.slice(0, 8), missingCount: missing.length };
+    }
+    const quizRow = await q1("SELECT * FROM integration_quiz WHERE class_id=? AND status<>'draft' ORDER BY id DESC LIMIT 1", [classId]).catch(() => null);
+    let quizInfo = null;
+    if (quizRow) {
+      const st = await q1('SELECT COUNT(*) AS n, AVG(score) AS avg FROM integration_quiz_submission WHERE quiz_id=?', [quizRow.id]);
+      quizInfo = { id: quizRow.id, title: quizRow.title, submitted: Number(st?.n || 0), avgScore: st && st.n ? Math.round(Number(st.avg)) : null, passLine: Number(quizRow.pass_score || 60) };
+    }
+    const pollRow = await q1('SELECT * FROM integration_poll WHERE class_id=? ORDER BY id DESC LIMIT 1', [classId]).catch(() => null);
+    let pollInfo = null;
+    if (pollRow) {
+      const votes = await q('SELECT option_idx, COUNT(*) AS n FROM integration_poll_vote WHERE poll_id=? GROUP BY option_idx', [pollRow.id]);
+      const total = votes.reduce((a, v) => a + Number(v.n || 0), 0);
+      let opts = [];
+      try { opts = typeof pollRow.options === 'string' ? JSON.parse(pollRow.options) : (pollRow.options || []); } catch { opts = []; }
+      const leader = votes.slice().sort((a, b) => Number(b.n) - Number(a.n))[0];
+      pollInfo = { id: pollRow.id, title: pollRow.title, total, leading: leader && opts[leader.option_idx] ? `${opts[leader.option_idx]}（${leader.n} 票）` : '' };
+    }
+    const rushRow = await q1("SELECT * FROM integration_rush WHERE class_id=? ORDER BY id DESC LIMIT 1", [classId]).catch(() => null);
+    let rushInfo = null;
+    if (rushRow) {
+      const n = await q1('SELECT COUNT(*) AS n FROM integration_rush_response WHERE rush_id=?', [rushRow.id]);
+      rushInfo = { id: rushRow.id, question: rushRow.question || '', responded: Number(n?.n || 0) };
+    }
+    const discCount = await q1('SELECT COUNT(*) AS n FROM integration_discussion WHERE class_id=?', [classId]).catch(() => ({ n: 0 }));
+    const homework = await q1("SELECT h.title, COUNT(s.user_id) AS submitted FROM integration_homework h LEFT JOIN integration_homework_submission s ON s.homework_id=h.id WHERE h.class_id=? GROUP BY h.id ORDER BY h.id DESC LIMIT 1", [classId]).catch(() => null);
+    const recentEvents = await q('SELECT event_type, payload, created_at FROM learn_event WHERE class_id=? ORDER BY id DESC LIMIT 30', [classId]).catch(() => []);
+    const stats = {
+      className: own.cls.name, term: own.cls.term || '', memberCount: members.length,
+      signin: signinInfo, quiz: quizInfo, poll: pollInfo, rush: rushInfo,
+      discussionCount: Number(discCount?.n || 0), homework: homework ? { title: homework.title, submitted: Number(homework.submitted || 0) } : null,
+      recentEventCount: recentEvents.length,
+    };
+    const lines = [];
+    lines.push(`# 《${own.cls.name}》课堂复盘`);
+    lines.push(`- 班级人数：${members.length} 人`);
+    if (signinInfo) lines.push(`- 签到：${signinInfo.title || '课堂签到'}，已签 ${signinInfo.signed}/${signinInfo.total} 人${signinInfo.missingCount ? `；未签 ${signinInfo.missingCount} 人（${signinInfo.missing.join('、')}${signinInfo.missingCount > signinInfo.missing.length ? ' 等' : ''}）` : '，全员到齐'}`);
+    else lines.push('- 签到：这节课还没有发起签到记录。');
+    if (quizInfo) lines.push(`- 随堂测验：${quizInfo.title}，已交 ${quizInfo.submitted} 人，平均分 ${quizInfo.avgScore == null ? '—' : quizInfo.avgScore}（及格线 ${quizInfo.passLine}）`);
+    if (pollInfo) lines.push(`- 投票：${pollInfo.title}，共 ${pollInfo.total} 票${pollInfo.leading ? `，最集中的选项：${pollInfo.leading}` : ''}`);
+    if (rushInfo) lines.push(`- 抢答：${rushInfo.question}，${rushInfo.responded} 人参与`);
+    if (homework) lines.push(`- 最近作业：${homework.title}，已提交 ${homework.submitted} 人`);
+    lines.push(`- 主题讨论：共 ${Number(discCount?.n || 0)} 个话题`);
+    const deterministic = lines.join('\n');
+    let finalText = deterministic, source = 'stats';
+    try {
+      const st = await getAiEngineStatus();
+      if (st.online) {
+        const reply = await collectAiReply({
+          message: '请根据下面的课堂真实数据，用中文生成一份简洁、可发布的课堂复盘：先列 3 条关键事实（带数字），再给 1 条下一步教学建议；不要编造数据。',
+          platformContext: `## 课堂真实数据\n${deterministic}\n\n## 最近事件类型\n${recentEvents.slice(0, 12).map((e) => e.event_type).join('、') || '无'}`,
+        });
+        if (reply.text && reply.text.length >= 20) { finalText = reply.text; source = 'ai'; }
+      }
+    } catch (e) { /* 回退确定性统计 */ }
+    const title = `课堂复盘 · ${own.cls.name} · ${dayjs().utcOffset(480).format('MM-DD HH:mm')}`;
+    const r = await pool.query("INSERT INTO integration_class_recap (class_id, teacher_id, title, summary_json, text, status) VALUES (?,?,?,?,?,'draft')", [classId, req.user.uid, title.slice(0, 160), JSON.stringify(stats), finalText]);
+    const row = await q1('SELECT * FROM integration_class_recap WHERE id=?', [r[0].insertId]);
+    res.json({ ok: true, recap: { id: row.id, title: row.title, text: row.text, stats, source, status: row.status, createdAt: row.created_at } });
+  } catch (e) { res.status(500).json({ error: String(e && e.message || e).slice(0, 200) }); }
+});
+app.get('/api/teacher/classes/:id/recaps', auth('teacher'), async (req, res) => {
+  const classId = Number(req.params.id);
+  const own = await classOwnedBy(classId, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  const rows = await q('SELECT id, title, text, status, published_at, created_at FROM integration_class_recap WHERE class_id=? ORDER BY id DESC LIMIT 10', [classId]);
+  res.json({ recaps: rows.map((r) => ({ id: r.id, title: r.title, text: r.text, status: r.status, publishedAt: r.published_at, createdAt: r.created_at })) });
+});
+app.post('/api/teacher/recaps/:id/publish', auth('teacher'), async (req, res) => {
+  const row = await q1('SELECT * FROM integration_class_recap WHERE id=?', [Number(req.params.id)]);
+  if (!row) return res.status(404).json({ error: '复盘不存在' });
+  const own = await classOwnedBy(row.class_id, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  if (row.status === 'published') return res.json({ ok: true, already: true });
+  await q('INSERT INTO integration_announcement (class_id, teacher_id, title, content) VALUES (?,?,?,?)', [row.class_id, req.user.uid, row.title.slice(0, 120), String(row.text || '').slice(0, 5000)]);
+  await q("UPDATE integration_class_recap SET status='published', published_at=NOW() WHERE id=?", [row.id]);
+  res.json({ ok: true });
+});
+
+// E4：一键提醒未签到学员（写入站内提醒，不改变签到状态）
+app.post('/api/teacher/signins/:id/remind', auth('teacher'), async (req, res) => {
+  const signin = await q1('SELECT * FROM integration_signin WHERE id=?', [Number(req.params.id)]);
+  if (!signin) return res.status(404).json({ error: '签到不存在' });
+  const own = await classOwnedBy(signin.class_id, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  const members = await q('SELECT m.user_id, u.name FROM integration_class_member m JOIN users u ON u.id=m.user_id WHERE m.class_id=?', [signin.class_id]);
+  const signedRows = await q('SELECT user_id FROM integration_signin_record WHERE signin_id=?', [signin.id]);
+  const signed = new Set(signedRows.map((r) => Number(r.user_id)));
+  const missing = members.filter((m) => !signed.has(Number(m.user_id)));
+  const message = `课堂签到提醒：${signin.title || '课堂签到'}还有 ${missing.length} 位同学未签到，请在截止前完成。`.slice(0, 480);
+  for (const m of missing) {
+    await q('INSERT INTO integration_reminder (class_id, student_id, teacher_id, message) VALUES (?,?,?,?)', [signin.class_id, m.user_id, req.user.uid, message]);
+  }
+  res.json({ ok: true, reminded: missing.length });
 });
 
 app.get('/api/student/quizzes/:id', auth('student'), async (req, res) => {
@@ -4057,9 +4605,26 @@ app.get('/api/student/exams/:id', auth('student'), async (req, res) => {
     ? { examId: exam.id, userId: uid, attemptNo: active ? active.attemptNo : used + 1, shuffleOptions: exam.shuffleOptions }
     : null;
 
+  const settings = await q1('SELECT auto_submit_switch, shuffle_questions FROM integration_exam_settings WHERE exam_id=?', [exam.id]);
+  const eventRows = await q('SELECT event_type, count FROM integration_exam_integrity_event WHERE exam_id=? AND user_id=?', [exam.id, uid]);
+  const integrity = {
+    autoSubmitSwitch: settings ? Number(settings.auto_submit_switch || 0) : 0,
+    shuffleQuestions: !!(settings && Number(settings.shuffle_questions || 0)),
+    events: Object.fromEntries(eventRows.map((e) => [e.event_type, Number(e.count || 0)])),
+  };
+  exam.autoSubmitSwitch = integrity.autoSubmitSwitch;
+  exam.shuffleQuestions = integrity.shuffleQuestions;
+  let publicQs = publicExamQuestions(questions, shuffleCtx);
+  if (shuffleCtx && settings && Number(settings.shuffle_questions || 0)) {
+    const rng = seedrandom(`exam-q:${exam.id}:${uid}:${shuffleCtx.attemptNo}`);
+    for (let i = publicQs.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(rng() * (i + 1));
+      [publicQs[i], publicQs[j]] = [publicQs[j], publicQs[i]];
+    }
+  }
   res.json({
     exam,
-    questions: publicExamQuestions(questions, shuffleCtx),
+    questions: publicQs,
     my,
     attempt,
     canTake,
@@ -4067,6 +4632,7 @@ app.get('/api/student/exams/:id', auth('student'), async (req, res) => {
     attemptsUsed: used,
     maxAttempts,
     attemptsLeft,
+    integrity,
   });
 });
 
@@ -4136,10 +4702,20 @@ app.post('/api/student/exams/:id/integrity', auth('student'), async (req, res) =
     if (Date.now() > expMs + 15000) return res.status(409).json({ error: '考试时间已到' });
   }
   const kind = String(req.body?.kind || 'visibility');
-  if (!['visibility', 'blur'].includes(kind)) return res.status(400).json({ error: '不支持的监测类型' });
-  await q('UPDATE integration_exam_attempt SET switch_count=LEAST(switch_count+1, 99) WHERE exam_id=? AND user_id=?', [row.id, uid]);
+  const allowedKinds = ['visibility', 'blur', 'fullscreen_exit', 'copy', 'paste', 'contextmenu', 'offline'];
+  if (!allowedKinds.includes(kind)) return res.status(400).json({ error: '不支持的监测类型' });
+  const isSwitch = kind === 'visibility' || kind === 'blur';
+  if (isSwitch) await q('UPDATE integration_exam_attempt SET switch_count=LEAST(switch_count+1, 99) WHERE exam_id=? AND user_id=?', [row.id, uid]);
+  await q(
+    'INSERT INTO integration_exam_integrity_event (exam_id, user_id, event_type, count) VALUES (?,?,?,1) ON DUPLICATE KEY UPDATE count=LEAST(count+1, 999)',
+    [row.id, uid, kind]);
   const fresh = await q1('SELECT switch_count FROM integration_exam_attempt WHERE exam_id=? AND user_id=?', [row.id, uid]);
-  res.json({ ok: true, switchCount: Number(fresh?.switch_count || 0) });
+  const settings = await q1('SELECT auto_submit_switch FROM integration_exam_settings WHERE exam_id=?', [row.id]);
+  const eventRows = await q('SELECT event_type, count FROM integration_exam_integrity_event WHERE exam_id=? AND user_id=?', [row.id, uid]);
+  const switchCount = Number(fresh?.switch_count || 0);
+  const threshold = settings ? Number(settings.auto_submit_switch || 0) : 0;
+  const autoSubmit = threshold > 0 && isSwitch && switchCount >= threshold;
+  res.json({ ok: true, switchCount, kind, autoSubmit, autoSubmitSwitch: threshold, events: Object.fromEntries(eventRows.map((e) => [e.event_type, Number(e.count || 0)])) });
 });
 
 app.post('/api/student/exams/:id/submit', auth('student'), async (req, res) => {
@@ -4334,6 +4910,10 @@ app.get('/api/student/homeworks/:id', auth('student'), async (req, res) => {
   const my = sub
     ? { submitted: true, content: sub.content, submittedAt: sub.submitted_at, score: sub.score, comment: sub.comment || '', gradedAt: sub.graded_at || null, graded: sub.score != null, passed: sub.score != null && Number(sub.score) >= Number(hw.passScore), attachments: await listSubmissionFiles(hwId, uid) }
     : null;
+  if (my) {
+    const hist = await q('SELECT id, content, attachments_json, submitted_at FROM integration_homework_submission_history WHERE homework_id=? AND user_id=? ORDER BY id DESC LIMIT 10', [hwId, uid]);
+    my.history = hist.map((h) => ({ id: h.id, content: h.content, submittedAt: h.submitted_at, attachments: safeJson(h.attachments_json) || [] }));
+  }
   const overdue = !!((dbTimeMs(hw.deadline) ?? Infinity) < Date.now());
   res.json({
     homework: { ...hw, className: row.class_name, courseTitle: row.course_title || '', overdue, attachments: await listHomeworkRefFiles(hwId) },
@@ -4360,6 +4940,11 @@ app.post('/api/student/homeworks/:id/submit', auth('student'), parseHomeworkFile
   if (existed && existed.score != null) return res.status(400).json({ error: '作业已批改，不能修改' });
   const oldFileRows = existed ? await listSubmissionFileRows(hwId, uid) : [];
   if (existed) {
+    const oldSub = await q1('SELECT content, submitted_at FROM integration_homework_submission WHERE homework_id=? AND user_id=?', [hwId, uid]);
+    if (oldSub) {
+      await q('INSERT INTO integration_homework_submission_history (homework_id, user_id, content, attachments_json, submitted_at) VALUES (?,?,?,?,?)',
+        [hwId, uid, oldSub.content || '', JSON.stringify(oldFileRows.map((f) => ({ name: f.original_name, size: Number(f.size || 0) }))), oldSub.submitted_at || new Date()]);
+    }
     await q('UPDATE integration_homework_submission SET content=?, submitted_at=NOW(), score=NULL, comment=NULL, graded_at=NULL WHERE homework_id=? AND user_id=?', [content, hwId, uid]);
   } else {
     await q('INSERT INTO integration_homework_submission (homework_id, user_id, content) VALUES (?,?,?)', [hwId, uid, content]);
@@ -4370,6 +4955,8 @@ app.post('/api/student/homeworks/:id/submit', auth('student'), parseHomeworkFile
     if (oldFileRows.length) await deleteFileRecords(oldFileRows);
   }
   const finalFiles = files.length ? newFiles : oldFileRows.map(fileShape);
+  await q('INSERT INTO integration_homework_submission_history (homework_id, user_id, content, attachments_json) VALUES (?,?,?,?)',
+    [hwId, uid, content, JSON.stringify(finalFiles.map((f) => ({ name: f.name || f.original_name, size: Number(f.size || 0) })))]);
   await addEvent({ userId: uid, role: 'student', classId: row.class_id, courseId: row.course_id || null, eventType: 'homework_submit', payload: { homeworkId: hwId, title: row.title, resubmit: !!existed, attachmentCount: finalFiles.length } });
   res.json({ ok: true, resubmit: !!existed, attachments: finalFiles });
 });
@@ -5212,6 +5799,7 @@ app.get('/api/teacher/classes/:id', auth('teacher'), async (req, res) => {
   const chatUnread = await chatUnreadCount(classId, 'teacher', req.user.uid);
   const liveRooms = await listLiveRooms(classId, { teacher: true });
   const live = liveRooms.find((r) => r.status === 'active') || null;
+  const liveRecordings = await q('SELECT id, room_id, title, replay_url, file_size, created_at FROM integration_live_recording WHERE class_id=? ORDER BY id DESC LIMIT 20', [classId]).catch(() => []);
   const events = await recentEvents({ where: 'WHERE e.class_id=?', params: [classId], limit: 20 });
   res.json({
     cls: { id: cls.id, name: cls.name, term: cls.term, inviteCode: cls.invite_code },
@@ -5237,6 +5825,7 @@ app.get('/api/teacher/classes/:id', auth('teacher'), async (req, res) => {
     chatUnread,
     liveRooms,
     live,
+    liveRecordings: liveRecordings.map((r) => ({ id: r.id, roomId: r.room_id, title: r.title, replayUrl: r.replay_url, fileSize: r.file_size, createdAt: r.created_at })),
     events,
   });
 });
@@ -5632,21 +6221,29 @@ app.post('/api/teacher/classes/:id/exams', auth('teacher'), async (req, res) => 
     const bankRows = await q('SELECT * FROM integration_question WHERE class_id=?', [classId]);
     const pool = bankRows.map(mapQuestionBankRow);
     const typeLabels = { single: '单选题', multiple: '多选题', judge: '判断题' };
+    const usedDrawKeys = new Set();
     for (const rule of drawRules) {
+      const kps = Array.isArray(rule.knowledgePoints) && rule.knowledgePoints.length ? rule.knowledgePoints : [];
+      const diffs = Array.isArray(rule.difficulties) && rule.difficulties.length ? rule.difficulties : [];
       const candidates = pool.filter((qq) => qq.type === rule.type
-        && (!rule.knowledgePoint || (qq.knowledgePoint || '') === rule.knowledgePoint)
-        && (!rule.difficulty || (qq.difficulty || 'medium') === rule.difficulty));
+        && !usedDrawKeys.has(`${qq.type}:${qq.stem}`)
+        && (!kps.length || kps.includes(qq.knowledgePoint || ''))
+        && (!diffs.length || diffs.includes(normalizeDifficulty(qq.difficulty, 'medium'))));
       if (candidates.length < rule.count) {
         const cond = [];
-        if (rule.knowledgePoint) cond.push(`知识点「${rule.knowledgePoint}」`);
-        if (rule.difficulty) cond.push(`${DIFFICULTY_LABELS[rule.difficulty]}难度`);
+        if (kps.length) cond.push(`知识点「${kps.join(' / ')}」`);
+        if (diffs.length) cond.push(`${diffs.map((d) => `${DIFFICULTY_LABELS[d]}难度`).join(' / ')}`);
         return res.status(400).json({ error: `题库中${typeLabels[rule.type]}${cond.length ? `（${cond.join('、')}）` : ''}只有 ${candidates.length} 道，无法抽取 ${rule.count} 道` });
+      }
+      if (rule.count > 0) {
+        const usedIds = new Set(drawnRaw.map((q) => q.bankQuestionId).filter(Boolean));
+        if (usedIds.size) { /* 多规则同一场尽量不重复抽同一题库题（按题干 + 题型去重） */ }
       }
       for (let i = candidates.length - 1; i > 0; i--) {
         const j = crypto.randomInt(i + 1);
         [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
       }
-      candidates.slice(0, rule.count).forEach((qq) => drawnRaw.push(bankQuestionToExamInput(qq, rule.score)));
+      candidates.slice(0, rule.count).forEach((qq) => { usedDrawKeys.add(`${qq.type}:${qq.stem}`); drawnRaw.push(bankQuestionToExamInput(qq, rule.score)); });
     }
   }
   const combinedRaw = [...manualRaw, ...drawnRaw];
@@ -5667,6 +6264,10 @@ app.post('/api/teacher/classes/:id/exams', auth('teacher'), async (req, res) => 
     return res.status(400).json({ error: '作答次数需为 0–99 的整数（0 表示不限）' });
   }
   const shuffleOptions = req.body?.shuffleOptions ? 1 : 0;
+  const autoSubmitRaw = req.body?.autoSubmitSwitch == null || req.body?.autoSubmitSwitch === '' ? 0 : Number(req.body.autoSubmitSwitch);
+  if (!Number.isInteger(autoSubmitRaw) || autoSubmitRaw < 0 || autoSubmitRaw > 9) return res.status(400).json({ error: '切屏自动交卷次数需为 0–9 的整数（0 表示仅记录）' });
+  const autoSubmitSwitch = autoSubmitRaw;
+  const shuffleQuestions = req.body?.shuffleQuestions ? 1 : 0;
   const durationMin = Number(req.body?.durationMin || 0);
   if (!Number.isInteger(durationMin) || durationMin < 0 || durationMin > 600) {
     return res.status(400).json({ error: '考试时长需为 0–600 的整数分钟（0 表示不限时）' });
@@ -5695,6 +6296,7 @@ app.post('/api/teacher/classes/:id/exams', auth('teacher'), async (req, res) => 
       [classId, courseId, req.user.uid, title, description, projectId, JSON.stringify(norm.questions), norm.questions.length,
         totalScore, passScoreR, maxAttempts, shuffleOptions, drawnRaw.length, durationMin, startAt, endAt, publish ? 'published' : 'draft']);
     examId = r.insertId;
+    await q('INSERT INTO integration_exam_settings (exam_id, auto_submit_switch, shuffle_questions) VALUES (?,?,?) ON DUPLICATE KEY UPDATE auto_submit_switch=VALUES(auto_submit_switch), shuffle_questions=VALUES(shuffle_questions)', [examId, autoSubmitSwitch, shuffleQuestions]);
   } catch (e) {
     if (projectId) { try { await skDeleteProject(projectId); } catch (e2) { console.warn('[hub] cleanup surveyking project failed:', e2.message); } }
     throw e;
@@ -5706,7 +6308,7 @@ app.post('/api/teacher/classes/:id/exams', auth('teacher'), async (req, res) => 
   }
   await addEvent({
     userId: req.user.uid, role: 'teacher', classId, courseId, eventType: 'exam_create',
-    payload: { examId, title, questionCount: norm.questions.length, subjectiveCount: norm.questions.filter((qq) => qq.type === 'subjective').length, codeCount: norm.questions.filter((qq) => qq.type === 'code').length, autoCodeCount: norm.questions.filter((qq) => isAutoCodeQuestion(qq)).length, fillCount: norm.questions.filter((qq) => qq.type === 'fill').length, calcCount: norm.questions.filter((qq) => qq.type === 'calc').length, totalScore, passScore: passScoreR, maxAttempts, shuffleOptions: !!shuffleOptions, bankDrawCount: drawnRaw.length, bankDrawRules: drawRules, projectId, publish },
+    payload: { examId, title, questionCount: norm.questions.length, subjectiveCount: norm.questions.filter((qq) => qq.type === 'subjective').length, codeCount: norm.questions.filter((qq) => qq.type === 'code').length, autoCodeCount: norm.questions.filter((qq) => isAutoCodeQuestion(qq)).length, fillCount: norm.questions.filter((qq) => qq.type === 'fill').length, calcCount: norm.questions.filter((qq) => qq.type === 'calc').length, totalScore, passScore: passScoreR, maxAttempts, shuffleOptions: !!shuffleOptions, bankDrawCount: drawnRaw.length, bankDrawRules: drawRules, autoSubmitSwitch, projectId, publish },
   });
   const row = await getExamRow(examId);
   const tp = await q1("SELECT id FROM integration_task_point WHERE class_id=? AND source='integration_exam' AND source_id=? LIMIT 1", [classId, examId]);
@@ -5720,6 +6322,7 @@ app.get('/api/teacher/exams/:id', auth('teacher'), async (req, res) => {
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
   const cls = await q1('SELECT name FROM integration_class WHERE id=?', [row.class_id]);
   const questions = parseExamQuestions(row);
+  const examSettings = await q1('SELECT auto_submit_switch FROM integration_exam_settings WHERE exam_id=?', [row.id]);
   const subRows = await q(
     `SELECT s.*, u.name, u.email FROM integration_exam_submission s JOIN users u ON u.id=s.user_id
       WHERE s.exam_id=? ORDER BY s.user_id ASC, s.attempt_no ASC, s.id ASC`, [row.id]);
@@ -5743,7 +6346,7 @@ app.get('/api/teacher/exams/:id', auth('teacher'), async (req, res) => {
   const submissions = parsed.map((item) => ({ ...item, isBest: bestIds.has(item.id) }));
   const memberCount = Number((await q1('SELECT COUNT(*) AS n FROM integration_class_member WHERE class_id=?', [row.class_id]))?.n || 0);
   const tp = await q1("SELECT id FROM integration_task_point WHERE class_id=? AND source='integration_exam' AND source_id=? LIMIT 1", [row.class_id, row.id]);
-  const exam = mapExam(row, { className: cls ? cls.name : '', taskPointId: tp ? tp.id : null });
+  const exam = mapExam(row, { className: cls ? cls.name : '', taskPointId: tp ? tp.id : null, autoSubmitSwitch: examSettings ? Number(examSettings.auto_submit_switch || 0) : 0 });
   res.json({
     exam,
     questions,
@@ -5887,6 +6490,58 @@ app.get('/api/teacher/classes/:id/exams-summary.csv', auth('teacher'), async (re
   sendCsvDownload(res, `class-${classId}-exam-summary.csv`, fn, rows);
 });
 
+app.patch('/api/teacher/exams/:id/integrity', auth('teacher'), async (req, res) => {
+  const row = await getExamRow(Number(req.params.id));
+  if (!row) return res.status(404).json({ error: '考试不存在' });
+  const own = await classOwnedBy(row.class_id, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  const v = Number(req.body?.autoSubmitSwitch);
+  if (!Number.isInteger(v) || v < 0 || v > 9) return res.status(400).json({ error: '切屏自动交卷次数需为 0–9 的整数（0 表示仅记录）' });
+  await q('INSERT INTO integration_exam_settings (exam_id, auto_submit_switch) VALUES (?,?) ON DUPLICATE KEY UPDATE auto_submit_switch=VALUES(auto_submit_switch)', [row.id, v]);
+  res.json({ ok: true, autoSubmitSwitch: v });
+});
+
+// v0.29.0 编程题代码相似度提示（只提示疑似，不自动判作弊）
+function codeTokenSet(src) {
+  const tokens = String(src || '').toLowerCase().match(/[a-z_][a-z0-9_]*|\d+|==|!=|<=|>=|\+\+|--|&&|\|\||[{}()\[\];,.]/g) || [];
+  return new Set(tokens.filter((t) => !['{', '}', '(', ')', '[', ']', ';', ',', '.'].includes(t)));
+}
+app.get('/api/teacher/exams/:id/similarity', auth('teacher'), async (req, res) => {
+  const row = await getExamRow(Number(req.params.id));
+  if (!row) return res.status(404).json({ error: '考试不存在' });
+  const own = await classOwnedBy(row.class_id, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  const questions = parseExamQuestions(row);
+  const codeQs = questions.filter((q) => q.type === 'code');
+  if (!codeQs.length) return res.json({ questions: [], pairs: [], note: '本场考试没有编程题' });
+  const subs = await q(
+    `SELECT s.*, u.name FROM integration_exam_submission s JOIN users u ON u.id=s.user_id
+      WHERE s.exam_id=? AND s.pending_grade=0 ORDER BY s.user_id, s.attempt_no, s.id`, [row.id]);
+  const bestByUser = new Map();
+  for (const s of subs) {
+    const cur = bestByUser.get(Number(s.user_id));
+    if (!cur || Number(s.score) > Number(cur.score)) bestByUser.set(Number(s.user_id), s);
+  }
+  const out = [];
+  for (const qq of codeQs) {
+    const answers = [];
+    for (const s of bestByUser.values()) {
+      const ans = (typeof s.answers_json === 'string' ? safeJson(s.answers_json) : s.answers_json) || {};
+      const code = typeof ans[qq.id] === 'string' ? ans[qq.id].trim() : '';
+      if (code.length >= 20) answers.push({ userId: Number(s.user_id), name: s.name || '学员', code, tokens: codeTokenSet(code) });
+    }
+    for (let i = 0; i < answers.length; i += 1) for (let j = i + 1; j < answers.length; j += 1) {
+      const a = answers[i], b = answers[j];
+      const union = new Set([...a.tokens, ...b.tokens]).size;
+      const inter = [...a.tokens].filter((t) => b.tokens.has(t)).length;
+      const score = union ? inter / union : 0;
+      if (score >= 0.72) out.push({ questionId: qq.id, questionTitle: qq.title, a: { userId: a.userId, name: a.name }, b: { userId: b.userId, name: b.name }, similarity: Math.round(score * 100) });
+    }
+  }
+  out.sort((a, b) => b.similarity - a.similarity);
+  res.json({ questions: codeQs.map((q) => ({ id: q.id, title: q.title })), pairs: out.slice(0, 20), note: out.length ? '相似度基于代码 token 集合的 Jaccard 近似，仅作人工复核线索，不自动判定作弊。' : '未发现达到提示阈值的相似提交。' });
+});
+
 app.post('/api/teacher/exams/:id/publish', auth('teacher'), async (req, res) => {
   const row = await getExamRow(Number(req.params.id));
   if (!row) return res.status(404).json({ error: '考试不存在' });
@@ -5972,11 +6627,12 @@ app.post('/api/teacher/classes/:id/homeworks', auth('teacher'), parseHomeworkFil
   const deadline = normDeadline(req.body?.deadline);
   if (deadline === undefined) return res.status(400).json({ error: '截止时间格式不正确' });
   const content = String(req.body?.content || '').trim().slice(0, 5000);
+  const rubric = String(req.body?.rubric || '').trim().slice(0, 2000);
   let files;
   try { files = prepareUploadedFiles(req.files || []); } catch (e) { return res.status(e.status || 400).json({ error: e.message }); }
   const r = await q(
-    'INSERT INTO integration_homework (class_id, course_id, teacher_id, title, content, deadline, pass_score) VALUES (?,?,?,?,?,?,?)',
-    [classId, courseId, req.user.uid, title, content, deadline, passScore]);
+    'INSERT INTO integration_homework (class_id, course_id, teacher_id, title, content, deadline, pass_score, rubric_json) VALUES (?,?,?,?,?,?,?,?)',
+    [classId, courseId, req.user.uid, title, content, deadline, passScore, rubric]);
   const hwId = r.insertId;
   await q(
     'INSERT IGNORE INTO integration_task_point (class_id, course_id, source, source_id, title) VALUES (?,?,?,?,?)',
@@ -6005,6 +6661,75 @@ app.post('/api/teacher/homeworks/:id/status', auth('teacher'), async (req, res) 
   await q('UPDATE integration_homework SET status=? WHERE id=?', [status, hwId]);
   await addEvent({ userId: req.user.uid, role: 'teacher', classId: row.class_id, courseId: row.course_id || null, eventType: status === 'closed' ? 'homework_close' : 'homework_reopen', payload: { homeworkId: hwId, title: row.title } });
   res.json({ ok: true, status });
+});
+
+// v0.31.0 作业多次提交历史（教师查看单个学员的全部版本）
+app.get('/api/teacher/homeworks/:id/submissions/:uid/history', auth('teacher'), async (req, res) => {
+  const hwId = Number(req.params.id); const uid = Number(req.params.uid);
+  const row = await q1('SELECT * FROM integration_homework WHERE id=?', [hwId]);
+  if (!row) return res.status(404).json({ error: '作业不存在' });
+  const own = await classOwnedBy(row.class_id, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  const cur = await q1('SELECT content, submitted_at, score, comment, graded_at FROM integration_homework_submission WHERE homework_id=? AND user_id=?', [hwId, uid]);
+  const rows = await q('SELECT id, content, attachments_json, submitted_at FROM integration_homework_submission_history WHERE homework_id=? AND user_id=? ORDER BY id DESC LIMIT 20', [hwId, uid]);
+  res.json({
+    current: cur ? { content: cur.content, submittedAt: cur.submitted_at, score: cur.score, comment: cur.comment || '', gradedAt: cur.graded_at } : null,
+    history: rows.map((h) => ({ id: h.id, content: h.content, submittedAt: h.submitted_at, attachments: safeJson(h.attachments_json) || [] })),
+  });
+});
+
+// v0.31.0 批量打包下载：每位学员一个文件夹（文字作答 + 全部附件），流式 zip
+app.get('/api/teacher/homeworks/:id/submissions.zip', auth('teacher'), async (req, res) => {
+  const hwId = Number(req.params.id);
+  const row = await q1('SELECT * FROM integration_homework WHERE id=?', [hwId]);
+  if (!row) return res.status(404).json({ error: '作业不存在' });
+  const own = await classOwnedBy(row.class_id, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  const subs = await q('SELECT s.user_id, u.name, s.content, s.submitted_at FROM integration_homework_submission s JOIN users u ON u.id=s.user_id WHERE s.homework_id=? ORDER BY s.user_id', [hwId]);
+  const files = await listSubmissionFileRows(hwId);
+  const byUser = new Map();
+  for (const f of files) { if (!byUser.has(Number(f.user_id))) byUser.set(Number(f.user_id), []); byUser.get(Number(f.user_id)).push(f); }
+  res.setHeader('Content-Type', 'application/zip');
+  res.setHeader('Content-Disposition', contentDisposition(`${row.title || '作业'}-提交附件.zip`, { type: 'attachment' }));
+  const archive = archiver('zip', { zlib: { level: 6 } });
+  archive.on('warning', (err) => console.warn('[hub] zip warning:', err.message));
+  archive.on('error', (err) => { console.warn('[hub] zip error:', err.message); try { res.end(); } catch { /* ignore */ } });
+  archive.pipe(res);
+  const used = new Set();
+  for (const s of subs) {
+    let folder = `${sanitizeFilename(String(s.name || `学员${s.user_id}`)).slice(0, 40) || `学员${s.user_id}`}`;
+    let k = 2; const base = folder; while (used.has(folder)) folder = `${base}_${k++}`; used.add(folder);
+    archive.append(`学员：${s.name || s.user_id}\n提交时间：${s.submitted_at || ''}\n\n${s.content || '（未填写文字内容）'}\n`, { name: `${folder}/作答.txt` });
+    for (const f of (byUser.get(Number(s.user_id)) || [])) {
+      const abs = path.join(UPLOAD_DIR, path.basename(String(f.storage_name || '')));
+      if (fs.existsSync(abs)) archive.file(abs, { name: `${folder}/${sanitizeFilename(String(f.original_name || '附件'))}` });
+    }
+  }
+  await archive.finalize();
+});
+
+// v0.31.0 主观题 AI 批改建议（只给教师参考，不自动写分）
+app.post('/api/teacher/homeworks/:id/ai-suggest', auth('teacher'), async (req, res) => {
+  const hwId = Number(req.params.id); const uid = Number(req.body?.userId || 0);
+  const row = await q1('SELECT * FROM integration_homework WHERE id=?', [hwId]);
+  if (!row) return res.status(404).json({ error: '作业不存在' });
+  const own = await classOwnedBy(row.class_id, req.user.uid);
+  if (!own.ok) return res.status(own.status).json({ error: own.msg });
+  const sub = await q1('SELECT content, submitted_at FROM integration_homework_submission WHERE homework_id=? AND user_id=?', [hwId, uid]);
+  if (!sub) return res.status(404).json({ error: '该学员尚未提交' });
+  const st = await getAiEngineStatus();
+  if (!st.online) return res.status(503).json({ error: 'AI 引擎当前未在线，无法生成批改建议' });
+  const files = (await listSubmissionFileRows(hwId, uid)).map((f) => f.original_name).join('、') || '无';
+  const prompt = `你是课程助教。请根据作业要求与评分标准，为下面这份学员提交给出 0-100 的整数建议分数与 60-200 字的中文评语。\n只输出 JSON，格式：{"score": 85, "comment": "..."}\n\n作业标题：${row.title}\n作业要求：${row.content || '（无）'}\n评分标准：${row.rubric_json || '（无，请按作答完整度、准确性与表达评分）'}\n学员作答：${sub.content || '（未填写文字内容，仅有附件）'}\n附件列表：${files}`;
+  try {
+    const reply = await collectAiReply({ message: prompt, platformContext: `## 作业评分参考\n课程：${row.title}\n及格线：${row.pass_score} 分` });
+    const m = String(reply.text || '').match(/\{[\s\S]*\}/);
+    let score = null, comment = '';
+    if (m) { try { const j = JSON.parse(m[0]); score = Math.round(Number(j.score)); comment = String(j.comment || '').slice(0, 400); } catch { /* ignore */ } }
+    if (!comment) comment = String(reply.text || '').slice(0, 400);
+    if (Number.isFinite(score)) score = Math.min(100, Math.max(0, score));
+    res.json({ ok: true, score: Number.isFinite(score) ? score : null, comment, raw: String(reply.text || '').slice(0, 1200), model: reply.model || '' });
+  } catch (e) { res.status(502).json({ error: 'AI 批改建议生成失败：' + String(e.message || e).slice(0, 120) }); }
 });
 
 app.post('/api/teacher/homeworks/:id/grade', auth('teacher'), async (req, res) => {
@@ -6460,23 +7185,144 @@ app.get('/api/screen/:classId', async (req, res) => {
       signin.qrDataUrl = await qrDataUrl(url);
     }
   }
-  const rushes = await listRushesWithResponses(classId, 3);
-  const rush = rushes.find((r) => r.status === 'open') || rushes[0] || null;
+  const rushes = await listRushesWithResponses(classId, 6);
+  let rush = rushes.find((r) => r.status === 'open') || rushes[0] || null;
   const polls = await listPollsWithResults(classId, null);
-  const poll = polls.find((p) => p.status === 'open') || polls[0] || null;
-  const qz = await q1("SELECT * FROM integration_quiz WHERE class_id=? AND status='open' ORDER BY id DESC LIMIT 1", [classId]);
-  let quiz = null;
-  if (qz) {
-    const stats = await q1('SELECT COUNT(*) AS n, AVG(score) AS avg_score FROM integration_quiz_submission WHERE quiz_id=?', [qz.id]);
-    const passed = await q1('SELECT COUNT(*) AS n FROM integration_quiz_submission WHERE quiz_id=? AND score>=?', [qz.id, qz.pass_score]);
-    quiz = { id: qz.id, title: qz.title, passScore: qz.pass_score, questionCount: mapQuiz(qz).questionCount, submittedCount: Number(stats?.n || 0), avgScore: stats && stats.n ? Math.round(Number(stats.avg_score)) : null, passCount: Number(passed?.n || 0) };
+  let poll = polls.find((p) => p.status === 'open') || polls[0] || null;
+  const qzRecent = await q("SELECT * FROM integration_quiz WHERE class_id=? AND status<>'draft' ORDER BY id DESC LIMIT 6", [classId]).catch(() => []);
+  let qz = qzRecent.find((x) => x.status === 'open') || qzRecent[0] || null;
+  const quizShape = async (row) => {
+    if (!row) return null;
+    const stats = await q1('SELECT COUNT(*) AS n, AVG(score) AS avg_score FROM integration_quiz_submission WHERE quiz_id=?', [row.id]);
+    const passed = await q1('SELECT COUNT(*) AS n FROM integration_quiz_submission WHERE quiz_id=? AND score>=?', [row.id, row.pass_score]);
+    return { id: row.id, title: row.title, passScore: row.pass_score, questionCount: mapQuiz(row).questionCount, submittedCount: Number(stats?.n || 0), avgScore: stats && stats.n ? Math.round(Number(stats.avg_score)) : null, passCount: Number(passed?.n || 0), status: row.status };
+  };
+  let quiz = await quizShape(qz);
+  // E3：投屏历史场次（?hist=s:12 / r:3 / p:4 / q:5），历史签到不再展示可复用签到码与二维码
+  const histKey = String(req.query.hist || '').trim();
+  if (/^s:\d+$/.test(histKey)) {
+    const hs = await q1('SELECT * FROM integration_signin WHERE id=? AND class_id=?', [Number(histKey.slice(2)), classId]);
+    if (hs) {
+      const recs = await q('SELECT r.user_id, u.name, r.signed_at FROM integration_signin_record r JOIN users u ON u.id=r.user_id WHERE r.signin_id=? ORDER BY r.signed_at', [hs.id]);
+      const mode = hs.mode || 'code';
+      signin = { id: hs.id, title: hs.title, code: '', mode, expiresAt: hs.expires_at, ended: true, signedCount: recs.length, records: recs.map((x) => ({ name: x.name, signedAt: x.signed_at })).slice(0, 30), gesture: mode === 'gesture' ? gestureFromStr(hs.gesture) : null, placeName: hs.place_name || '', radiusM: Number(hs.radius_m || 100) };
+    }
+  } else if (/^r:\d+$/.test(histKey)) {
+    rush = rushes.find((x) => Number(x.id) === Number(histKey.slice(2))) || rush;
+  } else if (/^p:\d+$/.test(histKey)) {
+    poll = polls.find((x) => Number(x.id) === Number(histKey.slice(2))) || poll;
+  } else if (/^q:\d+$/.test(histKey)) {
+    const hq = await q1('SELECT * FROM integration_quiz WHERE id=? AND class_id=?', [Number(histKey.slice(2)), classId]);
+    if (hq) quiz = await quizShape(hq);
   }
+  const signinHists = await q("SELECT s.id, s.title, s.mode, s.created_at, (SELECT COUNT(*) FROM integration_signin_record r WHERE r.signin_id=s.id) AS signed_count FROM integration_signin s WHERE s.class_id=? ORDER BY s.id DESC LIMIT 5", [classId]).catch(() => []);
   res.json({
     className: cls.name, term: cls.term || '本学期', teacherName: cls.teacher_name || '任课教师',
-    serverTime: new Date().toISOString(), totalMembers,
+    serverTime: new Date().toISOString(), totalMembers, histKey,
+    history: {
+      signins: signinHists.map((x) => ({ key: `s:${x.id}`, id: x.id, title: x.title || '课堂签到', mode: x.mode || 'code', createdAt: x.created_at, signedCount: Number(x.signed_count || 0) })),
+      rushes: rushes.slice(0, 5).map((x) => ({ key: `r:${x.id}`, id: x.id, title: x.question || '课堂抢答', createdAt: x.createdAt, status: x.status })),
+      polls: polls.slice(0, 5).map((x) => ({ key: `p:${x.id}`, id: x.id, title: x.question || '课堂投票', createdAt: x.createdAt, status: x.status })),
+      quizzes: qzRecent.slice(0, 5).map((x) => ({ key: `q:${x.id}`, id: x.id, title: x.title || '随堂测验', createdAt: x.created_at, status: x.status })),
+    },
     signin, rush, poll, quiz,
     discussions: await listDiscussions(classId, 4, 'student', 0),
   });
+});
+
+// ================= v0.31.0 全局搜索 / 通知中心 / 版本检测 =================
+app.get('/api/search', auth(), async (req, res) => {
+  const qStr = String(req.query.q || '').trim().slice(0, 60);
+  if (!qStr) return res.json({ groups: [] });
+  const like = `%${qStr.replace(/[%_]/g, '\\$&')}%`;
+  const role = req.user.role; const uid = req.user.uid;
+  let classIds = [];
+  if (role === 'teacher') classIds = (await q('SELECT id FROM integration_class WHERE teacher_id=?', [uid])).map((r) => Number(r.id));
+  else classIds = (await q('SELECT class_id FROM integration_class_member WHERE user_id=?', [uid])).map((r) => Number(r.class_id));
+  const groups = [];
+  const addGroup = (label, items) => { if (items && items.length) groups.push({ label, items: items.slice(0, 8) }); };
+  const BUILTIN_SEARCH = [
+    { id: 'deep-learning', title: '深度学习核心课：从感知机到 Transformer', lessons: ['从感知机到多层感知机', '损失函数与反向传播', '优化器、过拟合与 TensorFlow.js 真实小模型', '卷积神经网络 CNN', 'RNN、注意力与 Transformer', '训练循环与数据管道', '误差分析、调参与模型部署'] },
+    { id: 'python-start', title: 'Python 零基础起步', lessons: ['变量与数据类型', '条件与循环', '函数与模块', '列表与字典', '文件读写与异常'] },
+    { id: 'ai-study', title: '用 AI 学会学习', lessons: ['提问与提示词', '拆解学习目标', '用 AI 复盘错题', '建立学习计划'] },
+    { id: 'data-literacy', title: '数据分析第一课', lessons: ['数据与指标', '描述统计', '可视化与图表', '相关性与因果'] },
+  ];
+  const ql = qStr.toLowerCase();
+  const builtinHits = [];
+  for (const bc of BUILTIN_SEARCH) {
+    if (bc.title.toLowerCase().includes(ql)) builtinHits.push({ title: bc.title, sub: '内置课程', url: `#/learn/${bc.id}` });
+    bc.lessons.forEach((lt, i) => { if (lt.toLowerCase().includes(ql)) builtinHits.push({ title: lt, sub: bc.title.split('：')[0], url: `#/learn/${bc.id}/${i}` }); });
+  }
+  addGroup('内置课程', builtinHits);
+  const classRows = classIds.length ? await q(`SELECT id, name FROM integration_class WHERE id IN (${classIds.map(() => '?').join(',')}) AND name LIKE ? LIMIT 8`, [...classIds, like]) : [];
+  addGroup('班级', classRows.map((c) => ({ title: c.name, sub: '进入班级', url: role === 'teacher' ? `#/teacher/class/${c.id}` : `#/student/class/${c.id}` })));
+  if (classIds.length) {
+    const ph = classIds.map(() => '?').join(',');
+    const anns = await q(`SELECT a.id, a.class_id, a.title, a.content FROM integration_announcement a WHERE a.class_id IN (${ph}) AND a.title LIKE ? ORDER BY a.id DESC LIMIT 8`, [...classIds, like]);
+    addGroup('公告', anns.map((a) => ({ title: a.title, sub: String(a.content || '').slice(0, 50), url: role === 'teacher' ? `#/teacher/class/${a.class_id}?tab=manage&sec=announce` : `#/student/class/${a.class_id}?tab=notice` })));
+    const resRows = await q(`SELECT id, class_id, title, original_name FROM integration_class_resource WHERE class_id IN (${ph}) AND (title LIKE ? OR original_name LIKE ?) ORDER BY id DESC LIMIT 8`, [...classIds, like, like]);
+    addGroup('资料', resRows.map((r) => ({ title: r.title, sub: r.original_name, url: role === 'teacher' ? `#/teacher/class/${r.class_id}?tab=manage&sec=resources` : `#/student/class/${r.class_id}?tab=resources` })));
+    const discs = await q(`SELECT id, class_id, title FROM integration_discussion WHERE class_id IN (${ph}) AND (title LIKE ? OR content LIKE ?) ORDER BY id DESC LIMIT 8`, [...classIds, like, like]);
+    addGroup('讨论', discs.map((d) => ({ title: d.title, sub: '主题讨论', url: role === 'teacher' ? `#/teacher/class/${d.class_id}?tab=interact&sec=discussions` : `#/student/class/${d.class_id}?tab=discuss` })));
+    const hws = await q(`SELECT id, class_id, title FROM integration_homework WHERE class_id IN (${ph}) AND title LIKE ? ORDER BY id DESC LIMIT 8`, [...classIds, like]);
+    addGroup('作业', hws.map((h) => ({ title: h.title, sub: '作业', url: role === 'teacher' ? `#/teacher/class/${h.class_id}?tab=learn&sec=homework` : `#/student/homework/${h.id}` })));
+    const qzs = await q(`SELECT id, class_id, title FROM integration_quiz WHERE class_id IN (${ph}) AND title LIKE ? ORDER BY id DESC LIMIT 8`, [...classIds, like]);
+    addGroup('随堂测验', qzs.map((x) => ({ title: x.title, sub: '测验', url: role === 'teacher' ? `#/teacher/class/${x.class_id}?tab=learn&sec=quiz` : `#/student/quiz/${x.id}` })));
+    const exs = await q(`SELECT id, class_id, title FROM integration_exam WHERE class_id IN (${ph}) AND title LIKE ? ORDER BY id DESC LIMIT 8`, [...classIds, like]);
+    addGroup('考试', exs.map((x) => ({ title: x.title, sub: '正式考试', url: role === 'teacher' ? `#/teacher/class/${x.class_id}?tab=learn&sec=exam` : `#/student/exam/${x.id}` })));
+    if (role === 'teacher') {
+      const qb = await q(`SELECT id, class_id, title, type FROM integration_question WHERE class_id IN (${ph}) AND title LIKE ? ORDER BY id DESC LIMIT 8`, [...classIds, like]);
+      addGroup('题库', qb.map((x) => ({ title: x.title, sub: x.type || '题目', url: `#/teacher/class/${x.class_id}?tab=learn&sec=question-bank` })));
+    }
+  }
+  const coursesRows = await q('SELECT id, title FROM courses WHERE title LIKE ? ORDER BY id DESC LIMIT 8', [like]).catch(() => []);
+  addGroup('课程', coursesRows.map((c) => ({ title: c.title, sub: '课程中心', url: '#/learn' })));
+  res.json({ groups });
+});
+
+app.get('/api/notifications', auth(), async (req, res) => {
+  const uid = req.user.uid; const role = req.user.role;
+  const items = [];
+  if (role === 'student') {
+    const rem = await q('SELECT id, class_id, message, read_at, created_at FROM integration_reminder WHERE student_id=? ORDER BY id DESC LIMIT 15', [uid]).catch(() => []);
+    for (const r of rem) items.push({ id: `r${r.id}`, type: '提醒', title: '学习提醒', body: r.message, time: r.created_at, read: !!r.read_at, url: r.class_id ? `#/student/class/${r.class_id}` : '#/review' });
+    const classIds = (await q('SELECT class_id FROM integration_class_member WHERE user_id=?', [uid])).map((r) => Number(r.class_id));
+    if (classIds.length) {
+      const anns = await q(`SELECT id, class_id, title, content, created_at FROM integration_announcement WHERE class_id IN (${classIds.map(() => '?').join(',')}) ORDER BY id DESC LIMIT 8`, classIds).catch(() => []);
+      for (const a of anns) items.push({ id: `a${a.id}`, type: '公告', title: a.title, body: String(a.content || '').slice(0, 90), time: a.created_at, read: true, url: `#/student/class/${a.class_id}?tab=notice` });
+    }
+  } else {
+    const classes = await q('SELECT id, name FROM integration_class WHERE teacher_id=?', [uid]);
+    if (classes.length) {
+      const ph = classes.map(() => '?').join(',');
+      const anns = await q(`SELECT id, class_id, title, content, created_at FROM integration_announcement WHERE class_id IN (${ph}) ORDER BY id DESC LIMIT 6`, classes.map((c) => c.id)).catch(() => []);
+      for (const a of anns) items.push({ id: `a${a.id}`, type: '公告', title: a.title, body: String(a.content || '').slice(0, 90), time: a.created_at, read: true, url: `#/teacher/class/${a.class_id}?tab=manage&sec=announce` });
+      const pend = await q(`SELECT h.id, h.class_id, h.title, COUNT(s.user_id) AS n FROM integration_homework h JOIN integration_homework_submission s ON s.homework_id=h.id AND s.score IS NULL WHERE h.class_id IN (${ph}) GROUP BY h.id ORDER BY h.id DESC LIMIT 6`, classes.map((c) => c.id)).catch(() => []);
+      for (const p of pend) items.push({ id: `h${p.id}`, type: '待批改', title: p.title, body: `${Number(p.n || 0)} 份提交待批改`, time: new Date().toISOString(), read: false, url: `#/teacher/class/${p.class_id}?tab=manage&sec=homework` });
+    }
+  }
+  items.sort((a, b) => new Date(b.time || 0) - new Date(a.time || 0));
+  res.json({ items: items.slice(0, 30), unread: items.filter((x) => !x.read).length });
+});
+app.post('/api/notifications/read-all', auth(), async (req, res) => {
+  if (req.user.role === 'student') await q('UPDATE integration_reminder SET read_at=NOW() WHERE student_id=? AND read_at IS NULL', [req.user.uid]);
+  res.json({ ok: true });
+});
+
+app.get('/api/app/version', async (req, res) => {
+  let android = { available: false, version: '', size: 0, updatedAt: null, downloadUrl: '/download/studyflow-android.apk' };
+  const dlDirs = [path.join(__dirname, '..', 'download'), path.join(__dirname, '..', '..', 'web', 'download')];
+  let meta = null;
+  for (const d of dlDirs) {
+    try {
+      const st = await fs.promises.stat(path.join(d, 'studyflow-android.apk'));
+      android = { available: true, version: '', size: st.size, updatedAt: st.mtime, downloadUrl: '/download/studyflow-android.apk' };
+      try { meta = JSON.parse(await fs.promises.readFile(path.join(d, 'version.json'), 'utf8')); } catch { /* ignore */ }
+      break;
+    } catch { /* 尝试下一个目录 */ }
+  }
+  if (meta) android = { ...android, ...meta };
+  res.json({ web: { version: HUB_VERSION }, android });
 });
 
 // ---------------------------------------------------------------------------
@@ -7643,6 +8489,36 @@ async function resolveStudentTutorScope(user, requestedClassId) {
 // v0.22.0：AI 导师长期学习记忆（参考 DeepTutor L1/L2/L3 可审计记忆；从现有学情数据实时汇总，不存敏感原文）
 const learnerMemoryCache = new Map();
 const LEARNER_MEMORY_TTL_MS = 15000;
+function memorySnapshotPayload(memory) {
+  const l2 = Array.isArray(memory?.layers?.l2) ? memory.layers.l2 : [];
+  const facts = l2.map((f) => ({ label: f.label || '', text: f.text || '' }));
+  const weak = [];
+  for (const f of facts) if (f.label === '薄弱知识点' && f.text) weak.push(f.text);
+  return {
+    counts: memory?.counts || {},
+    headline: memory?.layers?.l3?.headline || '',
+    facts,
+    weakKps: weak,
+    nextName: memory?.masteryPath?.next?.name || '',
+    nextHref: memory?.masteryPath?.next?.href || '',
+    dueReviews: memory?.masteryPath?.summary?.dueReviews || 0,
+    averageMastery: memory?.tracing?.summary?.averageMastery || 0,
+    nextActions: (memory?.nextActions || []).map((a) => ({ label: a.label, detail: a.detail, href: a.href || '' })),
+  };
+}
+
+async function saveMemorySnapshotIfChanged(uid, classId, memory) {
+  try {
+    const summary = memorySnapshotPayload(memory);
+    const fingerprint = crypto.createHash('sha1').update(JSON.stringify(summary)).digest('hex');
+    const cid = Number(classId || 0) || 0;
+    const last = await q1('SELECT fingerprint FROM integration_memory_snapshot WHERE user_id=? AND class_id=? ORDER BY id DESC LIMIT 1', [uid, cid]);
+    if (last && last.fingerprint === fingerprint) return null;
+    const r = await pool.query('INSERT INTO integration_memory_snapshot (user_id, class_id, fingerprint, summary_json) VALUES (?,?,?,?)', [uid, cid, fingerprint, JSON.stringify(summary)]);
+    return Number(r[0].insertId);
+  } catch (e) { console.warn('[hub] memory snapshot failed:', e.message); return null; }
+}
+
 async function buildLearnerMemoryForStudent(user, requestedClassId, opts = {}) {
   const cid = requestedClassId ? Number(requestedClassId) : 0;
   const key = `${user.uid}:${Number.isFinite(cid) ? cid : 0}`;
@@ -7685,12 +8561,79 @@ async function buildLearnerMemoryForStudent(user, requestedClassId, opts = {}) {
     tracing,
     masteryPath,
   });
+  await saveMemorySnapshotIfChanged(user.uid, scope.cls ? scope.cls.id : 0, memory);
   learnerMemoryCache.set(key, { at: Date.now(), data: memory });
   if (learnerMemoryCache.size > 500) {
     const oldest = [...learnerMemoryCache.entries()].sort((a, b) => a[1].at - b[1].at).slice(0, 100);
     for (const [k] of oldest) learnerMemoryCache.delete(k);
   }
   return memory;
+}
+
+async function collectAiReply({ message, platformContext = '', history = [] }) {
+  const st = await getAiEngineStatus();
+  if (!st.online) throw new Error('AI 引擎暂不可用，请稍后再试');
+  const upstream = await fetch(`${AI_ENGINE_URL}/api/chat/stream`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+    body: JSON.stringify({ message, history, platformContext }), signal: AbortSignal.timeout(45000),
+  });
+  if (!upstream.ok || !upstream.body) {
+    let detail = ''; try { detail = await upstream.text(); } catch { /* ignore */ }
+    throw new Error(`AI 引擎返回 ${upstream.status}${detail ? `：${detail.slice(0, 120)}` : ''}`);
+  }
+  const reader = upstream.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '', model = '', err = '';
+  const parser = createSseParser({
+    onEvent(evt) {
+      if (!evt || !evt.data || evt.data === '[DONE]') return;
+      try {
+        const d = JSON.parse(evt.data);
+        if (typeof d.delta === 'string') text += d.delta;
+        if (typeof d.model === 'string' && d.model) model = d.model;
+        if (typeof d.error === 'string') err = d.error;
+      } catch { /* ignore */ }
+    },
+  });
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parser.feed(decoder.decode(value, { stream: true }));
+  }
+  parser.feed(decoder.decode());
+  if (err) throw new Error(err);
+  return { text: text.trim(), model };
+}
+
+function parseAiJsonArray(text) {
+  const clean = String(text || '').replace(/```json/gi, '').replace(/```/g, '').trim();
+  const start = clean.indexOf('[');
+  const end = clean.lastIndexOf(']');
+  if (start < 0 || end <= start) return [];
+  try { const arr = JSON.parse(clean.slice(start, end + 1)); return Array.isArray(arr) ? arr : []; } catch { return []; }
+}
+
+function normalizeTargetedQuestion(raw, fallbackKp = '') {
+  if (!raw || typeof raw !== 'object') return null;
+  const type = ['single', 'multiple', 'judge'].includes(raw.type) ? raw.type : 'single';
+  const stem = String(raw.stem || raw.question || raw.title || '').replace(/\s+/g, ' ').trim().slice(0, 400);
+  let options = Array.isArray(raw.options) ? raw.options.map((o) => String(o == null ? '' : o).trim().slice(0, 160)).filter(Boolean).slice(0, 6) : [];
+  if (type === 'judge' && options.length < 2) options = ['正确', '错误'];
+  if (!stem || options.length < 2) return null;
+  let answer = raw.answer;
+  if (type === 'multiple') {
+    if (!Array.isArray(answer)) answer = [answer];
+    answer = [...new Set(answer.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n < options.length))].sort((a, b) => a - b);
+    if (!answer.length) return null;
+  } else {
+    answer = Number(answer);
+    if (!Number.isInteger(answer) || answer < 0 || answer >= options.length) return null;
+  }
+  return {
+    type, stem, options, answer: type === 'multiple' ? answer : answer,
+    analysis: String(raw.analysis || raw.explain || '').trim().slice(0, 600),
+    knowledgePoint: String(raw.knowledgePoint || fallbackKp || '').trim().slice(0, 40),
+  };
 }
 
 async function buildStudentTutorBlock(user, requestedClassId, opts = {}) {
@@ -7714,7 +8657,15 @@ async function buildStudentTutorBlock(user, requestedClassId, opts = {}) {
   } catch (e) {
     console.warn('[hub] learner memory build failed:', e.message);
   }
-  return { block, scope, references: retrieval.refs || [], memory };
+  // v0.28.0：教师上传的课程资料也进入 RAG（与内置课程原文并列，引用可下载资料）
+  let resourceRefs = [];
+  try {
+    const resCtx = await retrieveResourceContextForStudent(user, requestedClassId, opts.query || '');
+    if (resCtx.block) { block += `\n\n${resCtx.block}`; resourceRefs = resCtx.refs || []; }
+  } catch (e) {
+    console.warn('[hub] resource rag failed:', e.message);
+  }
+  return { block, scope, references: [...(retrieval.refs || []), ...resourceRefs].slice(0, 4), memory };
 }
 
 async function buildTeacherAssistantContext(user, requestedClassId) {
@@ -7920,6 +8871,273 @@ app.get('/api/student/mastery-path', auth('student'), async (req, res) => {
   }
   const masteryPath = composeMasteryPath({ snapshot: scope.snapshot, knowledgePoints: kpRows, tracing, lastAttemptAtByName, now: new Date() });
   res.json({ masteryPath, tracing, wrongBook: { pending: wrongBook.summary?.pending || 0 } });
+});
+
+// v0.27.0 今日学习计划与间隔复习队列（基于掌握路径 + 待攻克错题，真实数据可解释）
+async function buildStudyPlanForStudent(user, requestedClassId, now = new Date()) {
+  const scope = await resolveStudentTutorScope(user, requestedClassId || null);
+  const [wrongBook, samples] = await Promise.all([
+    buildStudentWrongBook(user.uid),
+    collectKpSamples({ studentUid: user.uid }),
+  ]);
+  const kpRows = summarizeKpSamples(samples);
+  const allKps = scope.snapshot && Array.isArray(scope.snapshot.nodes) ? scope.snapshot.nodes.map((n) => n.name) : [];
+  const tracing = composeKnowledgeTracing({ samples, allKps, now });
+  const lastAttemptAtByName = {};
+  for (const smp of samples) {
+    if (!smp || !smp.name || !smp.ts) continue;
+    if (Number(smp.ts) > (lastAttemptAtByName[smp.name] || 0)) lastAttemptAtByName[smp.name] = Number(smp.ts);
+  }
+  const masteryPath = composeMasteryPath({ snapshot: scope.snapshot, knowledgePoints: kpRows, tracing, lastAttemptAtByName, now });
+  const courseId = masteryPath.courseId || DEFAULT_COURSE_ID;
+  const items = [];
+  const nodeById = new Map((masteryPath.items || []).map((it) => [it.id, it]));
+  for (const r of (masteryPath.reviews || []).filter((x) => x.due).slice(0, 4)) {
+    const node = nodeById.get(r.id);
+    const lesson = node ? Number(node.lesson) || 0 : 0;
+    items.push({
+      key: `review:${r.id}`, kind: 'review', title: `复习「${r.name}」`,
+      desc: `到期复习 · 当前掌握度 ${r.mastery}% · 做完第 ${lesson + 1} 课自测巩固`,
+      href: `#/learn/${courseId}/${lesson}?sec=quiz`,
+      badge: '到期复习',
+    });
+  }
+  if (masteryPath.next) {
+    const nx = masteryPath.next;
+    items.push({
+      key: `learn:${nx.id}`, kind: 'learn', title: `学习「${nx.name}」`,
+      desc: `第 ${Number(nx.lesson) + 1} 课「${nx.lessonTitle || ''}」 · ${nx.state === 'learning' ? '先完成课时自测' : '按先修顺序开始'}`,
+      href: nx.href || `#/learn/${courseId}/${Number(nx.lesson) || 0}`, badge: '下一步',
+    });
+  }
+  const pending = Number(wrongBook.summary?.pending || 0);
+  if (pending > 0) {
+    items.push({
+      key: 'wrong:practice', kind: 'wrong', title: `重练 ${pending} 道待攻克错题`,
+      desc: '错题本里仍有待攻克内容，组一套重练卷集中处理',
+      href: '#/student/wrong-book?status=pending', badge: '错题重练',
+    });
+  }
+  if (!items.length) {
+    items.push({ key: 'learn:start', kind: 'learn', title: '从深度学习第 1 课开始', desc: '还没有学习记录，先读一节并完成自测', href: '#/learn/deep-learning/0', badge: '开始学习' });
+  }
+  const dayKey = dayjs(now).utcOffset(8).format('YYYY-MM-DD');
+  const checks = await q('SELECT item_key FROM integration_study_plan_check WHERE user_id=? AND day_key=?', [user.uid, dayKey]);
+  const doneSet = new Set(checks.map((x) => String(x.item_key)));
+  const outItems = items.map((it) => ({ ...it, done: doneSet.has(it.key) }));
+  return {
+    date: dayKey,
+    generatedAt: now.toISOString(),
+    items: outItems,
+    summary: {
+      total: outItems.length,
+      done: outItems.filter((x) => x.done).length,
+      dueReviews: outItems.filter((x) => x.kind === 'review').length,
+      pendingWrong: pending,
+      nextName: masteryPath.next ? masteryPath.next.name : '',
+    },
+  };
+}
+
+app.get('/api/student/study-plan', auth('student'), async (req, res) => {
+  const cid = Number(req.query.classId || 0) || null;
+  res.json(await buildStudyPlanForStudent(req.user, cid));
+});
+
+app.post('/api/student/study-plan/check', auth('student'), async (req, res) => {
+  const key = String(req.body?.key || '').trim();
+  if (!/^[A-Za-z0-9_:-]{3,120}$/.test(key)) return res.status(400).json({ error: '计划项标识不正确' });
+  const done = req.body?.done !== false;
+  const cid = Number(req.body?.classId || 0) || null;
+  const plan = await buildStudyPlanForStudent(req.user, cid);
+  if (!plan.items.some((x) => x.key === key)) return res.status(404).json({ error: '该计划项今天不存在或已过期' });
+  if (done) {
+    await q('INSERT INTO integration_study_plan_check (user_id, item_key, day_key) VALUES (?,?,?) ON DUPLICATE KEY UPDATE done_at=NOW()', [req.user.uid, key, plan.date]);
+  } else {
+    await q('DELETE FROM integration_study_plan_check WHERE user_id=? AND item_key=? AND day_key=?', [req.user.uid, key, plan.date]);
+  }
+  res.json({ ok: true, plan: await buildStudyPlanForStudent(req.user, cid) });
+});
+
+// ================= v0.28.0 AI 导师 2.0 =================
+// C1：错题本某题的苏格拉底式分步提示（级别 1 概念提示 → 2 思路 → 3 完整解析）
+app.post('/api/student/wrong-book/:id/explain', auth('student'), async (req, res) => {
+  const uid = req.user.uid;
+  const id = String(req.params.id || '').trim().toLowerCase();
+  if (!/^[0-9a-f]{40}$/.test(id)) return res.status(400).json({ error: '错题编号不正确' });
+  const level = Math.min(3, Math.max(1, Number(req.body?.level) || 1));
+  const cid = Number(req.body?.classId || 0) || null;
+  try {
+    const wb = await buildStudentWrongBook(uid);
+    const item = wb.items.find((it) => it.id === id);
+    if (!item) return res.status(404).json({ error: '错题不存在或已移除' });
+    const questionBlock = [
+      '## 当前要讲解的错题（仅用于本轮讲解，不要透露无关内容）',
+      `- 题型：${wrongTypeLabel(item.type)}`,
+      `- 知识点：${item.knowledgePoint || '未分类'}`,
+      `- 题干：${item.stem}`,
+      WRONGBOOK_TEXT_TYPES.has(item.type) ? `- 参考/正确答案：${item.answerText || '暂无'}` : `- 选项：${(item.options || []).map((o, i) => `${String.fromCharCode(65 + i)}. ${o}`).join('；')}`,
+      WRONGBOOK_TEXT_TYPES.has(item.type) ? `- 学生上次作答：${item.myAnswerText || '未作答'}` : `- 正确答案：${(item.correctIndexes || []).map((i) => String.fromCharCode(65 + i)).join('、') || '暂无'}；学生上次选择：${(item.myIndexes || []).map((i) => String.fromCharCode(65 + i)).join('、') || '未作答'}`,
+      item.analysis ? `- 原解析：${item.analysis}` : '- 原解析：暂无',
+    ].join('\n');
+    const levelRule = level === 1
+      ? '级别 1（概念提示）：只指出本题考的核心概念和容易混淆的点，最多 2 个短问题引导学生自己想；**绝对不要给出正确选项、最终答案或完整解题步骤**。'
+      : level === 2
+        ? '级别 2（思路提示）：给出解题思路与关键步骤，一次只列 2–3 步；**仍然不要直接说出最终答案或正确选项**，结尾用问题引导学生自己得出答案。'
+        : '级别 3（完整解析）：给出完整解题过程、正确答案与为什么其他选项/常见错因不对，并指出学生上次错在哪一步；最后给一道同知识点的自测小提示。';
+    const tutor = await buildStudentTutorBlock(req.user, cid, { query: `${item.knowledgePoint || ''} ${item.stem}` });
+    const platformContext = `${tutor.block}\n\n${questionBlock}\n\n## 本轮回答要求\n- ${levelRule}\n- 结合平台的学习记忆与课程原文（若提供引用）；没有依据不要编造。\n- 回答用中文、分短段或编号列表，适合手机阅读。`;
+    const reply = await collectAiReply({ message: `请按级别 ${level} 讲解这道错题。`, platformContext });
+    res.json({ ok: true, level, text: reply.text, model: reply.model || '', references: tutor.references || [] });
+  } catch (e) {
+    res.status(503).json({ error: String(e && e.message || e).slice(0, 200) || 'AI 暂时不可用' });
+  }
+});
+
+// C2：学员端针对性练习（班级题库优先 → 内置课程自测 → AI 生成草案兜底）
+function targetedPracticeView(row, { withAnswers = false } = {}) {
+  if (!row) return null;
+  const questions = typeof row.questions_json === 'string' ? safeJson(row.questions_json) : row.questions_json;
+  const answers = typeof row.answers_json === 'string' ? safeJson(row.answers_json) : row.answers_json;
+  const base = { id: Number(row.id), knowledgePoint: row.knowledge_point || '', title: row.title || '', source: row.source || '', status: row.status, score: row.score == null ? null : Number(row.score), correctCount: row.correct_count == null ? null : Number(row.correct_count), submittedAt: row.submitted_at || null, createdAt: row.created_at || null, questionCount: Array.isArray(questions) ? questions.length : 0 };
+  if (row.status !== 'submitted' || !withAnswers) {
+    return { ...base, questions: (questions || []).map((qq, i) => ({ no: i + 1, type: qq.type, stem: qq.stem, options: qq.options || [], knowledgePoint: qq.knowledgePoint || row.knowledge_point || '' })) };
+  }
+  return { ...base, questions: (questions || []).map((qq, i) => ({ no: i + 1, type: qq.type, stem: qq.stem, options: qq.options || [], knowledgePoint: qq.knowledgePoint || row.knowledge_point || '', answer: qq.answer, analysis: qq.analysis || '', submittedAnswer: Array.isArray(answers) ? answers[i] : undefined, correct: targetedPracticeCorrect(qq, Array.isArray(answers) ? answers[i] : undefined) })) };
+}
+
+app.post('/api/student/practice/generate', auth('student'), async (req, res) => {
+  const uid = req.user.uid;
+  const want = Math.min(8, Math.max(3, Number(req.body?.count) || 5));
+  const cid = Number(req.body?.classId || 0) || null;
+  try {
+    const [wb, samples] = await Promise.all([buildStudentWrongBook(uid), collectKpSamples({ studentUid: uid })]);
+    const kpRows = summarizeKpSamples(samples);
+    const weak = kpRows.filter((k) => k.name !== WRONG_BOOK_UNCLASSIFIED && (k.pending > 0 || k.accuracy < 80)).sort((a, b) => (b.pending > 0 ? 1 : 0) - (a.pending > 0 ? 1 : 0) || a.accuracy - b.accuracy);
+    const reqKp = String(req.body?.knowledgePoint || '').trim().slice(0, 40);
+    const targetKp = reqKp || (wb.summary.knowledgePoints || []).find((k) => k.name !== WRONG_BOOK_UNCLASSIFIED && k.pending > 0)?.name || weak[0]?.name || '神经元与感知机';
+    const picked = [];
+    const seen = new Set();
+    const addQ = (q, source) => {
+      const nq = normalizeTargetedQuestion(q, targetKp);
+      if (!nq) return false;
+      const key = `${nq.type}:${nq.stem}`;
+      if (seen.has(key)) return false;
+      seen.add(key); picked.push({ ...nq, source }); return true;
+    };
+    // 1) 班级题库（本班 / 全部班级）
+    const bankRows = await q(
+      `SELECT qb.* FROM integration_question qb JOIN integration_class_member m ON m.class_id=qb.class_id AND m.user_id=?
+        ${cid ? 'AND qb.class_id=?' : ''} ORDER BY qb.id DESC`, cid ? [uid, cid] : [uid]);
+    const bank = bankRows.map(mapQuestionBankRow).filter((it) => WRONGBOOK_TYPES.has(it.type));
+    const near = bank.filter((it) => (it.knowledgePoint || '') === targetKp);
+    const rest = bank.filter((it) => (it.knowledgePoint || '') !== targetKp);
+    for (const it of shuffleCopy(near)) { if (picked.length >= want) break; addQ(it, 'bank'); }
+    for (const it of shuffleCopy(rest)) { if (picked.length >= want) break; addQ(it, 'bank'); }
+    // 2) 内置课程自测（确定性兜底）
+    if (picked.length < want) {
+      const fallback = [];
+      for (const c of COURSES) for (const l of (c.lessons || [])) for (const q of (l.quiz || [])) {
+        const text = `${l.title} ${q.q} ${q.explain || ''}`;
+        const score = text.includes(targetKp) ? 2 : (c.id === 'deep-learning' ? 1 : 0);
+        if (score > 0) fallback.push({ q, score, lesson: l.title });
+      }
+      fallback.sort((a, b) => b.score - a.score);
+      for (const f of shuffleCopy(fallback.slice(0, 10))) {
+        if (picked.length >= want) break;
+        addQ({ type: 'single', stem: `【${f.lesson}】${f.q.q}`, options: f.q.options, answer: f.q.answer, analysis: f.q.explain || '' }, 'builtin');
+      }
+    }
+    // 3) 不足时让 AI 生成草案（校验失败或离线则如实返回已有题）
+    let aiNote = '';
+    if (picked.length < want) {
+      try {
+        const need = want - picked.length;
+        const prompt = `请为知识点「${targetKp}」生成 ${need} 道中文单项选择题，难度适合刚学完该知识点的学生。只输出 JSON 数组，不要 Markdown 代码块，每项格式：{"type":"single","stem":"题干","options":["A","B","C","D"],"answer":0,"analysis":"解析","knowledgePoint":"${targetKp}"}。答案必须是 0 开始的选项下标；解析要说明为什么选它。`;
+        const reply = await collectAiReply({ message: prompt, platformContext: '你是出题助手，只输出合法 JSON 数组。' });
+        const drafted = parseAiJsonArray(reply.text);
+        for (const d of drafted) { if (picked.length >= want) break; addQ(d, 'ai'); }
+        if (drafted.length) aiNote = `其中 ${picked.filter((x) => x.source === 'ai').length} 道由 AI 生成并校验`;
+      } catch (e) { aiNote = `AI 生成不可用（${String(e && e.message || e).slice(0, 60)}）`; }
+    }
+    if (!picked.length) return res.status(400).json({ error: '当前题库与内置自测都不足以生成练习，请稍后再试' });
+    const title = `针对性练习 · ${targetKp}`.slice(0, 160);
+    const source = picked.every((x) => x.source === 'bank') ? 'bank' : (picked.some((x) => x.source === 'ai') ? 'ai' : 'bank');
+    const r = await pool.query(
+      "INSERT INTO integration_targeted_practice (user_id, knowledge_point, title, source, questions_json, status) VALUES (?,?,?,?,?,'open')",
+      [uid, targetKp, title, source, JSON.stringify(picked)]);
+    const row = await q1('SELECT * FROM integration_targeted_practice WHERE id=?', [r[0].insertId]);
+    res.json({ ok: true, practice: targetedPracticeView(row), note: aiNote || `围绕「${targetKp}」组了 ${picked.length} 道题` });
+  } catch (e) { res.status(500).json({ error: String(e && e.message || e).slice(0, 200) }); }
+});
+
+app.get('/api/student/practice/:id', auth('student'), async (req, res) => {
+  const row = await q1('SELECT * FROM integration_targeted_practice WHERE id=? AND user_id=?', [Number(req.params.id), req.user.uid]);
+  if (!row) return res.status(404).json({ error: '练习不存在' });
+  res.json({ practice: targetedPracticeView(row, { withAnswers: row.status === 'submitted' }) });
+});
+
+app.post('/api/student/practice/:id/submit', auth('student'), async (req, res) => {
+  const uid = req.user.uid;
+  const row = await q1('SELECT * FROM integration_targeted_practice WHERE id=? AND user_id=?', [Number(req.params.id), uid]);
+  if (!row) return res.status(404).json({ error: '练习不存在' });
+  if (row.status === 'submitted') return res.status(409).json({ error: '这套练习已经交卷了' });
+  const questions = typeof row.questions_json === 'string' ? safeJson(row.questions_json) : row.questions_json;
+  const raw = Array.isArray(req.body?.answers) ? req.body.answers : null;
+  if (!raw || raw.length !== questions.length) return res.status(400).json({ error: '请完成全部题目后再交卷' });
+  const normalized = [];
+  for (let i = 0; i < questions.length; i += 1) {
+    const qq = questions[i];
+    const arr = Array.isArray(raw[i]) ? raw[i] : [raw[i]];
+    const nums = [...new Set(arr.map(Number).filter((n) => Number.isInteger(n)))].sort((a, b) => a - b);
+    if (!nums.length) return res.status(400).json({ error: `第 ${i + 1} 题还没有作答` });
+    if (nums.some((n) => n < 0 || n >= (qq.options || []).length)) return res.status(400).json({ error: `第 ${i + 1} 题选项不正确` });
+    if (qq.type !== 'multiple' && nums.length !== 1) return res.status(400).json({ error: `第 ${i + 1} 题只能选择一个选项` });
+    normalized.push(nums);
+  }
+  let correctCount = 0;
+  questions.forEach((qq, i) => { if (targetedPracticeCorrect(qq, normalized[i])) correctCount += 1; });
+  const score = Math.round((correctCount / Math.max(1, questions.length)) * 100);
+  await pool.query("UPDATE integration_targeted_practice SET answers_json=?, status='submitted', score=?, correct_count=?, submitted_at=NOW(3) WHERE id=? AND user_id=? AND status='open'", [JSON.stringify(normalized), score, correctCount, row.id, uid]);
+  await addEvent({ userId: uid, role: 'student', eventType: 'practice_submit', payload: { practiceId: row.id, knowledgePoint: row.knowledge_point, score, correctCount, total: questions.length } });
+  const fresh = await q1('SELECT * FROM integration_targeted_practice WHERE id=?', [row.id]);
+  res.json({ ok: true, practice: targetedPracticeView(fresh, { withAnswers: true }) });
+});
+
+// C4：AI 回答收藏笔记
+app.get('/api/assistant/favorites', auth(), async (req, res) => {
+  const rows = await q('SELECT id, conversation_id, message_id, title, content, created_at FROM integration_ai_favorite WHERE user_id=? ORDER BY id DESC LIMIT 50', [req.user.uid]);
+  res.json({ items: rows.map((r) => ({ id: r.id, conversationId: r.conversation_id, messageId: r.message_id, title: r.title, content: r.content, createdAt: r.created_at })) });
+});
+app.post('/api/assistant/favorites', auth(), async (req, res) => {
+  const content = String(req.body?.content || '').trim().slice(0, 8000);
+  if (!content) return res.status(400).json({ error: '收藏内容不能为空' });
+  const title = (String(req.body?.title || '').trim() || content.split(/\n/)[0]).slice(0, 160);
+  const r = await pool.query('INSERT INTO integration_ai_favorite (user_id, conversation_id, message_id, title, content) VALUES (?,?,?,?,?)', [req.user.uid, req.body?.conversationId || null, req.body?.messageId || null, title, content]);
+  res.json({ ok: true, id: Number(r[0].insertId) });
+});
+app.delete('/api/assistant/favorites/:id', auth(), async (req, res) => {
+  await q('DELETE FROM integration_ai_favorite WHERE id=? AND user_id=?', [Number(req.params.id), req.user.uid]);
+  res.json({ ok: true });
+});
+
+// v0.27.0 导师记忆变化时间线（结构化摘要，不存聊天原文）
+app.get('/api/assistant/memory/history', auth(), async (req, res) => {
+  const cid = Number(req.query.classId || 0) || 0;
+  let uid = req.user.uid;
+  if (req.user.role === 'teacher') {
+    const sid = Number(req.query.studentUid || 0);
+    if (!cid || !sid) return res.status(400).json({ error: '请指定班级和学员' });
+    const own = await classOwnedBy(cid, req.user.uid);
+    if (!own.ok) return res.status(own.status).json({ error: own.msg });
+    const member = await q1('SELECT 1 AS ok FROM integration_class_member WHERE class_id=? AND user_id=?', [cid, sid]);
+    if (!member) return res.status(404).json({ error: '该学员不在这个班级中' });
+    uid = sid;
+  }
+  const limit = Math.min(20, Math.max(1, Number(req.query.limit || 10)));
+  const rows = await q('SELECT id, class_id, fingerprint, summary_json, created_at FROM integration_memory_snapshot WHERE user_id=? AND class_id=? ORDER BY id DESC LIMIT ?', [uid, cid, limit]);
+  const items = rows.map((r) => ({ id: r.id, classId: r.class_id, createdAt: r.created_at, summary: typeof r.summary_json === 'string' ? safeJson(r.summary_json) : r.summary_json }));
+  res.json({ items });
 });
 
 app.get('/api/teacher/classes/:id/knowledge-tracing', auth('teacher'), async (req, res) => {

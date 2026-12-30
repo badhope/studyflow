@@ -62,6 +62,21 @@ function resolveRuntimes() {
     gcc: findOnPath(process.env.CODE_SANDBOX_GCC || 'gcc'),
     gpp: findOnPath(process.env.CODE_SANDBOX_GPP || 'g++'),
     prlimit: findOnPath('prlimit'),
+    bwrap: findOnPath(process.env.CODE_SANDBOX_BWRAP || 'bwrap'),
+  };
+}
+
+function sandboxIsolationInfo() {
+  const rt = resolveRuntimes();
+  const requireIso = process.env.CODE_SANDBOX_REQUIRE_ISOLATION === '1';
+  if (rt.bwrap && process.env.CODE_SANDBOX_USE_BWRAP === '1') {
+    return { mode: 'bwrap+prlimit', namespaces: true, requireIsolation: requireIso, note: '已启用 bubblewrap 命名空间隔离 + prlimit 资源限制' };
+  }
+  return {
+    mode: rt.prlimit ? 'prlimit' : 'basic', namespaces: false, requireIsolation: requireIso,
+    note: rt.bwrap
+      ? '检测到 bwrap，但当前容器未授权命名空间（需在部署环境确认可用并设置 CODE_SANDBOX_USE_BWRAP=1）；当前使用 prlimit 资源限制 + 临时目录隔离'
+      : '当前环境未安装/未授权 bwrap 命名空间隔离；使用 prlimit 资源限制 + 临时目录隔离，并已限制 CPU / 内存 / 进程数 / 输出大小',
   };
 }
 
@@ -187,6 +202,10 @@ async function runCodeSandbox({ source, language = 'python', testCases = [], tim
   const rt = resolveRuntimes();
   const runtime = runtimeForLanguage(language, rt);
   if (!runtime.cmd) return failBase('system_error', `代码沙箱暂不可用：服务器未安装 ${runtime.missing}`);
+  const iso = sandboxIsolationInfo();
+  if (iso.requireIsolation && !iso.namespaces) {
+    return failBase('system_error', '代码沙箱未启用强命名空间隔离（当前仅 prlimit 资源限制），按 CODE_SANDBOX_REQUIRE_ISOLATION 策略拒绝评测不可信代码。');
+  }
   const code = String(source == null ? '' : source);
   if (!code.trim()) return failBase('invalid_input', '代码不能为空');
   if (code.length > CODE_LIMITS.sourceMax) return failBase('invalid_input', `代码过长（最多 ${CODE_LIMITS.sourceMax} 字）`);
@@ -248,7 +267,7 @@ async function runCodeSandbox({ source, language = 'python', testCases = [], tim
         const asMb = language === 'javascript' ? Math.max(ml * 4, 1024) : ml;
         const cpuSec = Math.max(1, Math.ceil(tl / 1000) + 1);
         args = [
-          `--as=${asMb * 1024 * 1024}`, '--fsize=67108864', '--nofile=64', '--core=0', `--cpu=${cpuSec}`, '--',
+          `--as=${asMb * 1024 * 1024}`, '--fsize=67108864', '--nofile=64', '--core=0', `--cpu=${cpuSec}`, '--nproc=32', '--',
           execPath, ...args,
         ];
         cmd = rt.prlimit;
@@ -328,4 +347,5 @@ module.exports = {
   normalizeOutput,
   runCodeSandbox,
   runCodePractice,
+  sandboxIsolationInfo,
 };

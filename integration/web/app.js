@@ -2,7 +2,8 @@
 import escapeHtml from './vendor/escape-html.esm.js';
 import { createParser as createSseParser } from './vendor/eventsource-parser/index.js';
 import { BUILTIN_COURSES } from './builtin-courses.js';
-import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
+import { DL_LABS, DL_LAB_GROUPS, DL_TOTAL_LABS, labsForLesson, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
+import { GLOSSARY, searchGlossary } from './glossary.js';
 import { mountDeepLearningToolbox, disposeDeepToolbox } from './dl-toolbox.js';
 import { mountStudentAnalysisCharts, mountTeacherAnalysisCharts, disposeAnalysisCharts } from './charts.js';
 import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
@@ -600,6 +601,8 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
         <a class="link-btn" href="#/resources"${location.hash === '#/resources' ? ' aria-current="page"' : ''}>资源中心</a>
         <button type="button" class="link-btn obs-theme-toggle" id="obs-theme-toggle" aria-label="切换日间 / 夜间主题">${obsThemeToggleLabel()}</button>
         <a class="link-btn assistant-link" href="#/assistant"${location.hash.startsWith('#/assistant') ? ' aria-current="page"' : ''}><span class="assistant-full">AI 助手</span><span class="assistant-short">AI</span></a>
+        <button type="button" class="link-btn nav-search-btn" id="global-search-btn" aria-label="全局搜索（Ctrl+K）" title="全局搜索 Ctrl+K">搜索 <kbd>⌘K</kbd></button>
+        <button type="button" class="link-btn nav-notif-btn" id="notif-btn" aria-label="通知中心" title="通知中心">通知<span class="nav-notif-dot" id="notif-dot" hidden></span></button>
         <a class="link-btn" href="${esc(state.links.pc)}" target="_blank" rel="noopener">学习端 ↗</a>
         ${isTeacher ? `<a class="link-btn" href="${esc(state.links.admin)}" target="_blank" rel="noopener">管理后台 ↗</a>` : `<a class="link-btn" href="${esc(state.links.exam)}" target="_blank" rel="noopener">考试系统 ↗</a>`}
         <div class="user-chip">
@@ -617,7 +620,119 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     </nav>`;
   }
 
+
+  function openSearchPalette() {
+    if (state.modal) closeModal();
+    const mask = document.createElement('div');
+    mask.className = 'modal-mask search-mask';
+    mask.innerHTML = `<div class="modal search-modal" role="dialog" aria-modal="true" aria-label="全局搜索"><div class="search-head"><input id="global-search-input" class="input search-input" placeholder="搜索班级、课程、资料、公告、讨论、作业、测验、考试…" autocomplete="off" /><button type="button" class="link-btn" data-close>Esc</button></div><div id="global-search-results" class="search-results"><div class="small muted" style="padding:14px">输入关键词开始搜索</div></div></div>`;
+    document.body.appendChild(mask); state.modal = mask;
+    const close = () => { closeModal(); };
+    $$('[data-close]', mask).forEach((b) => b.addEventListener('click', close));
+    mask.addEventListener('click', (ev) => { if (ev.target === mask) close(); });
+    const input = $('#global-search-input', mask);
+    const results = $('#global-search-results', mask);
+    let seq = 0; let timer = null;
+    const run = async () => {
+      const qStr = input.value.trim();
+      if (!qStr) { results.innerHTML = '<div class="small muted" style="padding:14px">输入关键词开始搜索</div>'; return; }
+      const my = ++seq;
+      results.innerHTML = '<div class="small muted" style="padding:14px">搜索中…</div>';
+      try {
+        const r = await api(`/api/search?q=${encodeURIComponent(qStr)}`);
+        if (my !== seq) return;
+        if (!r.groups || !r.groups.length) { results.innerHTML = `<div class="small muted" style="padding:14px">没有找到与「${esc(qStr)}」相关的内容</div>`; return; }
+        results.innerHTML = r.groups.map((g) => `<div class="search-group"><div class="search-group-title">${esc(g.label)}</div>${g.items.map((it) => `<a class="search-item" href="${esc(it.url)}" data-search-link><b>${esc(it.title)}</b><span>${esc(it.sub || '')}</span></a>`).join('')}</div>`).join('');
+        $$('[data-search-link]', results).forEach((a) => a.addEventListener('click', () => setTimeout(close, 0)));
+      } catch (e) { if (my === seq) results.innerHTML = `<div class="small muted" style="padding:14px">${esc(e.message)}</div>`; }
+    };
+    input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 160); });
+    input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { clearTimeout(timer); run(); } });
+    setTimeout(() => input.focus(), 30);
+  }
+
+  async function openNotifCenter() {
+    if (state.modal) closeModal();
+    const mask = document.createElement('div');
+    mask.className = 'modal-mask';
+    mask.innerHTML = `<div class="modal" role="dialog" aria-modal="true"><div class="modal-head"><h3>通知中心</h3><button class="link-btn" data-close>关闭</button></div><div class="modal-body" id="notif-body"><div class="empty">加载中…</div></div><div class="modal-foot"><button class="btn" data-close>关闭</button><button class="btn primary" id="notif-read-all">全部标为已读</button></div></div>`;
+    document.body.appendChild(mask); state.modal = mask;
+    $$('[data-close]', mask).forEach((b) => b.addEventListener('click', closeModal));
+    const body = $('#notif-body', mask);
+    const load = async () => {
+      try {
+        const r = await api('/api/notifications');
+        body.innerHTML = (r.items || []).length ? `<div class="notif-list">${r.items.map((n) => `<a class="notif-item ${n.read ? '' : 'unread'}" href="${esc(n.url || '#/')}" data-notif-link><span class="notif-type">${esc(n.type)}</span><div><b>${esc(n.title)}</b><p>${esc(n.body || '')}</p><span class="small muted">${fmtDateTime(n.time)}</span></div></a>`).join('')}</div>` : '<div class="empty"><div class="big empty-mark"></div>暂时没有新通知</div>';
+        $$('[data-notif-link]', body).forEach((a) => a.addEventListener('click', () => setTimeout(closeModal, 0)));
+        const dot = $('#notif-dot'); if (dot) dot.hidden = !r.unread;
+      } catch (e) { body.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+    };
+    $('#notif-read-all', mask).addEventListener('click', async () => { try { await api('/api/notifications/read-all', { method: 'POST' }); await load(); toast('已全部标为已读', 'ok'); } catch (e) { toast(e.message, 'error'); } });
+    await load();
+  }
+
+  async function refreshNotifDot() {
+    if (!state.me) return;
+    try {
+      const r = await api('/api/notifications');
+      const dot = $('#notif-dot'); if (dot) dot.hidden = !r.unread;
+    } catch { /* ignore */ }
+  }
+
+  async function checkAppUpdate() {
+    try {
+      const r = await api('/api/app/version', { auth: false });
+      const a = r && r.android;
+      if (!a || !a.available) return;
+      const key = `${a.version || ''}|${a.size || 0}|${(a.updatedAt || '').slice(0, 16)}`;
+      if (localStorage.getItem('sf_android_seen') === key) return;
+      localStorage.setItem('sf_android_seen', key);
+      toast(`安卓客户端${a.version ? ` ${a.version}` : '有'}新版本可用，可在登录页下载 APK`, 'ok');
+    } catch { /* ignore */ }
+  }
+
+  function openReplayModal(url, title) {
+    const mask = document.createElement('div');
+    mask.className = 'modal-mask';
+    mask.innerHTML = `<div class="modal wide" role="dialog" aria-modal="true"><div class="modal-head"><h3>${esc(title || '直播回放')}</h3><button class="link-btn" data-close>关闭</button></div><div class="modal-body"><video id="replay-video" controls playsinline style="width:100%;max-height:70vh;background:#000;border-radius:12px"></video><div class="small muted" style="margin-top:8px">回放来自香港直播入口的录制文件（FLV）；若无法播放，可直接<a href="${esc(url)}" target="_blank" rel="noopener">下载回放文件</a>。</div></div></div>`;
+    document.body.appendChild(mask); state.modal = mask;
+    const video = $('#replay-video', mask);
+    let player = null;
+    const destroy = () => { if (player) { try { player.pause(); player.unload(); player.detachMediaElement(); player.destroy(); } catch { /* ignore */ } player = null; } };
+    $$('[data-close]', mask).forEach((b) => b.addEventListener('click', () => { destroy(); closeModal(); }));
+    mask.addEventListener('click', (ev) => { if (ev.target === mask) destroy(); });
+    if (window.flvjs && window.flvjs.isSupported()) {
+      player = window.flvjs.createPlayer({ type: 'flv', url, isLive: false });
+      player.attachMediaElement(video); player.load();
+      player.play().catch(() => {});
+    } else {
+      video.src = url;
+    }
+  }
+
   function bindTopbar() {
+    if (!window.__sfReplayBound) {
+      window.__sfReplayBound = true;
+      document.addEventListener('click', (ev) => {
+        const b = ev.target.closest && ev.target.closest('[data-replay-url]');
+        if (!b) return;
+        openReplayModal(b.dataset.replayUrl, b.dataset.replayTitle || '直播回放');
+      });
+    }
+    if (!window.__sfSearchBound) {
+      window.__sfSearchBound = true;
+      document.addEventListener('keydown', (ev) => {
+        if ((ev.ctrlKey || ev.metaKey) && String(ev.key).toLowerCase() === 'k') {
+          ev.preventDefault();
+          openSearchPalette();
+        }
+      });
+      document.addEventListener('click', (ev) => {
+        if (ev.target.closest && ev.target.closest('#global-search-btn')) { ev.preventDefault(); openSearchPalette(); }
+        if (ev.target.closest && ev.target.closest('#notif-btn')) { ev.preventDefault(); openNotifCenter(); }
+      });
+    }
+    refreshNotifDot();
     const brand = $('#brand-home');
     if (brand) brand.addEventListener('click', () => { location.hash = state.me.role === 'teacher' ? '#/teacher' : '#/student'; });
     const themeBtn = $('#obs-theme-toggle');
@@ -895,7 +1010,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
         <div class="v4-actions">
           ${r.previewUrl ? `<a class="btn small primary" href="${esc(r.previewUrl)}" target="_blank" rel="noopener">在线预览 ↗</a>` : ''}
           <a class="btn small" href="${esc(r.downloadUrl)}">下载</a>
-          ${teacher ? `<button type="button" class="link-btn small" style="color:var(--red)" data-del-resource="${r.id}" data-name="${esc(r.title || r.name)}">删除</button>` : ''}
+          ${teacher ? `<button type="button" class="link-btn small" data-resource-reindex="${r.id}">重建索引</button><button type="button" class="link-btn small" style="color:var(--red)" data-del-resource="${r.id}" data-name="${esc(r.title || r.name)}">删除</button>` : ''}
         </div>
       </div>`).join('')}</div>`;
   }
@@ -1608,6 +1723,36 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     </nav>`;
   }
   function learnHeader() { return state.me ? topbar() : learnPublicHeader(); }
+  function openGlossaryDrawer() {
+    const old = document.getElementById('glossary-drawer');
+    if (old) old.remove();
+    const wrap = document.createElement('div');
+    wrap.id = 'glossary-drawer';
+    wrap.className = 'glossary-backdrop';
+    wrap.innerHTML = `<aside class="glossary-drawer" role="dialog" aria-modal="true" aria-label="深度学习术语表与公式速查">
+      <div class="glossary-head"><div><div class="obs-eyebrow">深度学习工具箱 · 术语速查</div><h2>术语表与公式速查</h2></div><button type="button" class="glossary-close" aria-label="关闭术语表">✕</button></div>
+      <div class="glossary-search"><input type="search" id="glossary-search" placeholder="搜索术语、公式或关键词，例如：过拟合 / Softmax / LSTM" aria-label="搜索术语表" /></div>
+      <div class="glossary-meta" id="glossary-meta">共 ${GLOSSARY.length} 条术语</div>
+      <div class="glossary-list" id="glossary-list"></div>
+    </aside>`;
+    document.body.appendChild(wrap);
+    const list = wrap.querySelector('#glossary-list');
+    const meta = wrap.querySelector('#glossary-meta');
+    const input = wrap.querySelector('#glossary-search');
+    const renderList = () => {
+      const items = searchGlossary(input.value);
+      meta.textContent = input.value.trim() ? `找到 ${items.length} 条相关术语` : `共 ${GLOSSARY.length} 条术语`;
+      list.innerHTML = items.length ? items.map(([name, desc, formula]) => `<div class="glossary-item"><b>${esc(name)}</b>${formula ? `<code>${esc(formula)}</code>` : ''}<p>${esc(desc)}</p></div>`).join('') : '<div class="glossary-empty">没有找到相关术语，试试更短的关键词。</div>';
+    };
+    const close = () => { wrap.remove(); document.removeEventListener('keydown', onKey); };
+    const onKey = (e) => { if (e.key === 'Escape') close(); };
+    wrap.addEventListener('click', (e) => { if (e.target === wrap) close(); });
+    wrap.querySelector('.glossary-close').addEventListener('click', close);
+    input.addEventListener('input', renderList);
+    document.addEventListener('keydown', onKey);
+    renderList();
+    setTimeout(() => { try { input.focus(); } catch { /* ignore */ } }, 40);
+  }
   function bindLearnHeader() {
     if (state.me) { bindTopbar(); return; }
     const b = $('#brand-public');
@@ -1632,7 +1777,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
             <div class="obs-eyebrow">学习不通 · 知识图谱课程中心</div>
             <h1>深度学习核心课<br><span>从感知机到 Transformer</span></h1>
             <p class="obs-sub">沿着知识图谱学完 7 节核心课与 15 个知识点：从感知机、反向传播到 CNN、Transformer 与 PyTorch 实战。每节以 2D 可交互实验为主，配可运行代码、工具实战与即时自测；知识星图支持 2D 列表 / 3D 星盘切换，另配深度学习工具箱补齐环境、调试与部署工具，学完点亮你的星图。</p>
-            <div class="obs-hero-meta"><span>7 节核心课</span><b>·</b><span>15 个知识点</span><b>·</b><span>7 个交互实验</span><b>·</b><span>4 个工具箱工具</span></div>
+            <div class="obs-hero-meta"><span>7 节核心课</span><b>·</b><span>15 个知识点</span><b>·</b><span>${DL_TOTAL_LABS} 个交互实验</span><b>·</b><span>4 个工具箱工具</span></div>
             <div class="obs-hero-actions">
               <a class="obs-btn primary lg" href="#/learn/${deep.id}">进入知识星图 →</a>
               <a class="obs-btn ghost lg" href="#/learn/${deep.id}/0">开始第 1 课 →</a>
@@ -1754,7 +1899,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
             <div class="obs-eyebrow">${esc(course.tag)} · ${esc(course.level)} · 约 ${course.minutes} 分钟</div>
             <h1>${esc(course.title)}</h1>
             <p class="obs-sub">${esc(course.subtitle)}</p>
-            ${course.id === 'deep-learning' ? `<div class="obs-hero-meta obs-course-meta"><span>7 节核心课</span><b>·</b><span>15 个知识点</span><b>·</b><span>7 个交互可视化</span><b>·</b><span>4 个工具箱工具</span></div>` : ''}
+            ${course.id === 'deep-learning' ? `<div class="obs-hero-meta obs-course-meta"><span>7 节核心课</span><b>·</b><span>15 个知识点</span><b>·</b><span>${DL_TOTAL_LABS} 个交互可视化</span><b>·</b><span>4 个工具箱工具</span></div>` : ''}
           </div>
           <div class="obs-course-actions">
             <a class="obs-btn primary" id="learn-continue-btn" href="#/learn/${course.id}/${startIdx}">${done.length ? '继续学习 →' : '从第一课开始 →'}</a>
@@ -1794,15 +1939,15 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
         <p class="star-hint">拖动旋转 · 滚轮 / 双指缩放 · 点击节点查看知识点 · 共 ${graph.nodes.length} 个知识点 / ${(graph.edges || []).length} 条先修关联</p>` : ''}
         ${course.id === 'deep-learning' ? `<section class="obs-viz-strip-section" id="learn-viz-strip">
           <div class="obs-section-head">
-            <div><div class="obs-eyebrow">交互可视化实验室</div><h2>7 个可以动手拖的实验</h2></div>
+            <div><div class="obs-eyebrow">交互可视化实验室</div><h2>${DL_TOTAL_LABS} 个可以动手拖的 2D 实验</h2></div>
             <span class="obs-count">每节课内嵌 · 点卡片直达对应课时</span>
           </div>
           <div class="obs-viz-strip">
-            ${DL_LABS.map((lab, i) => `<a class="obs-viz-card obs-glass" href="#/learn/deep-learning/${i}">
-              <span class="obs-viz-num">0${i + 1}</span>
+            ${DL_LAB_GROUPS.flatMap((group, li) => group.map((lab) => ({ ...lab, li }))).map((lab, i) => `<a class="obs-viz-card obs-glass" href="#/learn/deep-learning/${lab.li}">
+              <span class="obs-viz-num">${String(i + 1).padStart(2, '0')}</span>
               <b>${esc(lab.title)}</b>
               <small>${esc(lab.short)}</small>
-              <em>去实验室 →</em>
+              <em>第 ${lab.li + 1} 课 · 去实验室 →</em>
             </a>`).join('')}
           </div>
         </section>
@@ -1894,6 +2039,8 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     const prevIdx = idx > 0 ? idx - 1 : null;
     const nextIdx = idx < course.lessons.length - 1 ? idx + 1 : null;
     const pct = Math.round((done.length / course.lessons.length) * 100);
+    const lessonLabs = course.id === 'deep-learning' ? labsForLesson(idx) : [];
+    const activeLab = lessonLabs.find((l) => l.key === state.dlLabKey) || lessonLabs[0] || null;
     appEl.innerHTML = `
       ${learnHeader()}
       <main class="page learn-page learn-reader-page obs-page obs-reader-page">
@@ -1906,12 +2053,13 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
           ${renderLearnNodeChips(course, lesson, idx)}
           ${renderLearnToolChips(course, lesson)}
         </header>
-        ${course.id === 'deep-learning' && DL_LABS[idx] ? `<section class="obs-glass dl-viz-section" id="lesson-viz" aria-label="本节交互实验室">
+        ${activeLab ? `<section class="obs-glass dl-viz-section" id="lesson-viz" aria-label="本节交互实验室">
           <div class="dl-viz-head">
-            <div><div class="obs-eyebrow">本节交互实验室 · 0${idx + 1}</div><h2>${esc(DL_LABS[idx].title)}</h2><p>${esc(DL_LABS[idx].hint)}</p></div>
-            <span class="dl-viz-badge">2D 交互</span>
+            <div><div class="obs-eyebrow">本节交互实验室 · 0${idx + 1}</div><h2 data-dl-lab-title>${esc(activeLab.title)}</h2><p data-dl-lab-hint>${esc(activeLab.hint)}</p></div>
+            <span class="dl-viz-badge">2D 交互${lessonLabs.length > 1 ? ` · ${lessonLabs.length} 个实验` : ''}</span>
           </div>
-          <div class="dl-viz-slot" data-dl-viz="${idx}"></div>
+          ${lessonLabs.length > 1 ? `<div class="dl-lab-tabs" role="tablist" aria-label="本节 2D 实验室">${lessonLabs.map((l) => `<button type="button" role="tab" class="dl-lab-tab${l.key === activeLab.key ? ' active' : ''}" aria-selected="${l.key === activeLab.key}" data-dl-lab="${l.key}"><b>${esc(l.title)}</b><small>${esc(l.short)}</small></button>`).join('')}</div>` : ''}
+          <div class="dl-viz-slot" data-dl-viz="${idx}" data-dl-lab-active="${activeLab.key}"></div>
         </section>` : ''}
         <article class="learn-article">
           ${lesson.sections.map((sec, si) => `<section class="learn-section" data-learn-anchor="sec-${si}">
@@ -1945,12 +2093,14 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
             ${nextIdx == null ? '' : `<a class="obs-btn ghost" href="#/learn/${course.id}/${nextIdx}">下一节 →</a>`}
           </div>
           <div class="learn-reader-main-actions">
+            <button type="button" class="obs-btn ghost" data-open-glossary>📖 术语表 / 公式速查</button>
             ${state.me ? `<button type="button" class="obs-btn ghost" id="learn-ask-btn">${state.me.role === 'student' ? '让 AI 导师带我这课 →' : '问 AI 助教这一课 →'}</button>` : `<a class="obs-btn ghost" href="#/">登录后让 AI 导师带学 →</a>`}
             <button type="button" class="obs-btn primary${isDone ? ' is-done' : ''}" id="learn-complete-btn" data-lesson-idx="${idx}">${isDone ? '✓ 已学完（点击可取消）' : `学完这一节${nextIdx == null ? '，完成本课' : ''} →`}</button>
           </div>
         </div>
       </main>`;
     bindLearnHeader();
+    $$('[data-open-glossary]', appEl).forEach((b) => b.addEventListener('click', openGlossaryDrawer));
     renderMathInDom(appEl);
     highlightCodeIn(appEl);
     const notebookSlot = $('[data-notebook-slot]', appEl);
@@ -1975,12 +2125,15 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
             if (b.type === 'bullets') return `<ul class="ltb-bullets">${(b.items || []).map((x) => `<li>${learnInline(x)}</li>`).join('')}</ul>`;
             if (b.type === 'tip') return `<div class="learn-note ltb-tip">${learnInline(b.text || '')}</div>`;
             if (b.type === 'quiz') return `<div class="ltb-quiz" data-ltb-quiz data-answer="${Math.max(0, Number(b.answer) || 0)}"><div class="ltb-quiz-q"><span class="ltb-quiz-badge">随堂小测</span><span>${learnInline(b.question || '')}</span></div><div class="ltb-quiz-options">${(b.options || []).map((opt, oi) => `<button type="button" class="ltb-quiz-opt" data-ltb-opt="${oi}"><i>${String.fromCharCode(65 + oi)}</i><span>${learnInline(opt)}</span></button>`).join('')}</div><div class="ltb-quiz-explain" hidden>${b.explain ? `<b>解析：</b>${learnInline(b.explain)}` : ''}</div></div>`;
+            if (b.type === 'image') return `<figure class="ltb-image"><img src="${esc(b.url || '')}" alt="${esc(b.alt || '')}" loading="lazy" />${b.caption ? `<figcaption>${esc(b.caption)}</figcaption>` : ''}</figure>`;
+            if (b.type === 'link') return `<div class="ltb-link" data-ltb-link="${esc(b.url || '')}"><div><b>${esc(b.label || '课程资料链接')}</b>${b.desc ? `<small>${esc(b.desc)}</small>` : ''}</div><a class="obs-btn ghost" href="${esc(b.url || '#')}" target="_blank" rel="noopener noreferrer">打开链接 ↗</a><button type="button" class="link-btn" data-copy-link="${esc(b.url || '')}">复制链接</button></div>`;
             if (b.type === 'code') return `<div class="learn-code ltb-code"><div class="learn-code-head"><span>${esc(b.label || '示例代码')}</span><div class="learn-code-actions"><button type="button" data-learn-copy="${esc(b.code || '')}">复制代码</button><button type="button" class="learn-run-btn" data-learn-run="${esc(b.code || '')}" data-learn-lang="${esc(b.lang || 'python')}">▶ 运行代码</button></div></div><pre><code>${esc(b.code || '')}</code></pre></div>`;
             return `<p class="ltb-paragraph">${learnInline(b.text || '')}</p>`;
           }).join('')}</div>`;
         renderMathInDom(teacherBlocksSlot);
         highlightCodeIn(teacherBlocksSlot);
         $$('[data-learn-copy]', teacherBlocksSlot).forEach((b) => b.addEventListener('click', () => copyText(b.dataset.learnCopy, '代码已复制')));
+        $$('[data-copy-link]', teacherBlocksSlot).forEach((b) => b.addEventListener('click', () => copyText(b.dataset.copyLink, '链接已复制')));
         $$('[data-learn-run]', teacherBlocksSlot).forEach((b) => b.addEventListener('click', () => openCodeRunner(b.dataset.learnRun || '', b.dataset.learnLang || 'python')));
         $$('.ltb-quiz', teacherBlocksSlot).forEach((qz) => {
           const ans = Math.max(0, Number(qz.dataset.answer) || 0);
@@ -2025,9 +2178,24 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
       }
     } catch { /* 忽略非法 sec 参数 */ }
     const vizSlot = $('.dl-viz-slot[data-dl-viz]', appEl);
+    const mountLessonLab = (key) => {
+      if (!vizSlot) return;
+      if (state.deepViz) { try { state.deepViz.dispose(); } catch { /* ignore */ } }
+      const lab = lessonLabs.find((l) => l.key === key) || lessonLabs[0];
+      if (!lab) return;
+      vizSlot.dataset.dlLabActive = lab.key;
+      const titleEl = $('[data-dl-lab-title]', appEl), hintEl = $('[data-dl-lab-hint]', appEl);
+      if (titleEl) titleEl.textContent = lab.title;
+      if (hintEl) hintEl.textContent = lab.hint;
+      $$('.dl-lab-tab', appEl).forEach((b) => { const on2 = b.dataset.dlLab === lab.key; b.classList.toggle('active', on2); b.setAttribute('aria-selected', on2 ? 'true' : 'false'); });
+      state.deepViz = mountDeepLearningViz(vizSlot, idx, lab.key);
+    };
     if (vizSlot) {
-      const mounted = mountDeepLearningViz(vizSlot, idx);
-      state.deepViz = mounted;
+      state.deepViz = mountDeepLearningViz(vizSlot, idx, activeLab ? activeLab.key : null);
+      $$('.dl-lab-tab', appEl).forEach((btn) => btn.addEventListener('click', () => {
+        state.dlLabKey = btn.dataset.dlLab;
+        mountLessonLab(state.dlLabKey);
+      }));
     }
 
     // 自测：v0.22.0 参考 Oppia 的误解分支反馈——答错先按选项给针对性提示，可再试一次，也可主动看完整解析
@@ -2665,6 +2833,120 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
   }
 
   // ------------------------------------------------------------------ 学员端
+  // v0.27.0 今日学习计划 / 间隔复习队列
+  async function renderReviewPage() {
+    clearTimer(); setObsTheme(false); window.scrollTo(0, 0);
+    if (!state.me) return renderLogin();
+    let plan;
+    try { plan = await api('/api/student/study-plan'); }
+    catch (e) { appEl.innerHTML = `${topbar()}<main class="page"><a class="back-link" href="#/student">← 返回学员工作台</a><div class="card"><div class="empty">${esc(e.message || '加载学习计划失败')}</div></div></main>`; bindTopbar(); return; }
+    const paint = () => {
+      const s = plan.summary || {};
+      const rows = (plan.items || []).map((it) => `<article class="plan-item ${it.done ? 'is-done' : ''}" data-plan-row="${esc(it.key)}">
+        <button type="button" class="plan-check" data-plan-check="${esc(it.key)}" data-plan-done="${it.done ? '1' : '0'}" aria-label="${it.done ? '取消完成' : '标记完成'}：${esc(it.title)}" aria-pressed="${it.done ? 'true' : 'false'}">${it.done ? '✓' : '○'}</button>
+        <div class="plan-item-main"><div class="plan-item-top"><span class="tag ${it.kind === 'review' ? 'amber' : it.kind === 'wrong' ? 'red' : 'teal'}">${esc(it.badge || '')}</span><b>${esc(it.title)}</b>${it.done ? '<span class="tag green">已完成</span>' : ''}</div><p class="small muted">${esc(it.desc || '')}</p></div>
+        <a class="btn small primary" href="${esc(it.href || '#/student')}">去完成 →</a>
+      </article>`).join('');
+      appEl.innerHTML = `${topbar()}
+        <main class="page obs-page plan-page">
+          <a class="back-link" href="#/student">← 返回学员工作台</a>
+          <header class="obs-analysis-head plan-head">
+            <div><div class="obs-eyebrow">今日学习计划 · ${esc(plan.date || '')}</div><h1>今天先做这几件事</h1><p class="obs-sub">根据你的知识掌握、间隔复习到期时间与待攻克错题自动生成；完成一项勾一项，明天会按最新学习数据重新排。</p></div>
+            <div class="obs-hero-actions"><button type="button" class="obs-btn primary" id="plan-gen-practice">✦ 生成 AI 针对性练习</button><a class="obs-btn ghost" href="#/analysis">查看学习分析 →</a></div>
+          </header>
+          <div class="obs-stats plan-stats">
+            <div class="obs-glass obs-stat"><span>今日任务</span><b>${Number(s.total) || 0}</b><small>条可执行计划</small></div>
+            <div class="obs-glass obs-stat"><span>已完成</span><b>${Number(s.done) || 0}<small> / ${Number(s.total) || 0}</small></b><small>勾选即记录</small></div>
+            <div class="obs-glass obs-stat"><span>到期复习</span><b>${Number(s.dueReviews) || 0}</b><small>按 1/3/7 天间隔</small></div>
+            <div class="obs-glass obs-stat"><span>待攻克错题</span><b>${Number(s.pendingWrong) || 0}</b><small>来自错题本</small></div>
+          </div>
+          <div class="plan-list">${rows}</div>
+          <p class="plan-note small muted">计划只做推荐与勾选，不改成绩；全部来自你的真实学习记录，没有数据时给出从第 1 课开始的默认建议。</p>
+        </main>`;
+      bindTopbar();
+      const gp = $('#plan-gen-practice', appEl);
+      if (gp) gp.addEventListener('click', async () => {
+        gp.disabled = true; const old = gp.textContent; gp.textContent = '正在组题…';
+        try {
+          const r = await api('/api/student/practice/generate', { method: 'POST', body: { count: 5 } });
+          toast(r.note || '已生成针对性练习', 'ok');
+          location.hash = `#/student/practice/${r.practice.id}`;
+        } catch (e) { toast(e.message, 'error'); gp.disabled = false; gp.textContent = old; }
+      });
+      $$('[data-plan-check]', appEl).forEach((btn) => btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        try {
+          const r = await api('/api/student/study-plan/check', { method: 'POST', body: { key: btn.dataset.planCheck, done: btn.dataset.planDone !== '1' } });
+          plan = r.plan || plan; paint(); toast(btn.dataset.planDone === '1' ? '已取消完成' : '已完成这一项', 'ok');
+        } catch (e) { toast(e.message, 'error'); btn.disabled = false; }
+      }));
+    };
+    paint();
+  }
+
+  async function renderTargetedPractice(id) {
+    clearTimer(); setObsTheme(false); window.scrollTo(0, 0);
+    if (!state.me) return renderLogin();
+    let p;
+    try { p = (await api(`/api/student/practice/${id}`)).practice; }
+    catch (e) { appEl.innerHTML = `${topbar()}<main class="page"><a class="back-link" href="#/review">← 返回学习计划</a><div class="card"><div class="empty">${esc(e.message || '加载练习失败')}</div></div></main>`; bindTopbar(); return; }
+    let picked = {};
+    const paint = () => {
+      const submitted = p.status === 'submitted';
+      const cards = p.questions.map((qq, i) => {
+        if (submitted) {
+          const mine = qq.submittedAnswer;
+          const chosen = Array.isArray(mine) ? mine : (mine == null ? [] : [mine]);
+          const correctIdx = Array.isArray(qq.answer) ? qq.answer : [qq.answer];
+          return `<article class="q-card tp-card ${qq.correct ? 'right' : 'wrong'}">
+            <div class="wp-card-head"><span class="wrong-no">${i + 1}</span><span class="q-type-tag">${TYPE_LABEL[qq.type] || '题目'}</span>${qq.knowledgePoint ? `<span class="kp-chip">${esc(qq.knowledgePoint)}</span>` : ''}<span class="tag ${qq.correct ? 'green' : 'red'}">${qq.correct ? '答对' : '答错'}</span></div>
+            <h2 class="wp-stem">${esc(qq.stem)}</h2>
+            <div class="q-opts wrong-opts">${qq.options.map((opt, j) => { const isC = correctIdx.map(Number).includes(j), isM = chosen.map(Number).includes(j); return `<div class="q-opt readonly wrong-opt ${isC ? 'correct' : (isM ? 'wrong' : '')}"><span class="letter">${LETTERS[j] || j + 1}</span><span class="grow">${esc(opt)}</span><span class="wrong-opt-marks">${isC ? '<span class="mark">正确答案</span>' : ''}${isM ? '<span class="mark chosen">你的答案</span>' : ''}</span></div>`; }).join('')}</div>
+            <div class="wrong-analysis"><span>解析</span><div>${qq.analysis ? esc(qq.analysis) : '这道题暂无解析，可以回到 AI 助手继续追问。'}</div></div>
+          </article>`;
+        }
+        const selected = picked[i] || [];
+        return `<article class="q-card tp-card">
+          <div class="wp-card-head"><span class="wrong-no">${i + 1}</span><span class="q-type-tag">${TYPE_LABEL[qq.type] || '题目'}</span>${qq.knowledgePoint ? `<span class="kp-chip">${esc(qq.knowledgePoint)}</span>` : ''}</div>
+          <h2 class="wp-stem">${esc(qq.stem)}</h2>
+          ${qq.type === 'multiple' ? '<div class="q-multi-hint">多选题：全部选对才得分</div>' : ''}
+          <div class="q-opts">${qq.options.map((opt, j) => `<button type="button" class="q-opt tp-opt ${selected.includes(j) ? 'selected' : ''}" data-tp-q="${i}" data-tp-o="${j}" aria-pressed="${selected.includes(j)}"><span class="letter">${LETTERS[j] || j + 1}</span><span class="grow">${esc(opt)}</span></button>`).join('')}</div>
+        </article>`;
+      }).join('');
+      const answered = p.questions.filter((_, i) => (picked[i] || []).length).length;
+      appEl.innerHTML = `${topbar()}
+        <main class="page wrongbook-page tp-page">
+          <a class="back-link" href="#/review">← 返回学习计划</a>
+          <div class="hero wrongbook-hero"><div><div class="eyebrow">学员 · AI 针对性练习</div><h1>${esc(p.title)}</h1><p class="sub">${submitted ? `共 ${p.questionCount} 道 · 答对 ${p.correctCount} 道 · 得分率 ${p.score}%` : `围绕薄弱知识点组了 ${p.questionCount} 道题 · 来源：${p.source === 'ai' ? '题库 + AI 生成' : p.source === 'builtin' ? '内置课程自测兜底' : '班级题库'} · 交卷后逐题解析`}</p></div></div>
+          ${submitted ? `<div class="card wp-result-card"><div class="wp-score"><b>${p.correctCount}</b><small>/ ${p.questionCount} 道答对</small></div><div class="wp-result-copy"><h2>${p.score === 100 ? '全部答对，这块补上了！' : '已经找到薄弱点，再练一轮'}</h2><p class="small muted">练习结果会作为个人知识追踪样本；答错的题同步进入错题本。</p></div><div class="wp-result-actions"><button type="button" class="btn primary" id="tp-again">再生成一套</button><a class="btn" href="#/student/wrong-book?status=pending">去错题本 →</a></div></div>` : `<div class="card wp-progress-card"><div><b>已作答 <span id="tp-answered">${answered}</span> / ${p.questions.length} 道</b><div class="small muted">做完一起交卷；提交后立刻判分并给出解析。</div></div><button type="button" class="btn primary" id="tp-submit">交卷并看结果</button></div>`}
+          <div class="wp-list">${cards}</div>
+        </main>`;
+      bindTopbar();
+      $$('[data-tp-q]', appEl).forEach((btn) => btn.addEventListener('click', () => {
+        const qi = Number(btn.dataset.tpQ), oi = Number(btn.dataset.tpO), qq = p.questions[qi];
+        if (qq.type === 'multiple') { const set = new Set(picked[qi] || []); if (set.has(oi)) set.delete(oi); else set.add(oi); picked[qi] = [...set].sort((a, b) => a - b); }
+        else picked[qi] = [oi];
+        $$(`[data-tp-q="${qi}"]`, appEl).forEach((b) => { const on = (picked[qi] || []).includes(Number(b.dataset.tpO)); b.classList.toggle('selected', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); });
+        const a = $('#tp-answered'); if (a) a.textContent = String(p.questions.filter((_, k) => (picked[k] || []).length).length);
+      }));
+      const submit = $('#tp-submit', appEl);
+      if (submit) submit.addEventListener('click', async () => {
+        const miss = p.questions.findIndex((_, i) => !(picked[i] || []).length);
+        if (miss >= 0) { toast(`还有第 ${miss + 1} 题没有作答`, 'error'); return; }
+        submit.disabled = true; submit.textContent = '判分中…';
+        try { const r = await api(`/api/student/practice/${p.id}/submit`, { method: 'POST', body: { answers: p.questions.map((_, i) => picked[i] || []) } }); p = r.practice; paint(); window.scrollTo(0, 0); toast(`已交卷，答对 ${p.correctCount} / ${p.questionCount} 道`, 'ok'); }
+        catch (e) { toast(e.message, 'error'); submit.disabled = false; submit.textContent = '交卷并看结果'; }
+      });
+      const again = $('#tp-again', appEl);
+      if (again) again.addEventListener('click', async () => {
+        again.disabled = true;
+        try { const r = await api('/api/student/practice/generate', { method: 'POST', body: { count: 5, knowledgePoint: p.knowledgePoint } }); location.hash = `#/student/practice/${r.practice.id}`; }
+        catch (e) { toast(e.message, 'error'); again.disabled = false; }
+      });
+    };
+    paint();
+  }
+
   async function renderStudentHome(params = new URLSearchParams()) {
     clearTimer();
     if (state.pendingSignin) {
@@ -2676,7 +2958,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
       } catch (e) { toast('扫码签到失败：' + e.message, 'error'); }
     }
     try {
-      const [ov, clsData, wrongBook] = await Promise.all([api('/api/student/overview'), api('/api/student/classes'), api('/api/student/wrong-book').catch(() => null)]);
+      const [ov, clsData, wrongBook, studyPlan] = await Promise.all([api('/api/student/overview'), api('/api/student/classes'), api('/api/student/wrong-book').catch(() => null), api('/api/student/study-plan').catch(() => null)]);
       const s = ov.stats;
       const classes = clsData.classes;
       const durationVal = s.durationSeconds < 60 ? s.durationSeconds : s.durationSeconds < 3600 ? Math.round(s.durationSeconds / 60) : (s.durationSeconds / 3600).toFixed(1);
@@ -2814,6 +3096,10 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
         ${annBanner}
         ${chatBanner}
         ${reminderCard}
+        ${studyPlan ? `<section class="card study-plan-card" id="home-study-plan" aria-label="今天学什么">
+          <div class="study-plan-head"><div><div class="eyebrow">今日学习计划 · ${esc(studyPlan.date || '')}</div><h2>今天学什么</h2><p class="small muted">按掌握情况与到期复习自动排好，已完成 ${Number(studyPlan.summary?.done) || 0} / ${Number(studyPlan.summary?.total) || 0} 项</p></div><a class="btn small" href="#/review">查看全部计划 →</a></div>
+          <div class="study-plan-items">${(studyPlan.items || []).slice(0, 3).map((it) => `<div class="study-plan-item ${it.done ? 'is-done' : ''}"><button type="button" class="plan-check" data-home-plan-check="${esc(it.key)}" data-plan-done="${it.done ? '1' : '0'}" aria-label="${it.done ? '取消完成' : '标记完成'}">${it.done ? '✓' : '○'}</button><div class="grow"><a href="${esc(it.href || '#/review')}"><b>${esc(it.title)}</b></a><small>${esc(it.desc || '')}</small></div></div>`).join('')}</div>
+        </section>` : ''}
         <div class="stat-grid">
           <a class="stat stat-link" href="#/student?focus=classes"><div class="k">在学班级</div><div class="v">${s.classCount}</div><div class="note">已加入的教学班</div></a>
           <a class="stat stat-link" href="#/learn"><div class="k">在学课程</div><div class="v">${s.courseCount}</div><div class="note">平均进度 ${s.avgProgress}%</div></a>
@@ -2922,6 +3208,13 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
         try {
           await api(`/api/student/announcements/${b.dataset.homeAnnRead}/read`, { method: 'POST' });
           toast('课程通知已标为已读', 'ok');
+          renderStudentHome();
+        } catch (e) { toast(e.message, 'error'); b.disabled = false; }
+      }));
+      $$('[data-home-plan-check]').forEach((b) => b.addEventListener('click', async () => {
+        b.disabled = true;
+        try {
+          await api('/api/student/study-plan/check', { method: 'POST', body: { key: b.dataset.homePlanCheck, done: b.dataset.planDone !== '1' } });
           renderStudentHome();
         } catch (e) { toast(e.message, 'error'); b.disabled = false; }
       }));
@@ -3035,7 +3328,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
 
             <div class="student-block" data-panel-card="study" data-panel-order="0.5" data-panel-section="live" id="student-live-card">
               <div class="section-title">直播课堂 ${d.live ? '<span class="tag amber">直播中</span>' : ''}</div>
-              <div class="card v4-live-card">${d.live ? `<div class="card-head" style="margin-bottom:10px"><h2>${esc(d.live.title)}</h2><span class="hint">${fmtDateTime(d.live.createdAt)} 开播</span></div>${liveVideoHtml(d.live)}` : `<div class="empty" style="padding:20px 10px"><div class="big empty-mark" aria-hidden="true"></div>当前没有直播，老师开播后这里会出现观看入口</div>`}</div>
+              <div class="card v4-live-card">${d.live ? `<div class="card-head" style="margin-bottom:10px"><h2>${esc(d.live.title)}</h2><span class="hint">${fmtDateTime(d.live.createdAt)} 开播</span></div>${liveVideoHtml(d.live)}` : `<div class="empty" style="padding:20px 10px"><div class="big empty-mark" aria-hidden="true"></div>当前没有直播，老师开播后这里会出现观看入口</div>`}${(d.liveRecordings || []).length ? `<div class="v4-live-history" style="margin-top:12px"><div class="small muted mb8">直播回放</div>${d.liveRecordings.slice(0, 6).map((r) => `<div class="v4-live-his-row"><span class="grow">${esc(r.title)}</span><span class="small muted">${fmtDateTime(r.createdAt)}</span><button type="button" class="btn small" data-replay-url="${esc(r.replayUrl)}" data-replay-title="${esc(r.title)}">观看回放</button></div>`).join('')}</div>` : ''}</div>
             </div>
 
             <div class="student-block" data-panel-card="study" data-panel-order="1" data-panel-section="courses" id="student-courses">
@@ -3379,12 +3672,17 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     let practices = [];
     let practiceMeta = { page: 1, pageSize: 5, total: 0, totalPages: 1 };
     let weakKps = [];
+    let classList = [];
+    const classIdParam = params.get('classId') || 'all';
+    const classQ = classIdParam !== 'all' ? `?classId=${encodeURIComponent(classIdParam)}` : '';
     try {
-      const [wb, pr, wk] = await Promise.all([
-        api('/api/student/wrong-book'),
+      const [wb, pr, wk, clsData] = await Promise.all([
+        api(`/api/student/wrong-book${classQ}`),
         api('/api/student/wrong-book/practices?page=1&pageSize=5').catch(() => ({ practices: [], total: 0, page: 1, pageSize: 5, totalPages: 1 })),
-        api('/api/student/wrong-book/weak-kps').catch(() => ({ knowledgePoints: [] })),
+        api(`/api/student/wrong-book/weak-kps${classQ}`).catch(() => ({ knowledgePoints: [] })),
+        api('/api/student/classes').catch(() => ({ classes: [] })),
       ]);
+      classList = clsData.classes || [];
       d = wb;
       practices = pr.practices || [];
       practiceMeta = {
@@ -3401,6 +3699,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     }
     let statusFilter = ['pending', 'mastered'].includes(params.get('status') || '') ? params.get('status') : 'all';
     let kpFilter = params.get('kp') || 'all';
+    let typeFilter = params.get('type') || 'all';
 
     const trendTag = (k) => {
       const delta = Number(k.delta || 0);
@@ -3445,12 +3744,14 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
       ];
       const filtersHtml = items.length ? `
         <section class="card wb-filter-card" aria-label="错题筛选">
+          ${classList.length > 1 ? `<div class="wb-filter-row"><span class="wb-filter-label">班级 / 学期</span><div class="wb-chips"><button class="wb-chip ${classIdParam === 'all' ? 'active' : ''}" type="button" data-wb-class="all">全部班级</button>${classList.map((c) => `<button class="wb-chip ${String(classIdParam) === String(c.id) ? 'active' : ''}" type="button" data-wb-class="${c.id}">${esc(c.name)}${c.term ? ` · ${esc(c.term)}` : ''}</button>`).join('')}</div></div>` : ''}
           <div class="wb-filter-row">
             <span class="wb-filter-label">学习状态</span>
             <div class="wb-chips">
               ${statusDefs.map((s) => `<button class="wb-chip ${statusFilter === s.key ? 'active' : ''}" type="button" data-wb-status="${s.key}" aria-pressed="${statusFilter === s.key}">${s.label}<span>${s.count}</span></button>`).join('')}
             </div>
           </div>
+          ${(() => { const bt = summary.byType || {}; const defs = [['all', '全部题型', summary.totalWrong], ['single', '单选', bt.single || 0], ['multiple', '多选', bt.multiple || 0], ['judge', '判断', bt.judge || 0], ['fill', '填空', bt.fill || 0], ['calc', '计算', bt.calc || 0], ['code', '编程', bt.code || 0]].filter(([k, , n]) => k === 'all' || n > 0); return defs.length > 1 ? `<div class="wb-filter-row"><span class="wb-filter-label">题型</span><div class="wb-chips">${defs.map(([k, label, n]) => `<button class="wb-chip ${typeFilter === k ? 'active' : ''}" type="button" data-wb-type="${k}" aria-pressed="${typeFilter === k}">${label}<span>${n}</span></button>`).join('')}</div></div>` : ''; })()}
           ${kps.length > 1 ? `<div class="wb-filter-row">
             <span class="wb-filter-label">知识点</span>
             <div class="wb-chips">
@@ -3464,6 +3765,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
         if (statusFilter === 'pending' && it.mastered) return false;
         if (statusFilter === 'mastered' && !it.mastered) return false;
         if (kpFilter !== 'all' && it.knowledgePoint !== kpFilter) return false;
+        if (typeFilter !== 'all' && it.type !== typeFilter) return false;
         return true;
       });
 
@@ -3475,7 +3777,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
       const trendItem = (k) => `<div class="weak-kp-item">
         <div class="weak-kp-row"><b>${esc(k.name)}</b>${trendTag(k)}</div>
         <div class="weak-kp-barline"><div class="bar"><i class="weak-kp-fill ${k.accuracy < 60 ? 'low' : k.accuracy < 80 ? 'mid' : 'high'}" style="width:${k.accuracy}%"></i></div><b>${k.accuracy}%</b></div>
-        <div class="small muted">近 5 次测评答对率 ${k.recentAccuracy}%${k.previousAccuracy == null ? '' : ` · 之前 ${k.previousAccuracy}%`} · 累计错 ${k.wrong} 道${k.pending ? ` · 待攻克 ${k.pending} 道` : ''}</div>
+        <div class="small muted">近 5 次测评答对率 ${k.recentAccuracy}%${k.previousAccuracy == null ? '' : ` · 之前 ${k.previousAccuracy}%`} · 累计错 ${k.wrong} 道${k.pending ? ` · 待攻克 ${k.pending} 道` : ''}${k.weightedAccuracy != null ? ` · 按题量加权 ${k.weightedAccuracy}%` : ''}</div>
       </div>`;
       const weakHtml = trendRows.length ? `
         <section class="card weak-kp-card" aria-label="知识点掌握趋势">
@@ -3505,6 +3807,10 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
           </div>`;
         }).join('');
         const kindText = src.kind === 'exam' ? '正式考试' : '随堂测验';
+        const isTextQ = ['fill', 'calc', 'code'].includes(it.type);
+        const answerBody = isTextQ
+          ? `<div class="wrong-text-answer"><div><span class="small muted">我的答案</span><pre>${esc(it.myAnswerText || '未作答')}</pre></div><div><span class="small muted">参考答案</span><pre>${esc(it.answerText || '暂无参考答案')}</pre></div></div>`
+          : `${mineIndexes.length ? '' : '<div class="small muted" style="margin-top:10px">这道题当时没有作答</div>'}<div class="q-opts wrong-opts">${opts}</div>`;
         return `<article class="card wrong-card ${it.mastered ? 'is-mastered' : ''}" data-wrong-id="${esc(it.id || '')}">
           <div class="wrong-card-head">
             <span class="wrong-no">${idx + 1}</span>
@@ -3515,12 +3821,12 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
           </div>
           <h2 class="wrong-stem">${esc(it.stem)}</h2>
           <div class="wrong-meta">${fmtDateTime(src.submittedAt)} · ${esc(src.className || '')} · 最近来自${kindText}「${esc(src.title || '')}」</div>
-          ${mineIndexes.length ? '' : '<div class="small muted" style="margin-top:10px">这道题当时没有作答</div>'}
-          <div class="q-opts wrong-opts">${opts}</div>
+          ${answerBody}
           <div class="wrong-analysis"><span>解析</span><div>${it.analysis ? esc(it.analysis) : '这道题暂无解析，可以回到原卷复盘，或到 AI 助手那里把思路问清楚。'}</div></div>
           <div class="wrong-foot">
             <span class="small muted">${it.mastered ? '已掌握，仍可以随时回来复盘' : (src.kind === 'exam' ? '回到考试可看成绩单与逐题答案' : '回到测验可看逐题复盘与标准答案')}</span>
             <div class="wrong-actions">
+              <button class="link-btn wb-ai-btn" type="button" data-wb-ai="${esc(it.id || '')}">让 AI 讲讲</button>
               <button class="link-btn wrong-remove-btn" type="button" data-wb-remove="${esc(it.id || '')}">移除这道题</button>
               <button class="btn small wb-master-btn ${it.mastered ? '' : 'wb-master-on'}" type="button" data-wb-mastery="${esc(it.id || '')}" data-wb-next="${it.mastered ? '0' : '1'}">${it.mastered ? '重新标为待攻克' : '✓ 标记已掌握'}</button>
               <a class="btn small primary" href="${esc(src.href || '#/student')}">回到原卷复盘 →</a>
@@ -3538,7 +3844,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
       }
 
       const pendingItems = items.filter((it) => !it.mastered);
-      const exportParams = new URLSearchParams({ status: statusFilter, kp: kpFilter });
+      const exportParams = new URLSearchParams({ status: statusFilter, kp: kpFilter, type: typeFilter });
       const practiceHtml = items.length ? `
         <section class="card wb-practice-card" aria-label="错题重练与导出">
           <div class="wb-practice-copy">
@@ -3576,6 +3882,8 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
           </div>` : ''}
         </section>` : '';
 
+      const removedItems = d.removedItems || [];
+      const removedHtml = removedItems.length ? `<section class="card wb-removed-card" aria-label="已手动移除的错题"><div class="wb-recent-head"><h2>已移除的错题</h2><span class="small muted">共 ${removedItems.length} 道 · 可恢复</span></div><div class="wb-removed-list">${removedItems.slice(0, 20).map((it) => `<div class="wb-removed-item"><span class="q-type-tag">${TYPE_LABEL[it.type] || '题目'}</span><span class="grow">${esc(String(it.stem || '').slice(0, 90))}</span><button class="btn small" type="button" data-wb-restore="${esc(it.id || '')}">恢复</button></div>`).join('')}</div></section>` : '';
       appEl.innerHTML = `${topbar()}
         <main class="page wrongbook-page">
           <button class="back-link" id="back-home">← 返回学员工作台</button>
@@ -3597,8 +3905,9 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
           ${weakHtml}
           ${filtersHtml}
           ${practiceHtml}
-          ${recentHtml}
           ${listHtml}
+          ${removedHtml}
+          ${recentHtml}
         </main>`;
       bindTopbar();
       const back = $('#back-home');
@@ -3607,13 +3916,52 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
       if (clear) clear.addEventListener('click', () => { statusFilter = 'all'; kpFilter = 'all'; paint(); });
       $$('[data-wb-status]').forEach((btn) => btn.addEventListener('click', () => { statusFilter = btn.dataset.wbStatus || 'all'; paint(); }));
       $$('[data-wb-kp]').forEach((btn) => btn.addEventListener('click', () => { kpFilter = btn.dataset.wbKp || 'all'; paint(); }));
+      $$('[data-wb-type]').forEach((btn) => btn.addEventListener('click', () => { typeFilter = btn.dataset.wbType || 'all'; paint(); }));
+      $$('[data-wb-class]').forEach((btn) => btn.addEventListener('click', () => {
+        const p = new URLSearchParams();
+        if (statusFilter !== 'all') p.set('status', statusFilter);
+        if (kpFilter !== 'all') p.set('kp', kpFilter);
+        if (typeFilter !== 'all') p.set('type', typeFilter);
+        if ((btn.dataset.wbClass || 'all') !== 'all') p.set('classId', btn.dataset.wbClass);
+        location.hash = `#/student/wrong-book${p.toString() ? `?${p.toString()}` : ''}`;
+      }));
+      $$('[data-wb-ai]').forEach((btn) => btn.addEventListener('click', async () => {
+        const card = btn.closest('.wrong-card');
+        if (!card) return;
+        let box = card.querySelector('.wb-ai-box');
+        if (!box) { box = document.createElement('div'); box.className = 'wb-ai-box'; const anchor = card.querySelector('.wrong-analysis'); if (anchor) anchor.after(box); else card.appendChild(box); }
+        const id = btn.dataset.wbAi;
+        const renderLevel = async (level) => {
+          box.innerHTML = `<div class="wb-ai-head"><b>AI 分步讲解 · 级别 ${level}/3</b><span class="small muted">${level === 1 ? '概念提示' : level === 2 ? '思路提示' : '完整解析'}</span></div><div class="small muted">AI 正在想怎么引导你…</div>`;
+          btn.disabled = true;
+          try {
+            const r = await api(`/api/student/wrong-book/${encodeURIComponent(id)}/explain`, { method: 'POST', body: { level } });
+            box.innerHTML = `<div class="wb-ai-head"><b>AI 分步讲解 · 级别 ${r.level}/3</b><span class="small muted">${r.level === 1 ? '概念提示' : r.level === 2 ? '思路提示' : '完整解析'}${r.model ? ` · ${esc(r.model)}` : ''}</span></div>
+              <div class="wb-ai-body">${renderAiMarkdown(r.text || 'AI 没有返回内容，请稍后再试。')}</div>
+              ${Array.isArray(r.references) && r.references.length ? aiRefsHtml(r.references) : ''}
+              <div class="wb-ai-actions">${r.level < 3 ? `<button type="button" class="btn small primary" data-wb-ai-level="${r.level + 1}">${r.level === 1 ? '还是没头绪？再看思路提示 →' : '自己试过后，看完整解析 →'}</button>` : ''}<button type="button" class="link-btn" data-wb-ai-close>收起讲解</button></div>`;
+            box.querySelectorAll('[data-wb-ai-level]').forEach((b) => b.addEventListener('click', () => renderLevel(Number(b.dataset.wbAiLevel))));
+            const cbtn = box.querySelector('[data-wb-ai-close]'); if (cbtn) cbtn.addEventListener('click', () => box.remove());
+          } catch (e) { box.innerHTML = `<div class="wb-ai-head"><b>AI 讲讲暂时不可用</b></div><div class="small muted">${esc(e.message || '请稍后再试')}</div>`; }
+          btn.disabled = false;
+        };
+        renderLevel(1);
+      }));
+      $$('[data-wb-restore]').forEach((btn) => btn.addEventListener('click', async () => {
+        btn.disabled = true;
+        try {
+          const r = await api(`/api/student/wrong-book/${encodeURIComponent(btn.dataset.wbRestore)}/restore`, { method: 'POST' });
+          d = { summary: r.summary, lockedQuizzes: r.lockedQuizzes || [], items: r.items || [], removedItems: r.removedItems || [] };
+          toast('已恢复到错题本', 'ok'); paint();
+        } catch (e) { toast(e.message, 'error'); btn.disabled = false; }
+      }));
       $$('[data-wb-mastery]').forEach((btn) => btn.addEventListener('click', async () => {
         const id = btn.dataset.wbMastery;
         const next = btn.dataset.wbNext === '1';
         btn.disabled = true;
         try {
           const r = await api(`/api/student/wrong-book/${encodeURIComponent(id)}/mastery`, { method: 'PATCH', body: { mastered: next } });
-          d = { summary: r.summary, lockedQuizzes: r.lockedQuizzes || [], items: r.items || [] };
+          d = { summary: r.summary, lockedQuizzes: r.lockedQuizzes || [], items: r.items || [], removedItems: r.removedItems || [] };
           toast(next ? '已标记为已掌握，之后仍可回来复盘' : '已重新加入待攻克', 'ok');
           paint();
         } catch (e) { toast(e.message, 'error'); btn.disabled = false; }
@@ -3624,7 +3972,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
         btn.disabled = true;
         try {
           const r = await api(`/api/student/wrong-book/${encodeURIComponent(id)}`, { method: 'DELETE' });
-          d = { summary: r.summary, lockedQuizzes: r.lockedQuizzes || [], items: r.items || [] };
+          d = { summary: r.summary, lockedQuizzes: r.lockedQuizzes || [], items: r.items || [], removedItems: r.removedItems || [] };
           toast('已从错题本移除，之后再做错会重新收进来', 'ok');
           paint();
         } catch (e) { toast(e.message, 'error'); btn.disabled = false; }
@@ -3741,13 +4089,14 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     let picked = {};
     let masteredDone = false;
     const selectedText = (indexes, options) => (Array.isArray(indexes) ? indexes.slice().sort((a, b) => a - b) : []).map((i) => `${LETTERS[i] || i + 1}. ${options && options[i] != null ? options[i] : ''}`).join('；') || '未作答';
+    const isAnswered = (qq, i) => qq.textAnswer ? String(picked[i] || '').trim().length > 0 : (picked[i] || []).length > 0;
 
     const paint = () => {
       const p = d;
       const submitted = p.status === 'submitted';
       let mainHtml = '';
       if (!submitted) {
-        const answered = p.questions.filter((_, i) => (picked[i] || []).length).length;
+        const answered = p.questions.filter((qq, i) => isAnswered(qq, i)).length;
         const cardsHtml = p.questions.map((qq, i) => {
           const chosen = picked[i] || [];
           const opts = qq.options.map((opt, j) => {
@@ -3756,16 +4105,19 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
               <span class="letter">${LETTERS[j] || j + 1}</span><span class="grow">${esc(opt)}</span><span class="wp-opt-mark">${sel ? '已选' : ''}</span>
             </button>`;
           }).join('');
+          const inputHtml = qq.textAnswer
+            ? `<textarea class="input wp-text-input" data-wp-text="${i}" rows="${qq.type === 'code' ? 8 : 3}" maxlength="5000" placeholder="${qq.type === 'code' ? (qq.language ? `用 ${esc(qq.language)} 写出你的解法…` : '写出你的代码…') : '写下你的答案…'}">${esc(picked[i] || '')}</textarea>${qq.selfCheck ? '<div class="small muted">这道编程题没有配置测试用例，提交后请对照参考解析自评。</div>' : ''}`
+            : `<div class="q-opts">${opts}</div>`;
           return `<article class="q-card wp-card" data-wp-card="${i}">
             <div class="wp-card-head"><span class="wrong-no">${i + 1}</span><span class="q-type-tag">${TYPE_LABEL[qq.type] || '题目'}</span>${qq.knowledgePoint ? `<span class="kp-chip">${esc(qq.knowledgePoint)}</span>` : ''}</div>
             <h2 class="wp-stem">${esc(qq.stem)}</h2>
             ${qq.type === 'multiple' ? '<div class="q-multi-hint">多选题：可勾选多项，全部选对才得分</div>' : ''}
-            <div class="q-opts">${opts}</div>
+            ${inputHtml}
           </article>`;
         }).join('');
         mainHtml = `
           <div class="card wp-progress-card">
-            <div><b>已作答 <span id="wp-answered">${answered}</span> / ${p.questions.length} 道</b><div class="small muted">选项已重新打乱，做完一起交卷；交卷后不可修改。</div></div>
+            <div><b>已作答 <span id="wp-answered">${answered}</span> / ${p.questions.length} 道</b><div class="small muted">选择题选项已重新打乱；填空题 / 计算题 / 编程题直接作答，做完一起交卷；交卷后不可修改。</div></div>
             <a class="btn small" href="/api/student/wrong-book/practice/${p.id}/export.csv" download>导出空白练习卷 CSV</a>
           </div>
           <div class="wp-list">${cardsHtml}</div>
@@ -3775,6 +4127,15 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
           </div>`;
       } else {
         const cardsHtml = p.questions.map((qq, i) => {
+          if (qq.textAnswer) {
+            const verdict = qq.selfCheck ? '已提交 · 对照参考自评' : (qq.correct ? '答对' : '答错');
+            return `<article class="q-card wp-card ${qq.correct ? 'right' : 'wrong'}" data-wp-card="${i}">
+              <div class="wp-card-head"><span class="wrong-no">${i + 1}</span><span class="q-type-tag">${TYPE_LABEL[qq.type] || '题目'}</span>${qq.knowledgePoint ? `<span class="kp-chip">${esc(qq.knowledgePoint)}</span>` : ''}<span class="tag ${qq.correct ? 'green' : 'red'}">${verdict}</span></div>
+              <h2 class="wp-stem">${esc(qq.stem)}</h2>
+              <div class="wrong-text-answer"><div><span class="small muted">你的答案</span><pre>${esc(qq.submittedText || '未作答')}</pre></div><div><span class="small muted">参考答案</span><pre>${esc(qq.answerText || '暂无参考答案')}</pre></div></div>
+              <div class="wrong-analysis"><span>解析</span><div>${qq.analysis ? esc(qq.analysis) : '这道题暂无解析，可以回到错题本复盘，或到 AI 助手那里把思路问清楚。'}</div></div>
+            </article>`;
+          }
           const correctSet = new Set(qq.correctIndexes || []);
           const mineSet = new Set(qq.submittedIndexes || []);
           const opts = qq.options.map((opt, j) => {
@@ -3816,12 +4177,14 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
             <div>
               <div class="eyebrow">学员 · ${submitted ? '错题重练结果' : '错题重练'}</div>
               <h1>${esc(p.title)}</h1>
-              <p class="sub">${submitted ? `共 ${p.questionCount} 道题 · 答对 ${p.correctCount} 道 · 得分率 ${p.score}%` : `共 ${p.questionCount} 道题 · 选项已重新打乱 · 交卷后立即判分并给出解析`}</p>
+              <button type="button" class="btn small no-print" id="wp-print-btn" style="margin-top:8px">打印 / 导出 PDF</button>
+              <p class="sub">${submitted ? `共 ${p.questionCount} 道题 · 答对 ${p.correctCount} 道 · 得分率 ${p.score}%` : `共 ${p.questionCount} 道题 · 选择题选项已打乱 · 交卷后立即判分并给出解析`}</p>
             </div>
           </div>
           ${mainHtml}
         </main>`;
       bindTopbar();
+      const printBtn = $('#wp-print-btn'); if (printBtn) printBtn.addEventListener('click', () => window.print());
       const goBack = () => { location.hash = '#/student/wrong-book'; };
       const backBtn = $('#wp-back'); if (backBtn) backBtn.addEventListener('click', goBack);
       const back2 = $('#wp-back-2'); if (back2) back2.addEventListener('click', goBack);
@@ -3845,11 +4208,16 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
             if (mark) mark.textContent = on ? '已选' : '';
           });
           const ansEl = $('#wp-answered');
-          if (ansEl) ansEl.textContent = String(p.questions.filter((_, k) => (picked[k] || []).length).length);
+          if (ansEl) ansEl.textContent = String(p.questions.filter((qq, k) => isAnswered(qq, k)).length);
+        }));
+        $$('[data-wp-text]', appEl).forEach((ta) => ta.addEventListener('input', () => {
+          picked[Number(ta.dataset.wpText)] = ta.value;
+          const ansEl = $('#wp-answered');
+          if (ansEl) ansEl.textContent = String(p.questions.filter((qq, k) => isAnswered(qq, k)).length);
         }));
         const submit = $('#wp-submit');
         if (submit) submit.addEventListener('click', async () => {
-          const missing = p.questions.findIndex((_, i) => !(picked[i] || []).length);
+          const missing = p.questions.findIndex((qq, i) => !isAnswered(qq, i));
           if (missing >= 0) {
             toast(`还有第 ${missing + 1} 题没有作答`, 'error');
             const card = $(`[data-wp-card="${missing}"]`, appEl);
@@ -3859,7 +4227,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
           submit.disabled = true;
           submit.textContent = '判分中…';
           try {
-            const r = await api(`/api/student/wrong-book/practice/${p.id}/submit`, { method: 'POST', body: { answers: p.questions.map((_, i) => picked[i] || []) } });
+            const r = await api(`/api/student/wrong-book/practice/${p.id}/submit`, { method: 'POST', body: { answers: p.questions.map((qq, i) => qq.textAnswer ? String(picked[i] || '') : (picked[i] || [])) } });
             d = r.practice;
             paint();
             window.scrollTo(0, 0);
@@ -4197,7 +4565,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
       const b = $('#back-class'); if (b) b.addEventListener('click', () => { location.hash = '#/student'; });
       return;
     }
-    const { exam, questions, my, attempt, canTake, reason } = d;
+    const { exam, questions, my, attempt, canTake, reason, integrity: examIntegrity } = d;
     const attemptsUsed = Number(d.attemptsUsed || 0);
     const maxAttempts = Number(d.maxAttempts ?? exam.maxAttempts ?? 1);
     const attemptsLeft = d.attemptsLeft == null ? null : Number(d.attemptsLeft);
@@ -4488,7 +4856,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     appEl.innerHTML = `
     ${topbar()}
     <main class="page quiz-page exam-page">
-      ${heroHead(`正式考试 · 第 ${attempt.attemptNo || 1} 次作答`, `<div class="hero-actions"><div class="exam-clock-wrap"><span class="tag amber" id="exam-switch-badge" ${attempt.switchCount ? '' : 'hidden'}>已切屏 ${attempt.switchCount || 0} 次</span><div class="exam-clock" id="exam-clock"><span>剩余时间</span><b id="exam-countdown">--:--</b></div></div></div>`)}
+      ${heroHead(`正式考试 · 第 ${attempt.attemptNo || 1} 次作答`, `<div class="hero-actions"><div class="exam-clock-wrap"><button type="button" class="btn small" id="exam-fullscreen-btn">进入全屏作答</button><span class="tag amber" id="exam-switch-badge" ${attempt.switchCount ? '' : 'hidden'}>已切屏 ${attempt.switchCount || 0} 次</span><div class="exam-clock" id="exam-clock"><span>剩余时间</span><b id="exam-countdown">--:--</b></div></div></div>`)}
       <form id="exam-form" autocomplete="off">
         <div class="q-list">${questionHtml}</div>
         <div class="quiz-submit-bar">
@@ -4580,30 +4948,57 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
 
     // 倒计时：服务端剩余秒数为准，本页内递减；剩 60 秒变红提醒；归零自动交卷
     clearTimer();
-    // 切屏监测：页面隐藏 / 窗口失焦时上报一次（1.2 秒内去重），次数随交卷写入成绩单供教师查看
+    // v0.29.0 完整性监测：切屏 / 全屏退出 / 复制粘贴 / 右键 / 离线；达到教师设置的阈值自动交卷
     let switchCount = Number(attempt.switchCount || 0);
-    let lastSwitchAt = 0;
+    const lastEventAt = {};
+    const integrityHint = (kind) => ({ visibility: '离开考试页面', blur: '考试窗口失焦', fullscreen_exit: '退出全屏', copy: '复制试题', paste: '粘贴内容', contextmenu: '打开右键菜单', offline: '网络离线' })[kind] || '异常操作';
     const reportSwitch = (kind) => {
       if (submitting) return;
       const now = Date.now();
-      if (now - lastSwitchAt < 1200) return;
-      lastSwitchAt = now;
+      if (now - (lastEventAt[kind] || 0) < 1200) return;
+      lastEventAt[kind] = now;
       api(`/api/student/exams/${id}/integrity`, { method: 'POST', body: { kind } }).then((r) => {
-        if (r && r.switchCount != null) {
-          switchCount = r.switchCount;
-          const badge = $('#exam-switch-badge');
-          if (badge) { badge.textContent = `已切屏 ${switchCount} 次`; badge.hidden = false; }
-          toast(`检测到离开考试页面，已记录（第 ${switchCount} 次）`, 'error');
-        }
+        if (!r) return;
+        if (r.switchCount != null) switchCount = r.switchCount;
+        const badge = $('#exam-switch-badge');
+        if (badge && switchCount > 0) { badge.textContent = `已切屏 ${switchCount} 次${r.autoSubmitSwitch ? ` / 达 ${r.autoSubmitSwitch} 次自动交卷` : ''}`; badge.hidden = false; }
+        if (r.autoSubmit) {
+          toast(`达到防作弊阈值（切屏 ${switchCount} 次），正在自动交卷…`, 'error');
+          clearTimer();
+          submitExam(collect(form), true);
+        } else if (kind === 'visibility' || kind === 'blur') toast(`检测到${integrityHint(kind)}，已记录（切屏 ${switchCount} 次）`, 'error');
+        else toast(`检测到${integrityHint(kind)}，已记录`, '');
       }).catch(() => {});
     };
     const onExamVis = () => { if (document.hidden) reportSwitch('visibility'); };
     const onExamBlur = () => { setTimeout(() => { if (!document.hasFocus()) reportSwitch('blur'); }, 60); };
+    const onExamFs = () => { if (!document.fullscreenElement && activeAttempt) reportSwitch('fullscreen_exit'); };
+    const onExamCopy = (e) => { if (e.target && /^(INPUT|TEXTAREA)$/.test(e.target.tagName)) return; reportSwitch('copy'); };
+    const onExamPaste = (e) => { if (e.target && /^(INPUT|TEXTAREA)$/.test(e.target.tagName)) return; reportSwitch('paste'); };
+    const onExamCtx = (e) => { if (e.target && /^(INPUT|TEXTAREA)$/.test(e.target.tagName)) return; reportSwitch('contextmenu'); };
+    const onExamOffline = () => reportSwitch('offline');
     document.addEventListener('visibilitychange', onExamVis);
     window.addEventListener('blur', onExamBlur);
+    document.addEventListener('fullscreenchange', onExamFs);
+    document.addEventListener('copy', onExamCopy);
+    document.addEventListener('paste', onExamPaste);
+    document.addEventListener('contextmenu', onExamCtx);
+    window.addEventListener('offline', onExamOffline);
+    const fsBtn = $('#exam-fullscreen-btn');
+    if (fsBtn) fsBtn.addEventListener('click', async () => {
+      try {
+        if (document.documentElement.requestFullscreen) await document.documentElement.requestFullscreen();
+        fsBtn.textContent = '已进入全屏';
+      } catch { toast('当前浏览器不允许自动进入全屏，可以手动全屏后继续作答', ''); }
+    });
     state.examGuard = () => {
       document.removeEventListener('visibilitychange', onExamVis);
       window.removeEventListener('blur', onExamBlur);
+      document.removeEventListener('fullscreenchange', onExamFs);
+      document.removeEventListener('copy', onExamCopy);
+      document.removeEventListener('paste', onExamPaste);
+      document.removeEventListener('contextmenu', onExamCtx);
+      window.removeEventListener('offline', onExamOffline);
     };
 
     const startLeft = attempt.remainingSec == null ? null : Math.max(0, Math.floor(attempt.remainingSec));
@@ -4962,6 +5357,8 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     if (type === 'tip') return { type, text: '给学员的学习提示' };
     if (type === 'code') return { type, code: 'print("hello studyflow")', lang: 'python', label: '示例代码' };
     if (type === 'quiz') return { type, question: '新小测题：下面哪一项正确？', options: ['选项 A', '选项 B', '选项 C'], answer: 0, explain: '把解析写在这里，学员作答后显示。' };
+    if (type === 'image') return { type, url: '/assets/nebula-light.webp', alt: '课程补充图片', caption: '图片说明（可选）' };
+    if (type === 'link') return { type, url: 'https://study.badhope.top', label: '课程资料链接', desc: '给学员的一段说明（可选）' };
     return { type: 'paragraph', text: '写一段补充讲解…' };
   }
   async function renderCourseBlockEditor(params = new URLSearchParams()) {
@@ -4981,7 +5378,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     let versions = [];
     let loading = true;
     let saving = false;
-    const typeLabels = { heading: '标题', paragraph: '段落', bullets: '要点列表', tip: '提示', code: '代码示例', quiz: '随堂小测' };
+    const typeLabels = { heading: '标题', paragraph: '段落', bullets: '要点列表', tip: '提示', code: '代码示例', quiz: '随堂小测', image: '图片', link: '资料链接' };
     const courseOptions = courseList.map((c) => `<option value="${esc(c.id)}"${c.id === courseId ? ' selected' : ''}>${esc(c.title)}</option>`).join('');
     const lessonOptions = (course.lessons || []).map((l, i) => `<option value="${i}"${i === lessonIdx ? ' selected' : ''}>第 ${i + 1} 课 · ${esc(l.title)}</option>`).join('');
     appEl.innerHTML = `${topbar()}
@@ -5028,6 +5425,8 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     });
 
     function blockFieldHtml(b, i) {
+      if (b.type === 'image') return `<div class="cbe-code-fields"><label class="cbe-field"><span>图片地址（https:// 或站内 / 开头路径）</span><input class="input" data-cbe-field="url" data-cbe-idx="${i}" value="${esc(b.url || '')}" maxlength="600" placeholder="/assets/example.webp 或 https://..." /></label><label class="cbe-field"><span>替代文字（图片加载失败或读屏时显示）</span><input class="input" data-cbe-field="alt" data-cbe-idx="${i}" value="${esc(b.alt || '')}" maxlength="120" /></label><label class="cbe-field"><span>图片说明（可选）</span><input class="input" data-cbe-field="caption" data-cbe-idx="${i}" value="${esc(b.caption || '')}" maxlength="200" /></label></div>`;
+      if (b.type === 'link') return `<div class="cbe-code-fields"><label class="cbe-field"><span>链接地址（https:// 或站内路径）</span><input class="input" data-cbe-field="url" data-cbe-idx="${i}" value="${esc(b.url || '')}" maxlength="600" /></label><label class="cbe-field"><span>链接标题</span><input class="input" data-cbe-field="label" data-cbe-idx="${i}" value="${esc(b.label || '')}" maxlength="120" /></label><label class="cbe-field"><span>说明（可选）</span><input class="input" data-cbe-field="desc" data-cbe-idx="${i}" value="${esc(b.desc || '')}" maxlength="300" /></label></div>`;
       if (b.type === 'heading') return `<label class="cbe-field"><span>标题文字</span><input class="input" data-cbe-field="text" data-cbe-idx="${i}" value="${esc(b.text || '')}" maxlength="120" placeholder="小节标题" /></label>`;
       if (b.type === 'paragraph') return `<label class="cbe-field"><span>段落正文（支持 KaTeX 公式与行内代码）</span><textarea class="input" data-cbe-field="text" data-cbe-idx="${i}" rows="4" maxlength="1200" placeholder="写一段补充讲解…">${esc(b.text || '')}</textarea></label>`;
       if (b.type === 'tip') return `<label class="cbe-field"><span>提示文字</span><textarea class="input" data-cbe-field="text" data-cbe-idx="${i}" rows="2" maxlength="500" placeholder="给学员的学习提示">${esc(b.text || '')}</textarea></label>`;
@@ -5089,6 +5488,14 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
         if (answerEl) b.answer = Number(answerEl.value) || 0;
         const explainEl = el.querySelector('[data-cbe-field="explain"]');
         if (explainEl) b.explain = explainEl.value;
+        const urlEl = el.querySelector('[data-cbe-field="url"]');
+        if (urlEl) b.url = urlEl.value;
+        const altEl = el.querySelector('[data-cbe-field="alt"]');
+        if (altEl) b.alt = altEl.value;
+        const captionEl = el.querySelector('[data-cbe-field="caption"]');
+        if (captionEl) b.caption = captionEl.value;
+        const descEl = el.querySelector('[data-cbe-field="desc"]');
+        if (descEl) b.desc = descEl.value;
         out.push(b);
       });
       if (!out.length && blocks.length) return blocks;
@@ -5849,6 +6256,8 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
               <span class="small muted">次 · 0 表示不限次数，多次作答取最高分</span>
             </label>
             <label class="check-inline exam-shuffle-check"><input type="checkbox" id="exam-shuffle-options" /> <span>选项乱序（按学员、按次打乱，刷新不变；判断题除外）</span></label>
+            <label class="check-inline exam-shuffle-check"><span>切屏自动交卷</span><select class="input small" id="exam-auto-submit" style="width:auto;min-height:36px"><option value="0">仅记录（不自动交卷）</option><option value="1">1 次</option><option value="2">2 次</option><option value="3">3 次</option><option value="5">5 次</option></select></label>
+            <label class="check-inline exam-shuffle-check"><input type="checkbox" id="exam-shuffle-questions" /> <span>题序按人、按次打乱（刷新不变，交卷按题目 id 判分）</span></label>
           </div>
           <div class="inline-form mb12">
             <label class="small muted" for="exam-start">开考时间</label>
@@ -5892,16 +6301,14 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
             </div>
             <div class="exam-draw-filters">
               <label class="exam-draw-filter" for="exam-draw-kp">
-                <span class="small muted">限定知识点</span>
-                <select class="input small" id="exam-draw-kp">
-                  <option value="">全部知识点</option>
+                <span class="small muted">限定知识点（可多选，Ctrl / ⌘ 多选）</span>
+                <select class="input small" id="exam-draw-kp" multiple size="4" aria-label="限定知识点（可多选）">
                   ${bankKps.map((kp) => `<option value="${esc(kp)}">${esc(kp)}</option>`).join('')}
                 </select>
               </label>
               <label class="exam-draw-filter" for="exam-draw-diff">
-                <span class="small muted">限定难度</span>
-                <select class="input small" id="exam-draw-diff">
-                  <option value="">全部难度</option>
+                <span class="small muted">限定难度（可多选，选简单 + 中等即区间）</span>
+                <select class="input small" id="exam-draw-diff" multiple size="4" aria-label="限定难度（可多选）">
                   <option value="easy">简单</option>
                   <option value="medium">中等</option>
                   <option value="hard">困难</option>
@@ -5939,16 +6346,18 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     $$('[data-close]', mask).forEach((b) => b.addEventListener('click', closeModal));
 
     const qBox = $('#exam-questions', mask);
+    const selectedDrawKps = () => [...(mask.querySelector('#exam-draw-kp')?.selectedOptions || [])].map((o) => o.value).filter(Boolean);
+    const selectedDrawDiffs = () => [...(mask.querySelector('#exam-draw-diff')?.selectedOptions || [])].map((o) => o.value).filter(Boolean);
     const collectDrawRules = () => {
-      const kp = (mask.querySelector('#exam-draw-kp')?.value || '').trim();
-      const difficulty = (mask.querySelector('#exam-draw-diff')?.value || '').trim();
+      const kps = selectedDrawKps();
+      const diffs = selectedDrawDiffs();
       return $$('[data-draw-count]', mask).map((el) => {
         const type = el.dataset.drawCount;
         const scoreEl = mask.querySelector(`[data-draw-score="${type}"]`);
         return {
           type, count: Number(el.value || 0), score: Number(scoreEl ? scoreEl.value : 0),
-          ...(kp ? { knowledgePoint: kp } : {}),
-          ...(difficulty ? { difficulty } : {}),
+          ...(kps.length ? { knowledgePoints: kps } : {}),
+          ...(diffs.length ? { difficulties: diffs } : {}),
         };
       }).filter((r) => r.count > 0);
     };
@@ -6102,10 +6511,10 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     const drawMatchHint = $('#exam-draw-match-hint', mask);
     const drawFilterText = () => {
       const parts = [];
-      const kp = (drawKpSel?.value || '').trim();
-      const diff = (drawDiffSel?.value || '').trim();
-      if (kp) parts.push(`知识点「${kp}」`);
-      if (diff) parts.push(`${DIFFICULTY_LABEL[diff] || diff}难度`);
+      const kps = selectedDrawKps();
+      const diffs = selectedDrawDiffs();
+      if (kps.length) parts.push(`知识点「${kps.join(' / ')}」`);
+      if (diffs.length) parts.push(`${diffs.map((d) => DIFFICULTY_LABEL[d] || d).join(' + ')}难度`);
       return parts.join('、');
     };
     const refreshDrawHint = () => {
@@ -6115,13 +6524,13 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
       refreshTotal();
     };
     const refreshDrawFilters = () => {
-      const kp = (drawKpSel?.value || '').trim();
-      const diff = (drawDiffSel?.value || '').trim();
+      const kps = selectedDrawKps();
+      const diffs = selectedDrawDiffs();
       let matched = 0;
       drawTypes.forEach((t) => {
         const avail = bank.filter((qq) => qq.type === t.type
-          && (!kp || (qq.knowledgePoint || '') === kp)
-          && (!diff || (qq.difficulty || 'medium') === diff)).length;
+          && (!kps.length || kps.includes(qq.knowledgePoint || ''))
+          && (!diffs.length || diffs.includes(qq.difficulty || 'medium'))).length;
         matched += avail;
         const row = drawPanel.querySelector(`[data-draw-row="${t.type}"]`);
         const availEl = row?.querySelector(`[data-draw-avail="${t.type}"]`);
@@ -6272,6 +6681,8 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
         durationMin: Number($('#exam-duration', mask).value || 0),
         maxAttempts: $('#exam-max-attempts', mask).value === '' ? 1 : Number($('#exam-max-attempts', mask).value),
         shuffleOptions: $('#exam-shuffle-options', mask).checked,
+        autoSubmitSwitch: Number($('#exam-auto-submit', mask)?.value || 0),
+        shuffleQuestions: $('#exam-shuffle-questions', mask)?.checked || false,
         drawRules,
         startAt: $('#exam-start', mask).value || null,
         endAt: $('#exam-end', mask).value || null,
@@ -6334,7 +6745,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
           </div>
           <div class="flex justify-between items-center gap8 wrap" style="margin-bottom:10px">
             <span class="small muted">单选 / 多选 / 判断由 SurveyKing 自动判分，填空 / 计算与含测试用例的编程题本地自动判分${hasSub ? '；简答 / 人工阅卷编程题由教师批改后回写总分、及格状态与任务点' : ''}；多次作答取最高分</span>
-            <a class="btn small" href="/api/teacher/exams/${examId}/export.csv" download="${esc(exam.title)}-成绩.csv">导出成绩 CSV</a>
+            <div class="flex gap8 wrap"><button class="btn small" type="button" id="exam-similarity-btn" ${autoCodeQs.length ? '' : 'disabled title="本场没有编程题"'}>代码查重</button><a class="btn small" href="/api/teacher/exams/${examId}/export.csv" download="${esc(exam.title)}-成绩.csv">导出成绩 CSV</a></div>
           </div>`;
         const byUser = new Map();
         for (const s of (submissions || [])) {
@@ -6433,6 +6844,18 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
             </div>`).join('')}</div>`;
         const body = mask.querySelector('.modal-body');
         body.innerHTML = `${headHtml}${subsHtml}${paperHtml}`;
+        const simBtn = $('#exam-similarity-btn', mask);
+        if (simBtn) simBtn.addEventListener('click', async () => {
+          simBtn.disabled = true; simBtn.textContent = '查重中…';
+          try {
+            const r = await api(`/api/teacher/exams/${examId}/similarity`);
+            let panel = $('#exam-similarity-panel', body);
+            if (!panel) { panel = document.createElement('div'); panel.id = 'exam-similarity-panel'; panel.className = 'exam-similarity-panel'; body.appendChild(panel); }
+            panel.innerHTML = `<b style="font-family:var(--serif)">编程题代码相似度提示</b><p class="small muted">${esc(r.note || '')}</p>${(r.pairs || []).length ? `<div class="v4-list">${r.pairs.map((p) => `<div class="v4-item"><span class="tag ${p.similarity >= 90 ? 'red' : 'amber'}">${p.similarity}%</span><div class="grow"><b>${esc(p.a.name)} ↔ ${esc(p.b.name)}</b><div class="small muted">${esc(String(p.questionTitle || '').slice(0, 80))}</div></div></div>`).join('')}</div>` : '<div class="small muted">没有达到提示阈值的相似提交。</div>'}`;
+            panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          } catch (e) { toast(e.message, 'error'); }
+          simBtn.disabled = false; simBtn.textContent = '代码查重';
+        });
         $$('[data-close]', mask).forEach((b) => b.addEventListener('click', closeModal));
         $$('[data-reset-user]', mask).forEach((b) => b.addEventListener('click', async () => {
           if (!confirm(`确定重置 ${b.dataset.name} 的全部作答记录并允许其重新作答吗？所有作答成绩将被清除。`)) return;
@@ -6496,6 +6919,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
             <input class="input small" id="hw-deadline" type="datetime-local" style="width:190px" />
           </div>
           <textarea class="input hw-input" id="hw-desc" rows="6" maxlength="5000" placeholder="作业要求与说明（选填）：学员在作业页可以看到这段要求"></textarea>
+          <textarea class="input hw-input" id="hw-rubric" rows="3" maxlength="2000" placeholder="评分标准 / Rubric（选填）：例如 概念准确 40 分、推导完整 40 分、表达清晰 20 分；学员与 AI 批改都会参考" style="margin-top:8px"></textarea>
           <div class="hw-file-picker">
             <div class="flex justify-between items-center gap8 wrap">
               <div class="small" style="font-weight:600">作业附件（选填）</div>
@@ -6529,6 +6953,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
           passScore: Number($('#hw-pass', mask).value),
           deadline: $('#hw-deadline', mask).value || null,
           content: $('#hw-desc', mask).value.trim(),
+          rubric: $('#hw-rubric', mask).value.trim(),
         };
         const body = files.length ? hwFormData(fields, files) : fields;
         const r = await api(`/api/teacher/classes/${classId}/homeworks`, { method: 'POST', body });
@@ -6666,7 +7091,9 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
             <input class="input small" id="hw-batch-comment" placeholder="统一评语（选填）" maxlength="500" style="flex:1;min-width:180px" aria-label="批量评语" />
             <button class="btn small primary" id="hw-batch-apply">批量批改</button>
           </div>` : ''}
+          <div class="flex gap8 wrap" style="margin-bottom:10px"><a class="btn small" href="/api/teacher/homeworks/${hw.id}/submissions.zip" download="${esc(hw.title)}-提交附件.zip">打包下载全部附件</a></div>
           ${hw.content ? `<div class="hw-text" style="background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:14px"><b class="small">作业要求：</b><br/>${esc(hw.content).replace(/\n/g, '<br/>')}</div>` : ''}
+          ${hw.rubric ? `<div class="hw-text" style="background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:14px"><b class="small">评分标准：</b><br/>${esc(hw.rubric).replace(/\n/g, '<br/>')}</div>` : ''}
           ${(hw.attachments || []).length ? `<div class="hw-files-block" style="margin-bottom:14px"><div class="small muted hw-files-label">老师附件（学员可见）</div>${fileChipsHtml(hw.attachments)}</div>` : ''}
           ${subs.length ? subs.map((s) => `
             <div class="grade-row" data-user="${s.userId}">
@@ -6681,6 +7108,8 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
                 <input class="input small" data-grade-comment placeholder="评语（选填）" value="${esc(s.comment || '')}" maxlength="500" style="flex:1;min-width:180px" />
                 <button class="btn small primary" data-grade-save>${s.graded ? '更新批改' : '保存批改'}</button>
               </div>
+              <div class="flex gap8 wrap" style="margin-top:6px"><button class="btn small" type="button" data-hw-history="${s.userId}">历史版本</button><button class="btn small" type="button" data-hw-ai="${s.userId}">AI 批改建议</button></div>
+              <div data-hw-extra="${s.userId}"></div>
             </div>`).join('') : `<div class="empty"><div class="big empty-mark" aria-hidden="true"></div>还没有学员提交本次作业</div>`}
         </div>
         <div class="modal-foot"><button class="btn" data-close>关闭</button></div>
@@ -6719,6 +7148,28 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
       } catch (e) { toast(e.message, 'error'); batchBtn.disabled = false; }
     });
     $$('.grade-row', mask).forEach((row) => {
+      const extra = row.querySelector('[data-hw-extra]');
+      const histBtn = row.querySelector('[data-hw-history]');
+      if (histBtn) histBtn.addEventListener('click', async () => {
+        histBtn.disabled = true;
+        try {
+          const r = await api(`/api/teacher/homeworks/${hw.id}/submissions/${histBtn.dataset.hwHistory}/history`);
+          extra.innerHTML = `<div class="hw-history-box"><div class="small muted">提交历史（最近 ${r.history.length} 个版本）</div>${r.history.length ? r.history.map((h, i) => `<div class="hw-history-item"><b>${i === 0 ? '最新版本' : `第 ${r.history.length - i} 版`} · ${fmtDateTime(h.submittedAt)}</b><div class="small">${esc(h.content || '（无文字内容）').slice(0, 300).replace(/\n/g, '<br/>')}</div>${(h.attachments || []).length ? `<div class="small muted">附件：${h.attachments.map((f) => esc(f.name)).join('、')}</div>` : ''}</div>`).join('') : '<div class="small muted">暂无历史版本（首次提交或历史表启用前的提交）。</div>'}</div>`;
+        } catch (e) { toast(e.message, 'error'); }
+        histBtn.disabled = false;
+      });
+      const aiBtn = row.querySelector('[data-hw-ai]');
+      if (aiBtn) aiBtn.addEventListener('click', async () => {
+        aiBtn.disabled = true; aiBtn.textContent = 'AI 思考中…';
+        try {
+          const r = await api(`/api/teacher/homeworks/${hw.id}/ai-suggest`, { method: 'POST', body: { userId: Number(aiBtn.dataset.hwAi) } });
+          const scoreInp = row.querySelector('[data-grade-score]'); const cmtInp = row.querySelector('[data-grade-comment]');
+          if (scoreInp && r.score != null) scoreInp.value = r.score;
+          if (cmtInp && r.comment) cmtInp.value = r.comment;
+          extra.innerHTML = `<div class="small muted" style="margin-top:6px">已填入 AI 建议${r.model ? `（${esc(r.model)}）` : ''}，请核对后点击「保存批改」。</div>`;
+        } catch (e) { toast(e.message, 'error'); }
+        aiBtn.disabled = false; aiBtn.textContent = 'AI 批改建议';
+      });
       const btn = row.querySelector('[data-grade-save]');
       btn.addEventListener('click', async () => {
         const rawScore = row.querySelector('[data-grade-score]').value.trim();
@@ -7084,6 +7535,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
         </div>
         <div class="hero-actions">
           <a class="btn primary" href="/#/screen/${cls.id}?key=${encodeURIComponent(cls.inviteCode)}" target="_blank" rel="noopener">课堂投屏 ↗</a>
+          <button class="btn" id="teacher-recap-btn">生成课堂复盘</button>
           <button class="btn" id="ai-config-jump">AI 导师配置</button>
           <button class="btn" id="back-top">返回班级列表</button>
         </div>
@@ -7302,6 +7754,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
                 <div class="small muted">开始后会生成 RTMP 推流地址与公开观看页面；学员班级页也会出现直播入口。</div>
               </form>`}
             ${(d.liveRooms || []).filter((r) => r.status !== 'active').length ? `<div class="v4-live-history"><div class="small muted mb8">最近直播</div>${(d.liveRooms || []).filter((r) => r.status !== 'active').slice(0, 4).map((r) => `<div class="v4-live-his-row"><span class="grow">${esc(r.title)}</span><span class="small muted">${fmtDateTime(r.createdAt)}</span><span class="tag grey">已结束</span></div>`).join('')}</div>` : ''}
+            ${(d.liveRecordings || []).length ? `<div class="v4-live-history"><div class="small muted mb8">直播回放（录制完成）</div>${d.liveRecordings.slice(0, 8).map((r) => `<div class="v4-live-his-row"><span class="grow">${esc(r.title)}</span><span class="small muted">${fmtDateTime(r.createdAt)}${r.fileSize ? ` · ${(Number(r.fileSize) / 1024 / 1024).toFixed(1)} MB` : ''}</span><button type="button" class="btn small" data-replay-url="${esc(r.replayUrl)}" data-replay-title="${esc(r.title)}">回放</button></div>`).join('')}</div>` : '<div class="small muted" style="margin-top:6px">直播结束且录制完成后，回放会出现在这里（需先在 SRS 开启 DVR 录制）。</div>'}
           </div>
 
           <div class="card" id="quiz-card" data-panel-card="teach" data-panel-order="3" data-panel-section="quiz">
@@ -7475,6 +7928,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
                 </div>
                 <div class="actions">
                   <button class="btn warm" id="pick-btn" style="flex:1">随机选人</button>
+                  <button class="btn" id="remind-absent-btn" style="flex:1">提醒未签到</button>
                   <button class="btn" id="close-signin" style="flex:1">结束签到</button>
                 </div>
               </div>` : `
@@ -7760,8 +8214,9 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
         fd.append('file', file);
         const titleInput = $('#resource-title');
         if (titleInput && titleInput.value.trim()) fd.append('title', titleInput.value.trim());
-        await api(`/api/teacher/classes/${id}/resources`, { method: 'POST', body: fd });
-        toast('课程资料已上传', 'ok');
+        const ur = await api(`/api/teacher/classes/${id}/resources`, { method: 'POST', body: fd });
+        const ix = ur && ur.index;
+        toast(ix && ix.ok ? `课程资料已上传，并已抽取 ${ix.chars} 字供 AI 检索` : `课程资料已上传${ix && ix.error ? `；未建立检索索引：${ix.error}` : ''}`, ix && ix.ok ? 'ok' : '');
         renderTeacherClass(id);
       } catch (e) { toast(e.message, 'error'); if (btn) { btn.disabled = false; btn.textContent = '上传资料'; } }
     });
@@ -7773,6 +8228,14 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
         toast('资料已删除', 'ok');
         renderTeacherClass(id);
       } catch (e) { toast(e.message, 'error'); b.disabled = false; }
+    }));
+    $$('[data-resource-reindex]').forEach((b) => b.addEventListener('click', async () => {
+      b.disabled = true; const old = b.textContent; b.textContent = '索引中…';
+      try {
+        const r = await api(`/api/teacher/resources/${b.dataset.resourceReindex}`, { method: 'POST' });
+        toast(r.index && r.index.ok ? `索引完成：抽取 ${r.index.chars} 字，可供 AI 导师检索` : `未建立索引：${r.index && r.index.error || '未知原因'}`, r.index && r.index.ok ? 'ok' : 'error');
+      } catch (e) { toast(e.message, 'error'); }
+      b.disabled = false; b.textContent = old;
     }));
 
     // v0.4.0 课程通知发布 / 删除
@@ -7799,6 +8262,27 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
         renderTeacherClass(id);
       } catch (e) { toast(e.message, 'error'); b.disabled = false; }
     }));
+
+    // v0.30.0 课堂 AI 复盘
+    const recapBtn = $('#teacher-recap-btn');
+    if (recapBtn) recapBtn.addEventListener('click', async () => {
+      recapBtn.disabled = true; recapBtn.textContent = '生成中…';
+      try {
+        const r = await api(`/api/teacher/classes/${id}/recap`, { method: 'POST' });
+        const rc = r.recap;
+        const mask = document.createElement('div');
+        mask.className = 'modal-mask';
+        mask.innerHTML = `<div class="modal wide" role="dialog" aria-modal="true"><div class="modal-head"><h3>${esc(rc.title)}</h3><button class="link-btn" data-close>关闭</button></div><div class="modal-body"><div class="recap-meta small muted">${rc.source === 'ai' ? 'AI 润色稿（基于本课真实统计）' : '统计稿（AI 引擎未在线，已用确定性统计生成）'}</div><pre class="recap-text">${esc(rc.text)}</pre></div><div class="modal-foot"><button class="btn" data-close>先保存为草稿</button><button class="btn primary" id="recap-publish-btn">发布为班级公告</button></div></div>`;
+        document.body.appendChild(mask); state.modal = mask;
+        $$('[data-close]', mask).forEach((b) => b.addEventListener('click', closeModal));
+        const pub = $('#recap-publish-btn', mask);
+        pub.addEventListener('click', async () => {
+          pub.disabled = true;
+          try { await api(`/api/teacher/recaps/${rc.id}/publish`, { method: 'POST' }); toast('课堂复盘已发布到班级公告', 'ok'); closeModal(); } catch (e) { toast(e.message, 'error'); pub.disabled = false; }
+        });
+      } catch (e) { toast(e.message, 'error'); }
+      recapBtn.disabled = false; recapBtn.textContent = '生成课堂复盘';
+    });
 
     // v0.4.0 直播课堂开始 / 结束 / 复制地址
     const liveForm = $('#live-form');
@@ -8181,6 +8665,17 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
       } catch (e) { toast(e.message, 'error'); pickBtn.disabled = false; }
     });
 
+    const remindAbsentBtn = $('#remind-absent-btn');
+    if (remindAbsentBtn) remindAbsentBtn.addEventListener('click', async () => {
+      const sid = $('#signin-live')?.dataset.signinId;
+      if (!sid) return;
+      remindAbsentBtn.disabled = true;
+      try {
+        const r = await api(`/api/teacher/signins/${sid}/remind`, { method: 'POST' });
+        toast(r.reminded ? `已提醒 ${r.reminded} 位未签到学员` : '全员已签到，无需提醒', r.reminded ? 'ok' : '');
+      } catch (e) { toast(e.message, 'error'); }
+      remindAbsentBtn.disabled = false;
+    });
     // 结束签到
     const closeBtn = $('#close-signin');
     if (closeBtn) closeBtn.addEventListener('click', async () => {
@@ -8240,6 +8735,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
             <span>${esc(d.term)} · 任课教师 ${esc(d.teacherName)} · ${d.totalMembers} 名学员</span>
           </div>
           <div class="screen-right">
+            <select class="input small screen-history" id="screen-history" aria-label="切换课堂历史场次"><option value="">实时 / 最新</option></select>
             <div class="screen-clock" id="screen-clock">--:--:--</div>
             <div class="screen-status" id="screen-status"><span class="pulse inline"></span>实时同步中</div>
           </div>
@@ -8289,7 +8785,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
             </div>`;
         }
         signinEl.innerHTML = `
-          <div class="sc-head"><h2>课堂签到</h2><span class="sc-badge live">${headBadge}</span></div>
+          <div class="sc-head"><h2>课堂签到</h2><span class="sc-badge ${s.ended ? 'muted' : 'live'}">${s.ended ? '历史场次' : headBadge}</span></div>
           <div class="sc-sub">${esc(s.title || '课堂签到')}</div>
           ${bodyHtml}
           <div class="sc-names"><b>${s.signedCount}</b> / ${d.totalMembers} 人已签到${s.records.length ? ` · ${s.records.map((x) => esc(x.name)).join('、')}` : ' · 等待第一位同学签到'}</div>`;
@@ -8367,14 +8863,26 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     closeModal();
     appEl.innerHTML = `<div class="screen-wrap"><div class="screen-loading">正在连接课堂投屏…</div></div>`;
     // 无登录态轮询的只读投屏，使用 fetch 避免触发 401 登录跳转
+    let screenHist = '';
+    const fillScreenHistory = (data) => {
+      const sel = $('#screen-history');
+      if (!sel) return;
+      const cur = screenHist;
+      const h = data.history || {};
+      const group = (label, list) => (list || []).length ? `<optgroup label="${label}">${list.map((x) => `<option value="${esc(x.key)}">${esc(fmtClock(x.createdAt))} · ${esc(String(x.title || label).slice(0, 22))}${x.signedCount != null ? `（${x.signedCount} 人）` : ''}</option>`).join('')}</optgroup>` : '';
+      sel.innerHTML = `<option value="">实时 / 最新</option>${group('签到', h.signins)}${group('抢答', h.rushes)}${group('投票', h.polls)}${group('测验', h.quizzes)}`;
+      sel.value = cur;
+      sel.onchange = () => { screenHist = sel.value; load().catch(() => {}); };
+    };
     const load = async () => {
-      const res = await fetch(`/api/screen/${classId}?key=${encodeURIComponent(key)}`, { cache: 'no-store' });
+      const res = await fetch(`/api/screen/${classId}?key=${encodeURIComponent(key)}${screenHist ? `&hist=${encodeURIComponent(screenHist)}` : ''}`, { cache: 'no-store' });
       let data = null;
       try { data = await res.json(); } catch { /* ignore */ }
       if (!res.ok) throw new Error((data && data.error) || `加载失败（${res.status}）`);
       paintScreen(data);
+      fillScreenHistory(data);
       const st = $('#screen-status');
-      if (st) st.innerHTML = '<span class="pulse inline"></span>实时同步中';
+      if (st) st.innerHTML = data.histKey ? '正在查看历史场次' : '<span class="pulse inline"></span>实时同步中';
     };
     try { await load(); } catch (e) {
       appEl.innerHTML = `<div class="screen-wrap"><div class="screen-error"><div class="big">!</div><b>无法打开课堂投屏</b><span>${esc(e.message)}</span><span class="small">请确认投屏链接中的班级码是否正确</span></div></div>`;
@@ -8649,6 +9157,10 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
       ${tracingHtml}
       ${actionsHtml ? `<div class="ai-memory-actions">${actionsHtml}</div>` : ''}
       ${evidence}
+      <details class="ai-memory-history" data-memory-history>
+        <summary>查看记忆变化时间线</summary>
+        <div class="ai-memory-history-body" data-memory-history-body>展开后加载最近变化…</div>
+      </details>
     </section>`;
   }
   function aiTutorPanelHtml() {
@@ -8837,6 +9349,22 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     $$('[data-tutor-prompt]', panel).forEach((b) => b.addEventListener('click', () => sendAiMessage(b.dataset.tutorPrompt || '')));
     $$('[data-memory-prompt]', panel).forEach((b) => b.addEventListener('click', () => sendAiMessage(b.dataset.memoryPrompt || '')));
     $$('[data-memory-refresh]', panel).forEach((b) => b.addEventListener('click', refreshAiMemory));
+    $$('[data-memory-history]', panel).forEach((d) => d.addEventListener('toggle', async () => {
+      if (!d.open || d.dataset.loaded === '1') return;
+      d.dataset.loaded = '1';
+      const body = d.querySelector('[data-memory-history-body]');
+      try {
+        const q = new URLSearchParams({ limit: '8' });
+        if (aiState.classId) q.set('classId', aiState.classId);
+        const r = await api(`/api/assistant/memory/history?${q.toString()}`);
+        const items = r.items || [];
+        if (!items.length) { body.innerHTML = '<div class="small muted">还没有历史快照；点击「重建记忆」或完成新的学习后会自动记录变化。</div>'; return; }
+        body.innerHTML = items.map((it) => {
+          const sm = it.summary || {};
+          return `<div class="ai-memory-history-item"><div class="ai-memory-history-time">${fmtDateTime(it.createdAt)}</div><div><b>${esc(sm.headline || '记忆更新')}</b><div class="small muted">掌握 ${Number(sm.counts?.mastered) || 0}/${Number(sm.counts?.totalNodes) || 0} · 待攻克错题 ${Number(sm.counts?.pendingWrong) || 0} · 到期复习 ${Number(sm.dueReviews) || 0}${sm.nextName ? ` · 下一步：${esc(sm.nextName)}` : ''}</div></div></div>`;
+        }).join('');
+      } catch (e) { d.dataset.loaded = ''; body.innerHTML = `<div class="small muted">加载失败：${esc(e.message || '')}</div>`; }
+    }));
     $$('[data-tutor-toggle]', panel).forEach((b) => b.addEventListener('click', () => {
       aiState.tutorCollapsed = !aiState.tutorCollapsed;
       paintAiTutorPanel();
@@ -8996,8 +9524,17 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
   // v0.21.0：AI 回答下方的课程原文引用（服务端检索内置课程后返回，点击可回看对应课时）
   function aiRefsHtml(refs) {
     if (!Array.isArray(refs) || !refs.length) return '';
-    const kindLabel = (k) => (k === 'keypoints' ? '本节要点' : k === 'quiz' ? '自测解析' : k === 'intro' ? '导语' : '');
-    const items = refs.slice(0, 3).map((r) => {
+    const kindLabel = (k) => (k === 'keypoints' ? '本节要点' : k === 'quiz' ? '自测解析' : k === 'intro' ? '导语' : k === 'resource' ? '课程资料' : '');
+    const hasResource = refs.some((r) => r.kind === 'resource');
+    const items = refs.slice(0, 4).map((r) => {
+      if (r.kind === 'resource') {
+        const href = `/api/resources/${encodeURIComponent(r.resourceId || '')}/download`;
+        return `<a class="ai-ref ai-ref-resource" href="${href}" target="_blank" rel="noopener" download>
+          <span class="ai-ref-head"><span class="ai-ref-kicker">课程资料${r.classId ? ` · 班级 ${esc(r.classId)}` : ''}</span><span class="ai-ref-go">打开资料 ↓</span></span>
+          <span class="ai-ref-title">${esc(r.resourceTitle || r.lessonTitle || '课程资料')}</span>
+          ${r.preview ? `<span class="ai-ref-preview">${esc(r.preview)}</span>` : ''}
+        </a>`;
+      }
       const lessonNo = Number(r.lesson) + 1;
       const kl = kindLabel(r.kind);
       const title = r.lessonTitle || r.heading || '';
@@ -9009,8 +9546,8 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
         ${r.preview ? `<span class="ai-ref-preview">${esc(r.preview)}</span>` : ''}
       </a>`;
     }).join('');
-    return `<div class="ai-refs" aria-label="参考课程原文">
-      <div class="ai-refs-title"><span class="ai-refs-mark">文</span>参考课程原文<span class="ai-refs-count">${refs.length} 条</span></div>
+    return `<div class="ai-refs" aria-label="${hasResource ? '参考资料' : '参考课程原文'}">
+      <div class="ai-refs-title"><span class="ai-refs-mark">文</span>${hasResource ? '参考资料 · 课程原文与班级资料' : '参考课程原文'}<span class="ai-refs-count">${refs.length} 条</span></div>
       <div class="ai-refs-list">${items}</div>
     </div>`;
   }
@@ -9395,6 +9932,9 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
         </div>
         <div class="assistant-head-actions">
           <span id="ai-status-badge" class="ai-status ${st.online === false ? 'offline' : st.mock ? 'mock' : 'online'}"></span>
+          <button type="button" class="btn" id="ai-export-btn">导出 Markdown</button>
+          <button type="button" class="btn" id="ai-fav-btn">收藏最近回答</button>
+          <button type="button" class="btn" id="ai-notes-btn">我的笔记</button>
           <button type="button" class="btn primary" id="ai-new-btn">＋ 新对话</button>
         </div>
       </div>
@@ -9456,6 +9996,71 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     if (n1) n1.addEventListener('click', newAiConversation);
     const n2 = $('#ai-new-btn-mobile');
     if (n2) n2.addEventListener('click', newAiConversation);
+    const exp = $('#ai-export-btn');
+    if (exp) exp.addEventListener('click', () => {
+      const msgs = aiState.messages || [];
+      if (!msgs.length) { toast('当前对话还没有内容可导出', 'error'); return; }
+      const lines = [`# 学习不通 AI 对话导出`, '', `- 导出时间：${new Date().toLocaleString('zh-CN', { hour12: false })}`, `- 角色：${state.me.role === 'teacher' ? '教师' : '学员'}`, `- 范围：${makeAiScopeHint()}`, ''];
+      msgs.forEach((m) => {
+        const who = m.role === 'user' ? '我' : '学习不通 AI';
+        lines.push(`## ${who}`, '', String(m.content || '').trim() || '（空）', '');
+        const refs = m.meta && Array.isArray(m.meta.references) ? m.meta.references : [];
+        if (refs.length) {
+          lines.push('### 参考来源', '');
+          refs.forEach((r) => {
+            if (r.kind === 'resource') lines.push(`- 课程资料《${r.resourceTitle || r.lessonTitle || ''}》: /api/resources/${r.resourceId}/download`);
+            else lines.push(`- 第 ${Number(r.lesson) + 1} 课《${r.lessonTitle || ''}》${r.heading ? ` · ${r.heading}` : ''}: #/learn/${r.courseId}/${Number(r.lesson) || 0}${r.anchor ? `?sec=${r.anchor}` : ''}`);
+          });
+          lines.push('');
+        }
+      });
+      const md = lines.join('\n');
+      try {
+        const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = `学习不通-AI对话-${new Date().toISOString().slice(0, 10)}.md`;
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+        toast('已导出 Markdown 学习笔记', 'ok');
+      } catch { copyText(md, '已复制 Markdown 到剪贴板'); }
+    });
+    const fav = $('#ai-fav-btn');
+    if (fav) fav.addEventListener('click', async () => {
+      const last = [...(aiState.messages || [])].reverse().find((m) => m.role === 'assistant' && String(m.content || '').trim());
+      if (!last) { toast('还没有可收藏的 AI 回答', 'error'); return; }
+      fav.disabled = true;
+      try {
+        await api('/api/assistant/favorites', { method: 'POST', body: { conversationId: aiState.activeId || null, messageId: last.id || null, content: last.content } });
+        toast('已收藏到「我的笔记」', 'ok');
+      } catch (e) { toast(e.message, 'error'); }
+      fav.disabled = false;
+    });
+    const notes = $('#ai-notes-btn');
+    if (notes) notes.addEventListener('click', async () => {
+      notes.disabled = true;
+      try {
+        const r = await api('/api/assistant/favorites');
+        const items = r.items || [];
+        const mask = document.createElement('div');
+        mask.className = 'modal-mask ai-notes-mask';
+        mask.innerHTML = `<div class="modal-card ai-notes-card" role="dialog" aria-modal="true" aria-label="我的 AI 笔记">
+          <div class="modal-head"><h3>我的 AI 笔记 · 收藏的回答</h3><button class="link-btn" type="button" data-notes-close>关闭</button></div>
+          <div class="modal-body">${items.length ? items.map((it) => `<article class="ai-note-item"><div class="ai-note-top"><b>${esc(it.title || '收藏的回答')}</b><span class="small muted">${fmtDateTime(it.createdAt)}</span></div><div class="ai-note-body">${renderAiMarkdown(it.content || '')}</div><div class="ai-note-foot"><button type="button" class="link-btn" data-note-del="${it.id}">删除收藏</button></div></article>`).join('') : '<div class="empty">还没有收藏。与 AI 导师对话后，点「收藏最近回答」把关键结论留在这里。</div>'}</div>
+        </div>`;
+        document.body.appendChild(mask);
+        state.modal = mask;
+        const close = () => { mask.remove(); if (state.modal === mask) state.modal = null; };
+        mask.querySelector('[data-notes-close]').addEventListener('click', close);
+        mask.addEventListener('click', (ev) => { if (ev.target === mask) close(); });
+        mask.querySelectorAll('[data-note-del]').forEach((b) => b.addEventListener('click', async () => {
+          b.disabled = true;
+          try { await api(`/api/assistant/favorites/${b.dataset.noteDel}`, { method: 'DELETE' }); b.closest('.ai-note-item').remove(); toast('已删除收藏', 'ok'); }
+          catch (e) { toast(e.message, 'error'); b.disabled = false; }
+        }));
+      } catch (e) { toast(e.message, 'error'); }
+      notes.disabled = false;
+    });
   }
 
   async function renderAssistant(params = new URLSearchParams()) {
@@ -9568,6 +10173,9 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
       if (hash !== '#/teacher') { history.replaceState(null, '', '#/teacher'); }
       return renderTeacherHome();
     }
+    if (hash === '#/review') return renderReviewPage();
+    const tpRoute = /^#\/student\/practice\/(\d+)$/.exec(hash);
+    if (tpRoute) return renderTargetedPractice(Number(tpRoute[1]));
     const wbRoute = /^#\/student\/wrong-book(?:\?(.*))?$/.exec(hash);
     if (wbRoute) return renderWrongBook(new URLSearchParams(wbRoute[1] || ''));
     const wpm = /^#\/student\/wrong-practice\/(\d+)$/.exec(hash);
@@ -9606,6 +10214,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
       else if (bootHash === '#/resources') renderResourcesPage();
       else renderLogin();
     }
+    checkAppUpdate();
     if ('serviceWorker' in navigator && window.isSecureContext) {
       navigator.serviceWorker.register('/sw.js').catch(() => {});
     }

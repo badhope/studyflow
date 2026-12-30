@@ -58,6 +58,7 @@ function initWhiteboard(slot, { classId, api, toast }) {
         <button type="button" class="dv-btn" data-wb-undo>撤销</button>
         <button type="button" class="dv-btn" data-wb-clear>清空</button>
         <button type="button" class="dv-btn primary" data-wb-save>保存白板</button>
+        <button type="button" class="dv-btn" data-wb-export>导出 PNG</button>
         <span class="ce-wb-status" data-wb-status role="status">正在读取白板…</span>
       </div>
       <div class="ce-wb-wrap"><canvas class="ce-wb-canvas" data-wb-canvas aria-label="课堂共享白板：拖动鼠标或手指绘图"></canvas></div>
@@ -71,6 +72,20 @@ function initWhiteboard(slot, { classId, api, toast }) {
   const undoBtn = slot.querySelector('[data-wb-undo]');
   const clearBtn = slot.querySelector('[data-wb-clear]');
   const saveBtn = slot.querySelector('[data-wb-save]');
+  const exportBtn = slot.querySelector('[data-wb-export]');
+  if (exportBtn) exportBtn.addEventListener('click', () => {
+    try {
+      const out = document.createElement('canvas');
+      out.width = canvas.width; out.height = canvas.height;
+      const octx = out.getContext('2d');
+      octx.fillStyle = '#ffffff'; octx.fillRect(0, 0, out.width, out.height);
+      octx.drawImage(canvas, 0, 0);
+      const a = document.createElement('a');
+      a.download = `课堂白板-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.png`;
+      a.href = out.toDataURL('image/png');
+      a.click();
+    } catch { /* ignore */ }
+  });
   let strokes = [];
   let drawing = null;
   let dirty = false;
