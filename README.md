@@ -23,7 +23,7 @@ studyflow/
 │   ├── maven-settings.xml    # 阿里云 Maven 镜像
 │   └── nginx/                # 统一网关 + 服务导航页
 ├── docs/
-│   ├── MASTER-PLAN.md        # 总计划书（全部项已勾完，v1.1.0 为最后收官）
+│   ├── MASTER-PLAN.md        # 总计划书（v1.1.0 自定 7 项已勾完；第 9 节起为 v1.2+ 真实差距补齐队列）
 │   ├── architecture.md       # 架构、能力映射、端口、集成路线、数据模型
 │   ├── licenses.md           # 许可证台账 + 合规检查清单
 │   ├── runbook.md            # 启动、验证、AI 模型配置、可选组件、FAQ
@@ -128,8 +128,10 @@ AI 助手默认以**本地演示模式**（`AI_MOCK=1`）启动，无需模型 K
 ## 当前状态（已完成）
 
 > 后续全部待办、验收标准与自主推进队列统一见 [`docs/MASTER-PLAN.md`](docs/MASTER-PLAN.md)；旧计划已全部勾完，新想法只追加到总计划书，不再散落。
+>
+> **诚实状态（2026-12-30）**：v1.1.0 只完成了自定的 7 项功能计划，不等于产品完整。独立对照学习通 / 雨课堂 / 中国大学MOOC / 头歌 / Canvas / Moodle 与生产实测后，真实差距（无注册找回、安卓端陈旧、主站不能建课、自测与知识追踪断路、无定时备份、无 CI、直播单向、缺少成绩册/互评等）已写入 [`docs/v111-gap-audit.md`](docs/v111-gap-audit.md) 与 `docs/MASTER-PLAN.md` 第 9 节，后续按 P0/P1/P2 补齐并经过真实课堂数据验收前，不再使用“全部完整完成”。
 
-- [x] **v1.1.0 总计划书最后 7 项清零：A5 层配置器 / D3 沙箱强隔离 / D4 测验题序 / E4 签到防代签 / F1 附件对象存储 / G2 Web Push / H4 两门新课程**（2026-12-30，见 `docs/v110-master-plan-acceptance.md`）：
+- [x] **v1.1.0 自定计划最后 7 项清零：A5 层配置器 / D3 沙箱强隔离 / D4 测验题序 / E4 签到防代签 / F1 附件对象存储 / G2 Web Push / H4 两门新课程**（2026-12-30，见 `docs/v110-master-plan-acceptance.md`；注意：仅自定清单，独立差距审计见 `docs/v111-gap-audit.md`，产品仍未完整）：
   - [x] A5：`arch-estimator.js` + 工具箱工具 04，图像 / 序列 / 向量输入、卷积 / 全连接 / 注意力增删排序、逐层形状 / 参数量 / FLOPs / 激活 / 优化器状态 / 8–80GB 适配与爆显存建议
   - [x] D3：生产容器 `seccomp=unconfined` + `unshare`（user/pid/net/ipc/uts）+ `setpriv` + `prlimit`，总时长 30s、C/C++ 编译缓存；生产自检 18/18；`scripts/sandbox-security-check.js`
   - [x] D4：随堂测验按「测验 + 学员 + 次数」确定性乱序（教师开关默认关、刷新稳定、按原下标判分）
