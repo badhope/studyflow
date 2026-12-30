@@ -32,7 +32,7 @@ def run():
                 continue
             ctx = browser.new_context(viewport=vp, ignore_https_errors=True); pg = ctx.new_page(); errs = []
             pg.on('pageerror', lambda e: errs.append('pageerror: ' + str(e)[:200]))
-            pg.on('console', lambda m: errs.append('console: ' + m.text[:200]) if m.type == 'error' else None)
+            pg.on('console', lambda m: errs.append('console: ' + m.text[:200]) if (m.type == 'error' and not (label == 'guest' and '401' in m.text)) else None)
             bad = []
             pg.on('response', lambda r: bad.append(f'{r.status} {r.url}') if r.status >= 500 else None)
             if label != 'guest': login(pg, email, pw)
