@@ -183,7 +183,7 @@ export async function mountTutorConstellation(container, opts = {}) {
   let dragMode = false;
   let dragState = null;
   let baseDistance = 10.4;
-  let autoRotate = !reducedMotion;
+  let autoRotate = false; // v0.25.0：默认不自动旋转，用户主动开启才转，避免花哨
   let orbit = null;
   let selectedId = opts.selectedId || nodes.find((n) => n.id === opts.selectedId)?.id || nodes.find((n) => n.state === 'learning')?.id || nodes[0].id;
   let hoveredId = null;
@@ -843,7 +843,6 @@ export async function mountTutorConstellation(container, opts = {}) {
   };
   activeInstances.add(inst);
   container._tutorCtrl = inst;
-  if (opts.autoRotate === false) toggleAutoRotate();
   return inst;
 }
 

@@ -258,6 +258,12 @@ Docker 下不需要单独启动：`deploy/docker-compose.yml` 的 `core` profile
 - 单测：`npm test` 运行 `test/*.test.js`（课程检索 7 + 学习记忆 3 + 课程反馈 2 = 12）。
 
 
+## v0.25.0 更新
+
+- **2D 优先改版**：课程中心改为内联 2D SVG 学习路径主视觉并删除 `web/hero-orb.js`；7 节深度学习课删除 `web/dl-scenes.js` 3D 剧场，仅保留 `#lesson-viz` 的 2D 交互实验室（Transformer 注意力矩阵 / 层数 / 自回归采样、TinyCNN、MLP 层数噪声、Notebook 等全部保留）。
+- **知识星图可选 2D/3D**：`tutor-3d.js` 默认 `autoRotate=false`；课程 / 我的分析 / 教师分析三处星图新增 `view2d` 切换、2D 知识点列表（点选同步详情与高亮、搜索过滤）、`≤640px` 默认 2D；AI 导师图谱新增 2D/3D 切换（手机默认 `2d`）。
+- **清理与版本**：删除 `.hero-orb` / `.dl-3d-*` 等死 CSS；`sw.js` 缓存 `studyflow-v0.25.0-1`（67 条预缓存，移除 `/hero-orb.js`、`/dl-scenes.js`）；版本统一 `0.25.0`；详见 `docs/v025-2d-first-acceptance.md`。
+
 ## v0.23.0 更新
 
 - 新增 `web/notebook-lab.js`（多单元格 Notebook）、`web/classroom-extras.js`（课堂白板 / 举手 / 知识竞赛）与 `server/src/knowledge-tracing.js`（BKT-Lite）、`mastery-path.js`、`course-blocks.js`。

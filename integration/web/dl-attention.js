@@ -1,8 +1,8 @@
-/* 学习不通 StudyFlow · v0.22.0 / v0.23.0 注意力与 Transformer 全链路教学小模型
+/* 学习不通 StudyFlow · v0.22.0 / v0.23.0 / v0.25.0 注意力与 Transformer 全链路教学小模型
    - v0.22：参考 Transformer Explainer 的「Q/K/V → 缩放点积 → Softmax → 加权输出」可点击步骤
    - v0.23：补齐多头注意力、残差 + LayerNorm、FFN、下一词 logits 与 temperature / top-k / top-p 采样
    - 纯前端、零依赖的 4 维教学玩具向量：所有数值在浏览器里真实计算，不冒充 GPT-2 权重
-   - dl-viz.js（2D 实验室）与 dl-scenes.js（3D 层栈/光束）共用同一份 tokens 与权重，保证联动一致 */
+   - 仅服务 dl-viz.js 的 2D 交互实验室；v0.25.0 起不再挂 3D 剧场，所有计算都在这份纯函数模块里完成 */
 
 export const ATTENTION_TOKENS = ['小猫', '坐在', '垫子', '上', '打呼噜'];
 

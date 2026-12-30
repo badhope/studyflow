@@ -2,9 +2,7 @@
 import escapeHtml from './vendor/escape-html.esm.js';
 import { createParser as createSseParser } from './vendor/eventsource-parser/index.js';
 import { BUILTIN_COURSES } from './builtin-courses.js';
-import { mountHeroOrb, disposeHeroOrbs } from './hero-orb.js';
 import { DL_LABS, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
-import { DL_SCENES, mountDeepLearningScene, disposeDeepScenes } from './dl-scenes.js';
 import { mountDeepLearningToolbox, disposeDeepToolbox } from './dl-toolbox.js';
 import { mountStudentAnalysisCharts, mountTeacherAnalysisCharts, disposeAnalysisCharts } from './charts.js';
 import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
@@ -1444,21 +1442,58 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
       return ctrl;
     });
   }
-  function bindStarControls(controlsEl, mapCtrl, nodes = []) {
+  function bindStarControls(controlsEl, mapCtrl, nodes = [], stageEl = null) {
     if (!controlsEl) return;
     const autoBtn = $('[data-star-action="autorotate"]', controlsEl);
-    if (autoBtn && mapCtrl && mapCtrl.ok) {
-      const on = mapCtrl.getAutoRotate();
+    const dragBtn = $('[data-star-action="drag"]', controlsEl);
+    const viewBtn = $('[data-star-action="view2d"]', controlsEl);
+    const syncAutoBtn = () => {
+      if (!autoBtn) return;
+      const on = !!(mapCtrl && mapCtrl.ok && mapCtrl.getAutoRotate && mapCtrl.getAutoRotate());
       autoBtn.classList.toggle('active', on);
-      autoBtn.textContent = on ? '⟳ 自动旋转' : '❚❚ 暂停旋转';
-    }
+      autoBtn.textContent = on ? '❚❚ 暂停旋转' : '⟳ 自动旋转';
+    };
+    const syncDragBtn = () => {
+      if (!dragBtn) return;
+      const on = !!(mapCtrl && mapCtrl.ok && mapCtrl.getDragMode && mapCtrl.getDragMode());
+      dragBtn.classList.toggle('active', on);
+      dragBtn.textContent = on ? '✥ 退出拖动' : '✥ 拖动节点';
+    };
+    const set2d = (on) => {
+      const active = !!on;
+      if (stageEl) {
+        stageEl.classList.toggle('star-2d-view', active);
+        $$('.star-fallback-node', stageEl).forEach((el) => { el.hidden = false; });
+      }
+      controlsEl.classList.toggle('is-2d-view', active);
+      if (viewBtn) {
+        viewBtn.classList.toggle('active', active);
+        viewBtn.textContent = active ? '✦ 3D 星图' : '▤ 2D 列表';
+      }
+      if (active && mapCtrl && mapCtrl.ok) {
+        if (mapCtrl.getAutoRotate && mapCtrl.getAutoRotate() && typeof mapCtrl.toggleAutoRotate === 'function') mapCtrl.toggleAutoRotate();
+        if (mapCtrl.getDragMode && mapCtrl.getDragMode() && typeof mapCtrl.setDragMode === 'function') mapCtrl.setDragMode(false);
+        syncAutoBtn(); syncDragBtn();
+      }
+      return active;
+    };
+    syncAutoBtn();
+    syncDragBtn();
+    // 手机默认 2D 列表：阅读和点选更直接；想转星盘再切回 3D
+    if (stageEl && window.matchMedia && window.matchMedia('(max-width: 640px)').matches) set2d(true);
     $$('[data-star-action]', controlsEl).forEach((btn) => btn.addEventListener('click', () => {
-      if (!mapCtrl || !mapCtrl.ok) return;
       const act = btn.dataset.starAction;
+      if (act === 'view2d') {
+        const is2d = stageEl ? stageEl.classList.contains('star-2d-view') : controlsEl.classList.contains('is-2d-view');
+        const on = set2d(!is2d);
+        toast(on ? '已切换为 2D 列表：阅读与点选更直接，随时可切回 3D 星图' : '已切换为 3D 星图：可拖动旋转、缩放与拖动节点', 'ok');
+        btn.blur();
+        return;
+      }
+      if (!mapCtrl || !mapCtrl.ok) return;
       if (act === 'autorotate') {
-        const on = mapCtrl.toggleAutoRotate();
-        btn.classList.toggle('active', on);
-        btn.textContent = on ? '⟳ 自动旋转' : '❚❚ 暂停旋转';
+        mapCtrl.toggleAutoRotate();
+        syncAutoBtn();
       } else if (act === 'zoom-in') mapCtrl.zoomBy(1.2);
       else if (act === 'zoom-out') mapCtrl.zoomBy(0.84);
       else if (act === 'reset') { mapCtrl.resetView(); btn.blur(); }
@@ -1468,8 +1503,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
         btn.textContent = mode === 'force' ? '✦ 星盘布局' : '✦ 力导向布局';
       } else if (act === 'drag' && typeof mapCtrl.toggleDrag === 'function') {
         const on = mapCtrl.toggleDrag();
-        btn.classList.toggle('active', on);
-        btn.textContent = on ? '✥ 退出拖动' : '✥ 拖动节点';
+        syncDragBtn();
         toast(on ? '已开启拖动节点：按住星体拖到新位置，松手后连线自动更新' : '已退出拖动节点', 'ok');
       }
     }));
@@ -1478,7 +1512,24 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
       let searchTimer = 0;
       const runSearch = () => {
         const q = searchEl.value.trim();
-        if (!q) return;
+        if (!q) {
+          if (stageEl && stageEl.classList.contains('star-2d-view')) $$('.star-fallback-node', stageEl).forEach((el) => { el.hidden = false; });
+          return;
+        }
+        if (stageEl && stageEl.classList.contains('star-2d-view')) {
+          const low = q.toLowerCase();
+          const all = $$('.star-fallback-node', stageEl);
+          let first = null; let count = 0;
+          all.forEach((el) => {
+            const hit = (el.textContent || '').toLowerCase().includes(low);
+            el.hidden = !hit;
+            if (hit) { count += 1; if (!first) first = el; }
+          });
+          if (!count) { toast(`没有找到「${q}」相关的知识点`, 'error'); all.forEach((el) => { el.hidden = false; }); return; }
+          if (first) first.click();
+          toast(`2D 列表已定位并筛选出 ${count} 个知识点`, 'ok');
+          return;
+        }
         let hits = typeof mapCtrl.searchNodes === 'function' ? mapCtrl.searchNodes(q) : [];
         if (!hits.length) hits = (nodes || []).filter((n) => String(n.name || '').includes(q) || String(n.id || '') === q).map((n) => ({ id: n.id, name: n.name }));
         if (!hits.length) { toast(`没有找到「${q}」相关的知识点`, 'error'); return; }
@@ -1486,7 +1537,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
         toast(`已聚焦知识点「${hits[0].name}」`, 'ok');
       };
       searchEl.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); runSearch(); } });
-      searchEl.addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { if (searchEl.value.trim()) runSearch(); }, 450); });
+      searchEl.addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { runSearch(); }, 450); });
     }
   }
   function bindStarDetailEvents(container, course, selectById) {
@@ -1565,7 +1616,6 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     if (themeBtn) themeBtn.addEventListener('click', toggleObsTheme);
   }
   function renderLearnHome() {
-    disposeHeroOrbs();
     disposeTutor3d();
     disposeDeepToolbox();
     setObsTheme(true);
@@ -1579,10 +1629,10 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
       <main class="page obs-page obs-learn-page">
         <section class="obs-learn-hero">
           <div class="obs-hero-copy">
-            <div class="obs-eyebrow">学习不通 · 知识星图课程中心</div>
+            <div class="obs-eyebrow">学习不通 · 知识图谱课程中心</div>
             <h1>深度学习核心课<br><span>从感知机到 Transformer</span></h1>
-            <p class="obs-sub">在 3D 知识星图中探索 7 节核心课与 15 个知识点：从感知机、反向传播到 CNN、Transformer 与 PyTorch 实战。每节配 3D 剧场、交互实验、工具实战与即时自测，另有深度学习工具箱补齐环境、调试与部署工具，学完点亮你的星图。</p>
-            <div class="obs-hero-meta"><span>7 节核心课</span><b>·</b><span>15 个知识点</span><b>·</b><span>7 个交互可视化</span><b>·</b><span>4 个工具箱工具</span></div>
+            <p class="obs-sub">沿着知识图谱学完 7 节核心课与 15 个知识点：从感知机、反向传播到 CNN、Transformer 与 PyTorch 实战。每节以 2D 可交互实验为主，配可运行代码、工具实战与即时自测；知识星图支持 2D 列表 / 3D 星盘切换，另配深度学习工具箱补齐环境、调试与部署工具，学完点亮你的星图。</p>
+            <div class="obs-hero-meta"><span>7 节核心课</span><b>·</b><span>15 个知识点</span><b>·</b><span>7 个交互实验</span><b>·</b><span>4 个工具箱工具</span></div>
             <div class="obs-hero-actions">
               <a class="obs-btn primary lg" href="#/learn/${deep.id}">进入知识星图 →</a>
               <a class="obs-btn ghost lg" href="#/learn/${deep.id}/0">开始第 1 课 →</a>
@@ -1590,8 +1640,33 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
             </div>
           </div>
           <div class="obs-hero-visual">
-            <div class="hero-orb" id="learn-hero-orb"><div class="hero-orb-fallback"><i></i><b>3D</b></div></div>
-            <div class="orb-caption"><span></span>深度学习核心课 · 3D 神经网络星云</div>
+            <div class="learn-hero-figure" data-learn-hero-2d>
+              <svg class="learn-hero-svg" viewBox="0 0 460 252" role="img" aria-label="2D 神经网络示意图：输入层 3 个节点、隐藏层 4 个节点、输出层 2 个节点，表示从输入到输出的学习路径">
+                <g class="lh-edges" aria-hidden="true">
+                  <path d="M78 64 L210 42"/><path d="M78 64 L210 97"/><path d="M78 64 L210 152"/><path d="M78 64 L210 207"/>
+                  <path d="M78 126 L210 42"/><path d="M78 126 L210 97"/><path d="M78 126 L210 152"/><path d="M78 126 L210 207"/>
+                  <path d="M78 188 L210 42"/><path d="M78 188 L210 97"/><path d="M78 188 L210 152"/><path d="M78 188 L210 207"/>
+                  <path d="M210 42 L352 98"/><path d="M210 42 L352 166"/><path d="M210 97 L352 98"/><path d="M210 97 L352 166"/>
+                  <path d="M210 152 L352 98"/><path d="M210 152 L352 166"/><path d="M210 207 L352 98"/><path d="M210 207 L352 166"/>
+                  <path class="is-path" d="M78 126 L210 97 L352 166"/>
+                </g>
+                <g class="lh-nodes" aria-hidden="true">
+                  <circle cx="78" cy="64" r="10"/><circle cx="78" cy="126" r="10"/><circle cx="78" cy="188" r="10"/>
+                  <circle cx="210" cy="42" r="10"/><circle cx="210" cy="97" r="10"/><circle cx="210" cy="152" r="10"/><circle cx="210" cy="207" r="10"/>
+                  <circle class="is-output" cx="352" cy="98" r="11"/><circle class="is-output" cx="352" cy="166" r="11"/>
+                </g>
+                <g class="lh-labels" aria-hidden="true">
+                  <text x="78" y="232" text-anchor="middle">输入层</text>
+                  <text x="210" y="232" text-anchor="middle">隐藏层</text>
+                  <text x="352" y="232" text-anchor="middle">输出层</text>
+                  <text class="lh-note" x="20" y="22">前向传播 · 2D 示意</text>
+                </g>
+              </svg>
+              <div class="learn-hero-steps" aria-label="学习路径：读一节、动手实验、自测巩固">
+                <span><b>1</b>读一节</span><i>→</i><span><b>2</b>动手实验</span><i>→</i><span><b>3</b>自测巩固</span>
+              </div>
+            </div>
+            <div class="learn-hero-caption"><span></span>2D 学习路径 · 知识星图支持 2D 列表 / 3D 星盘切换</div>
           </div>
         </section>
         <div class="obs-course-layout">
@@ -1655,11 +1730,8 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
       } catch { /* ignore */ }
       location.hash = isStudent ? '#/assistant?tutor=1' : '#/assistant';
     });
-    const orbEl = $('#learn-hero-orb');
-    if (orbEl) mountHeroOrb(orbEl).then((ctrl) => { state.heroOrb = ctrl; });
   }
   function renderLearnCourse(course) {
-    disposeHeroOrbs();
     disposeTutor3d();
     disposeDeepToolbox();
     setObsTheme(true);
@@ -1710,12 +1782,13 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
           <aside class="obs-glass star-detail-card" id="course-node-detail">${starNodeDetailHtml(course, startNode, statusOf(startNode), { mode: 'student' })}</aside>
         </section>
         <div class="star-controls" id="course-star-controls">
-          <button type="button" data-star-action="autorotate" class="active">⟳ 自动旋转</button>
+          <button type="button" data-star-action="autorotate">⟳ 自动旋转</button>
           <button type="button" data-star-action="zoom-in">＋ 放大</button>
           <button type="button" data-star-action="zoom-out">－ 缩小</button>
           <button type="button" data-star-action="reset">⌖ 重置视角</button>
           <button type="button" data-star-action="layout">✦ 力导向布局</button>
           <button type="button" data-star-action="drag">✥ 拖动节点</button>
+          <button type="button" data-star-action="view2d">▤ 2D 列表</button>
           <label class="star-search"><input type="search" data-star-search placeholder="搜索知识点并聚焦" aria-label="搜索知识点并聚焦" /></label>
         </div>
         <p class="star-hint">拖动旋转 · 滚轮 / 双指缩放 · 点击节点查看知识点 · 共 ${graph.nodes.length} 个知识点 / ${(graph.edges || []).length} 条先修关联</p>` : ''}
@@ -1773,8 +1846,8 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
       const selectById = (id) => {
         const node = graph.nodes.find((n) => n.id === id);
         if (!node) return;
+        $$('.star-fallback-node', stageEl).forEach((b) => b.classList.toggle('selected', b.dataset.fallbackNode === id));
         if (mapCtrl && mapCtrl.ok) mapCtrl.selectSilent(id);
-        else $$('.star-fallback-node', stageEl).forEach((b) => b.classList.toggle('selected', b.dataset.fallbackNode === id));
         updateDetail(node);
       };
       bindStarDetailEvents(detailEl, course, selectById);
@@ -1794,7 +1867,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
           if (controlsEl) controlsEl.classList.add('hidden');
           $$('.star-fallback-node', stageEl).forEach((b) => b.classList.toggle('selected', b.dataset.fallbackNode === startNode.id));
         }
-        bindStarControls(controlsEl, ctrl, graph.nodes);
+        bindStarControls(controlsEl, ctrl, graph.nodes, stageEl);
       });
     }
     const ask = $('#learn-course-ask');
@@ -1811,9 +1884,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
   function renderLearnLesson(course, idx) {
     const lesson = course.lessons[idx];
     if (!lesson) return renderLearnCourse(course);
-    disposeHeroOrbs();
     disposeDeepViz();
-    disposeDeepScenes();
     disposeDeepToolbox();
     setObsTheme(true);
     markLessonVisited(course.id, idx);
@@ -1835,15 +1906,10 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
           ${renderLearnNodeChips(course, lesson, idx)}
           ${renderLearnToolChips(course, lesson)}
         </header>
-        ${course.id === 'deep-learning' && DL_LABS[idx] ? `<section class="obs-glass dl-viz-section" id="lesson-viz" aria-label="章节动态实验室">
+        ${course.id === 'deep-learning' && DL_LABS[idx] ? `<section class="obs-glass dl-viz-section" id="lesson-viz" aria-label="本节交互实验室">
           <div class="dl-viz-head">
-            <div><div class="obs-eyebrow">章节动态剧场 · 0${idx + 1}</div><h2>3D 动态演示 · ${esc(DL_SCENES[idx]?.title || DL_LABS[idx].title)}</h2><p>${esc(DL_SCENES[idx]?.subtitle || DL_LABS[idx].hint)}</p></div>
-            <span class="dl-viz-badge is-3d">3D 动态</span>
-          </div>
-          <div class="dl-3d-stage" data-dl-scene="${idx}" aria-label="${esc(DL_SCENES[idx]?.aria || DL_SCENES[idx]?.title || '3D 动态演示')}"></div>
-          <div class="dl-viz-subhead">
-            <div><div class="obs-eyebrow">动手调参 · 交互实验室</div><h3>${esc(DL_LABS[idx].title)}</h3><p>${esc(DL_LABS[idx].hint)}</p></div>
-            <span class="dl-viz-badge">可交互</span>
+            <div><div class="obs-eyebrow">本节交互实验室 · 0${idx + 1}</div><h2>${esc(DL_LABS[idx].title)}</h2><p>${esc(DL_LABS[idx].hint)}</p></div>
+            <span class="dl-viz-badge">2D 交互</span>
           </div>
           <div class="dl-viz-slot" data-dl-viz="${idx}"></div>
         </section>` : ''}
@@ -1952,19 +2018,12 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
         if (target) {
           target.classList.add('is-cited');
           const jumpToCited = () => { try { if (target.isConnected) target.scrollIntoView({ behavior: 'auto', block: 'center' }); } catch { /* ignore */ } };
-          // 180ms 先定位，900ms 再校正一次：3D 剧场 / 公式字体撑开高度后依然能对准被引用的小节
+          // 180ms 先定位，900ms 再校正一次：实验面板 / 公式字体撑开高度后依然能对准被引用的小节
           setTimeout(jumpToCited, 180);
           setTimeout(jumpToCited, 900);
         }
       }
     } catch { /* 忽略非法 sec 参数 */ }
-    const sceneSlot = $('.dl-3d-stage[data-dl-scene]', appEl);
-    if (sceneSlot) {
-      mountDeepLearningScene(sceneSlot, idx).then((ctrl) => {
-        if (sceneSlot.isConnected) state.deepScene = ctrl;
-        else { try { ctrl.dispose(); } catch { /* ignore */ } }
-      }).catch(() => { sceneSlot.classList.add('dl-3d-failed'); });
-    }
     const vizSlot = $('.dl-viz-slot[data-dl-viz]', appEl);
     if (vizSlot) {
       const mounted = mountDeepLearningViz(vizSlot, idx);
@@ -2061,9 +2120,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     });
   }
   function renderLearnToolbox(course) {
-    disposeHeroOrbs();
     disposeDeepViz();
-    disposeDeepScenes();
     disposeTutor3d();
     disposeDeepToolbox();
     setObsTheme(true);
@@ -2093,9 +2150,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
       if (location.hash !== enteredHash) return;
       window.scrollTo(0, 0);
     }
-    disposeHeroOrbs();
     disposeDeepViz();
-    disposeDeepScenes();
     disposeDeepToolbox();
     if (!courseId) { renderLearnHome(); return; }
     const course = BUILTIN_COURSES.find((c) => c.id === courseId);
@@ -2135,18 +2190,18 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
   }
   function starControlsHtml(id) {
     return `<div class="star-controls" id="${id}">
-      <button type="button" data-star-action="autorotate" class="active">⟳ 自动旋转</button>
+      <button type="button" data-star-action="autorotate">⟳ 自动旋转</button>
       <button type="button" data-star-action="zoom-in">＋ 放大</button>
       <button type="button" data-star-action="zoom-out">－ 缩小</button>
       <button type="button" data-star-action="reset">⌖ 重置视角</button>
       <button type="button" data-star-action="layout">✦ 力导向布局</button>
       <button type="button" data-star-action="drag">✥ 拖动节点</button>
+      <button type="button" data-star-action="view2d">▤ 2D 列表</button>
       <label class="star-search"><input type="search" data-star-search placeholder="搜索知识点并聚焦" aria-label="搜索知识点并聚焦" /></label>
     </div>`;
   }
   async function renderStudentAnalysis() {
     clearTimer();
-    disposeHeroOrbs();
     disposeTutor3d();
     setObsTheme(true);
     window.scrollTo(0, 0);
@@ -2270,8 +2325,8 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     const selectById = (id) => {
       const node = graph.nodes.find((n) => n.id === id);
       if (!node) return;
+      $$('.star-fallback-node', stageEl).forEach((b) => b.classList.toggle('selected', b.dataset.fallbackNode === id));
       if (mapCtrl && mapCtrl.ok) mapCtrl.selectSilent(id);
-      else $$('.star-fallback-node', stageEl).forEach((b) => b.classList.toggle('selected', b.dataset.fallbackNode === id));
       updateDetail(node);
     };
     bindStarDetailEvents(detailEl, deep, selectById);
@@ -2292,7 +2347,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
         if (controlsEl) controlsEl.classList.add('hidden');
         $$('.star-fallback-node', stageEl).forEach((b) => b.classList.toggle('selected', b.dataset.fallbackNode === initialNode.id));
       }
-      bindStarControls(controlsEl, ctrl, graph.nodes);
+      bindStarControls(controlsEl, ctrl, graph.nodes, stageEl);
     });
     const aiBtn = $('#ana-ai-btn');
     if (aiBtn) aiBtn.addEventListener('click', () => {
@@ -2306,7 +2361,6 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
 
   async function renderTeacherAnalysis(params = new URLSearchParams()) {
     clearTimer();
-    disposeHeroOrbs();
     disposeTutor3d();
     setObsTheme(true);
     window.scrollTo(0, 0);
@@ -2391,7 +2445,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
           <div>
             <div class="obs-eyebrow">教师端 · 用户分析与知识星图</div>
             <h1>${esc(cls.name)} · 深度学习学习画像</h1>
-            <p class="obs-sub">把学员的课时进度、自测正确率、知识点掌握和班级学情放在同一张 3D 星图上：先看图谱找全班薄弱点，再看每位学员下一步该学什么。</p>
+            <p class="obs-sub">把学员的课时进度、自测正确率、知识点掌握和班级学情放在同一张知识星图上：先看图谱找全班薄弱点，再看每位学员下一步该学什么。</p>
           </div>
           <div class="obs-hero-actions">
             ${selectHtml}
@@ -2474,8 +2528,8 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     const selectById = (id) => {
       const node = graph.nodes.find((n) => n.id === id);
       if (!node) return;
+      $$('.star-fallback-node', stageEl).forEach((b) => b.classList.toggle('selected', b.dataset.fallbackNode === id));
       if (mapCtrl && mapCtrl.ok) mapCtrl.selectSilent(id);
-      else $$('.star-fallback-node', stageEl).forEach((b) => b.classList.toggle('selected', b.dataset.fallbackNode === id));
       updateDetail(node);
     };
     bindStarDetailEvents(detailEl, deep, selectById);
@@ -2496,11 +2550,11 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
         if (controlsEl) controlsEl.classList.add('hidden');
         $$('.star-fallback-node', stageEl).forEach((b) => b.classList.toggle('selected', b.dataset.fallbackNode === initialNode.id));
       }
-      bindStarControls(controlsEl, ctrl, graph.nodes);
+      bindStarControls(controlsEl, ctrl, graph.nodes, stageEl);
     });
     const sel = $('#analysis-class-select');
     if (sel) sel.addEventListener('change', () => {
-      disposeHeroOrbs(); disposeTutor3d();
+      disposeTutor3d();
       state.analysisClassId = Number(sel.value);
       try { history.replaceState(null, '', `#/analysis?class=${encodeURIComponent(sel.value)}`); } catch { /* ignore */ }
       renderTeacherAnalysis(new URLSearchParams({ class: sel.value }));
@@ -2547,7 +2601,6 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
   }
   function renderLogin() {
     setObsTheme(false);
-    disposeHeroOrbs();
     clearTimer();
     closeModal();
     aiState.roleKey = null;
@@ -4913,10 +4966,8 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
   }
   async function renderCourseBlockEditor(params = new URLSearchParams()) {
     clearTimer();
-    disposeHeroOrbs();
     disposeTutor3d();
     disposeDeepViz();
-    disposeDeepScenes();
     disposeDeepToolbox();
     setObsTheme(true);
     window.scrollTo(0, 0);
@@ -7047,7 +7098,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
           </em>
         </div>
         <a class="ov ov-link ${atRisk.length ? 'warn' : ''}" href="#/teacher/class/${id}?tab=learn&sec=warning"><span>需要关注</span><b>${atRisk.length}<small>人</small></b><em>重点关注 ${highRiskCount} 人<span class="ov-more"> · 其余 ${Math.max(0, atRisk.length - highRiskCount)} 人</span></em></a>
-        <a class="ov ov-link" href="#/analysis?class=${id}"><span>任务点平均完成率</span><b>${an.avgTaskRate == null ? '—' : `${an.avgTaskRate}<small>%</small>`}</b><em>班级平均综合分 ${an.avgScore} 分 · 看 3D 分析</em></a>
+        <a class="ov ov-link" href="#/analysis?class=${id}"><span>任务点平均完成率</span><b>${an.avgTaskRate == null ? '—' : `${an.avgTaskRate}<small>%</small>`}</b><em>班级平均综合分 ${an.avgScore} 分 · 看学习分析</em></a>
       </div>
       <div class="workspace-tabs" role="tablist" aria-label="班级工作区">
         <button class="workspace-tab" data-workspace-tab="teach" role="tab" aria-selected="true"><b><span class="tab-no">1</span>教学与作业</b><span>课程、作业、测验与考试</span></button>
@@ -7064,7 +7115,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
               <h2>学情预警</h2>
               <div class="flex items-center gap8 wrap">
                 ${atRisk.length ? `<button class="btn small primary" id="remind-risk-btn">提醒预警学员（${atRisk.length}）</button>` : ''}
-                <a class="btn small" href="#/analysis?class=${id}">3D 学习分析 →</a>
+                <a class="btn small" href="#/analysis?class=${id}">学习分析 →</a>
               </div>
             </div>
             ${!atRisk.length ? `<div class="small muted" style="margin:-8px 0 16px">${weightHint}</div>` : ''}
@@ -7623,10 +7674,10 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
             <div><span>考试均分</span><b>${m.examAvg == null ? '—' : m.examAvg}</b></div>
           </div>
           <div class="member-sheet-block"><b>学情判断</b><p><span class="tag ${riskClass}">${riskLabel}</span> ${(m.riskReasons || []).length ? esc(m.riskReasons.join('；')) : '目前各项学习指标正常'}</p></div>
-          <div class="member-sheet-block"><b>下一步</b><p>${canRemind ? '可以先发送一条学情提醒，再结合学习分析看薄弱知识点。' : '学习状态正常，可查看 3D 学习画像了解知识掌握情况。'}</p></div>
+          <div class="member-sheet-block"><b>下一步</b><p>${canRemind ? '可以先发送一条学情提醒，再结合学习分析看薄弱知识点。' : '学习状态正常，可查看学习分析了解知识掌握情况。'}</p></div>
         </div>
         <div class="modal-foot">
-          <a class="btn" id="member-sheet-analysis" href="#/analysis?class=${id}">查看 3D 学习画像 →</a>
+          <a class="btn" id="member-sheet-analysis" href="#/analysis?class=${id}">查看学习分析 →</a>
           ${canRemind ? `<button type="button" class="btn primary" id="member-sheet-remind">提醒这位学员</button>` : ''}
         </div>
       </div>`;
@@ -8350,7 +8401,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
   const aiState = {
     roleKey: null, status: null, conversations: [], activeId: null, messages: [],
     classes: [], classId: null, streaming: false, abort: null, meta: null, actionBusy: null,
-    tutor: null, tutorLoading: false, tutorError: '', tutorFocusNode: null, tutorRequestSeq: 0, tutorCollapsed: false, tutor3d: null, tutor3dSeq: 0,
+    tutor: null, tutorLoading: false, tutorError: '', tutorFocusNode: null, tutorRequestSeq: 0, tutorCollapsed: false, tutorView: null, tutor3d: null, tutor3dSeq: 0,
   };
 
   function aiTimeShort(v) {
@@ -8616,7 +8667,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     return `<section class="ai-tutor-panel" id="ai-tutor-panel" aria-label="AI 学习导师带学面板">
       <div class="ai-tutor-head">
         <div class="ai-tutor-head-copy">
-          <div class="eyebrow">AI 导师带学 · 3D 知识星盘查漏补缺</div>
+          <div class="eyebrow">AI 导师带学 · 知识星图查漏补缺</div>
           <h2>${esc(t.course?.title || snap?.courseTitle || '课程学习')}</h2>
           <p>${esc(cfg.welcomeMessage || '我是你的 AI 学习导师。先结合你的知识图谱和掌握情况找准位置，再陪着你一步一步把薄弱点补上。')}</p>
         </div>
@@ -8640,8 +8691,9 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
       ${snap && !aiState.tutorCollapsed ? `<div class="ai-tutor-layout">
         <div class="ai-tutor-graph-card">
           <div class="ai-tutor-graph-head">
-            <b>知识图谱 <em class="ai-tutor-3d-badge">3D 星盘</em></b>
+            <b>知识图谱 <em class="ai-tutor-3d-badge">知识星图</em></b>
             <span>已掌握 <b>${snap.masteredCount}</b> / ${snap.totalNodes} 个知识点</span>
+            <button type="button" class="link-btn ai-tutor-view-toggle" data-tutor-view-toggle>▤ 2D 图谱</button>
           </div>
           <div class="ai-tutor-graph-stage" id="ai-tutor-graph-stage">
             <div class="tutor-3d-mount" id="tutor-3d-mount" role="img" aria-label="3D 知识星盘，已掌握 ${snap.masteredCount}/${snap.totalNodes} 个知识点"></div>
@@ -8715,6 +8767,17 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     const mountEl = $('#tutor-3d-mount', panel);
     const stage = $('#ai-tutor-graph-stage', panel);
     if (!mountEl || !stage) return;
+    if (!aiState.tutorView) aiState.tutorView = (window.matchMedia && window.matchMedia('(max-width: 640px)').matches) ? '2d' : '3d';
+    const viewBtnEarly = $('[data-tutor-view-toggle]', panel);
+    if (aiState.tutorView === '2d') {
+      stage.classList.add('is-2d');
+      stage.classList.remove('is-3d', 'tutor-3d-failed');
+      try { mountEl.replaceChildren(); } catch { /* ignore */ }
+      if (viewBtnEarly) viewBtnEarly.textContent = '✦ 3D 星盘';
+      return;
+    }
+    stage.classList.remove('is-2d');
+    if (viewBtnEarly) viewBtnEarly.textContent = '▤ 2D 图谱';
     const seq = aiState.tutor3dSeq;
     mountTutorConstellation(mountEl, {
       nodes: snap.nodes,
@@ -8730,7 +8793,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
       if (ctrl.ok) {
         aiState.tutor3d = ctrl;
         stage.classList.add('is-3d');
-        stage.classList.remove('tutor-3d-failed');
+        stage.classList.remove('tutor-3d-failed', 'is-2d');
         mountEl.classList.add('tutor-3d-ready');
       } else {
         stage.classList.remove('is-3d');
@@ -8754,6 +8817,22 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     $$('[data-tutor-node]', panel).forEach((el) => {
       el.addEventListener('click', () => selectTutorNode(el.dataset.tutorNode));
       el.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); selectTutorNode(el.dataset.tutorNode); } });
+    });
+    const tutorViewBtn = $('[data-tutor-view-toggle]', panel);
+    if (tutorViewBtn) tutorViewBtn.addEventListener('click', () => {
+      aiState.tutorView = aiState.tutorView === '2d' ? '3d' : '2d';
+      disposeTutorPanel3d();
+      const stage = $('#ai-tutor-graph-stage', panel);
+      const mountEl = $('#tutor-3d-mount', panel);
+      if (aiState.tutorView === '2d') {
+        if (stage) { stage.classList.add('is-2d'); stage.classList.remove('is-3d', 'tutor-3d-failed'); }
+        if (mountEl) { try { mountEl.replaceChildren(); } catch { /* ignore */ } }
+        tutorViewBtn.textContent = '✦ 3D 星盘';
+      } else {
+        if (stage) stage.classList.remove('is-2d');
+        tutorViewBtn.textContent = '▤ 2D 图谱';
+        mountAiTutor3d(panel, snap, focus ? focus.nodeId : null);
+      }
     });
     $$('[data-tutor-prompt]', panel).forEach((b) => b.addEventListener('click', () => sendAiMessage(b.dataset.tutorPrompt || '')));
     $$('[data-memory-prompt]', panel).forEach((b) => b.addEventListener('click', () => sendAiMessage(b.dataset.memoryPrompt || '')));
@@ -9388,7 +9467,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
       Object.assign(aiState, {
         roleKey: state.me.role, status: null, conversations: [], activeId: null, messages: [],
         classes: [], classId: null, streaming: false, abort: null, meta: null,
-        tutor: null, tutorLoading: false, tutorError: '', tutorFocusNode: null, tutorRequestSeq: 0, tutorCollapsed: false, tutor3d: null, tutor3dSeq: 0,
+        tutor: null, tutorLoading: false, tutorError: '', tutorFocusNode: null, tutorRequestSeq: 0, tutorCollapsed: false, tutorView: null, tutor3d: null, tutor3dSeq: 0,
       });
     }
     const classParam = Number(params.get('classId') || 0) || null;
@@ -9458,9 +9537,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     closeModal();
     disposeCodeEditors(false);
     disposeAnalysisCharts();
-    disposeHeroOrbs();
     disposeDeepViz();
-    disposeDeepScenes();
     disposeDeepToolbox();
     disposeTutor3d();
     setObsTheme(false);

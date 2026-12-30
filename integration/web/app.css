@@ -2987,25 +2987,6 @@ body.theme-observatory::before { display: none; }
 .theme-observatory .obs-hero-meta b { color: rgba(124,231,203,.55); font-weight: 400; }
 .theme-observatory .obs-hero-actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-top: 26px; }
 .theme-observatory .obs-hero-visual { min-width: 0; position: relative; }
-.theme-observatory .hero-orb {
-  position: relative; width: 100%; height: 430px; border-radius: 50%;
-  background: radial-gradient(circle at 56% 45%, rgba(79,227,176,.2), rgba(8,42,44,.22) 46%, transparent 72%);
-  -webkit-mask-image: radial-gradient(ellipse at center, #000 62%, transparent 96%);
-  mask-image: radial-gradient(ellipse at center, #000 62%, transparent 96%);
-}
-.theme-observatory .hero-orb::before {
-  content: ''; position: absolute; inset: 8%; border-radius: 50%;
-  border: 1px solid rgba(115,234,205,.14); transform: rotate(-18deg) scaleY(.42);
-  box-shadow: 0 0 40px rgba(79,227,176,.1);
-}
-.theme-observatory .hero-orb-canvas { position: absolute; inset: 0; width: 100% !important; height: 100% !important; display: block; opacity: 0; transition: opacity .45s ease; }
-.theme-observatory .hero-orb.orb-ready .hero-orb-canvas { opacity: 1; }
-.theme-observatory .hero-orb-fallback { position: absolute; inset: 16%; border-radius: 50%; display: grid; place-items: center; background: radial-gradient(circle at 42% 38%, #9bffe7, #1b8f7b 36%, #062e2b 68%); box-shadow: 0 0 80px rgba(79,227,176,.28); opacity: 0; }
-.theme-observatory .hero-orb.orb-fallback-on .hero-orb-fallback { opacity: 1; }
-.theme-observatory .hero-orb.orb-fallback-on .hero-orb-canvas { display: none; }
-.theme-observatory .hero-orb-fallback b { font-family: var(--serif); font-size: 34px; color: #032e27; letter-spacing: .05em; }
-.theme-observatory .orb-caption { display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 13px; color: rgba(196,230,220,.6); letter-spacing: .03em; margin-top: -4px; }
-.theme-observatory .orb-caption span { width: 6px; height: 6px; border-radius: 50%; background: #5ce7c5; box-shadow: 0 0 10px #5ce7c5; }
 .theme-observatory .obs-course-layout { display: grid; grid-template-columns: minmax(0, 1.38fr) minmax(300px, .62fr); gap: 22px; align-items: start; }
 .theme-observatory .obs-course-list { padding: 26px 28px; }
 .theme-observatory .obs-course-rows { display: flex; flex-direction: column; gap: 12px; }
@@ -3260,7 +3241,6 @@ body.theme-observatory::before { display: none; }
 }
 @media (max-width: 980px) {
   .theme-observatory .obs-learn-hero { grid-template-columns: 1fr; min-height: 0; padding-top: 16px; gap: 12px; }
-  .theme-observatory .hero-orb { height: 330px; }
   .theme-observatory .obs-analysis-head, .theme-observatory .obs-course-head { flex-direction: column; align-items: flex-start; gap: 14px; }
   .theme-observatory .obs-analysis-head .obs-hero-actions { justify-content: flex-start; }
   .theme-observatory .obs-stats { grid-template-columns: repeat(2, minmax(0,1fr)); }
@@ -3279,7 +3259,6 @@ body.theme-observatory::before { display: none; }
   .theme-observatory .obs-hero-copy h1 { font-size: 36px; }
   .theme-observatory .obs-sub { font-size: 15.5px; line-height: 1.7; }
   .theme-observatory .obs-hero-actions .obs-btn { flex: 1 1 auto; }
-  .theme-observatory .hero-orb { height: 290px; }
   .theme-observatory .obs-course-list, .theme-observatory .obs-ai-panel, .theme-observatory .obs-progress-summary { padding: 18px 16px; }
   .theme-observatory .obs-course-row { padding: 13px 12px; gap: 12px; }
   .theme-observatory .obs-course-orb { width: 44px; height: 44px; }
@@ -3652,10 +3631,6 @@ body.theme-observatory.theme-observatory-light::before { display: none; }
 .theme-observatory.theme-observatory-light .obs-hero-copy h1 span { background: linear-gradient(100deg, #14483e 0%, #129079 78%); -webkit-background-clip: text; background-clip: text; color: transparent; }
 .theme-observatory.theme-observatory-light .obs-hero-meta { color: #42685e; }
 .theme-observatory.theme-observatory-light .obs-hero-meta b { color: rgba(18,123,104,.55); }
-.theme-observatory.theme-observatory-light .hero-orb { background: radial-gradient(circle at 56% 45%, rgba(54,188,160,.24), rgba(255,253,247,.3) 48%, transparent 74%); }
-.theme-observatory.theme-observatory-light .hero-orb::before { border-color: rgba(19,124,105,.2); box-shadow: none; }
-.theme-observatory.theme-observatory-light .orb-caption { color: #527269; }
-.theme-observatory.theme-observatory-light .orb-caption span { background: #10907a; box-shadow: 0 0 0 3px rgba(16,144,122,.14); }
 .theme-observatory.theme-observatory-light .obs-course-row { background: rgba(255,253,247,.66); border: 1px solid rgba(22,99,85,.12); }
 .theme-observatory.theme-observatory-light .obs-course-row:hover { background: #fffefb; border-color: rgba(15,122,102,.38); }
 .theme-observatory.theme-observatory-light .obs-course-row.featured { background: linear-gradient(120deg, rgba(228,247,239,.86), rgba(255,252,244,.78)); border-color: rgba(16,128,107,.3); box-shadow: 0 8px 24px rgba(17,122,103,.08); }
@@ -4228,7 +4203,6 @@ body.theme-observatory.theme-observatory-light .dv-range input[type="range"] { a
 }
 
 /* ==================== v0.13.0 章节 3D 动态剧场 ==================== */
-.dl-viz-badge.is-3d { color: #2b1902; background: linear-gradient(135deg, #f0b24e, #ffe0a0); box-shadow: 0 6px 18px rgba(240,162,52,.22); }
 .dl-viz-subhead { display: flex; align-items: flex-end; justify-content: space-between; gap: 14px; margin: 20px 0 2px; padding-top: 18px; border-top: 1px dashed rgba(22,99,85,.18); }
 .dl-viz-subhead h3 { font-family: var(--serif); font-size: 21px; line-height: 1.3; color: #163f36; margin: 3px 0 5px; }
 .dl-viz-subhead p { font-size: 13px; line-height: 1.65; color: #4c6d63; max-width: 640px; }
@@ -4236,75 +4210,7 @@ body.theme-observatory.theme-observatory-light .dv-range input[type="range"] { a
 .theme-observatory:not(.theme-observatory-light) .dl-viz-subhead h3 { color: #f2fbf7; }
 .theme-observatory:not(.theme-observatory-light) .dl-viz-subhead p { color: rgba(206,233,225,.7); }
 
-.dl-3d-stage {
-  position: relative; height: 380px; margin: 12px 0 4px; border-radius: 18px; overflow: hidden;
-  border: 1px solid rgba(87,190,168,.3);
-  background:
-    radial-gradient(ellipse at 50% 42%, rgba(42,120,104,.16) 0%, rgba(10,42,43,.12) 36%, rgba(4,21,24,.58) 80%, rgba(2,14,17,.86) 100%),
-    url('/assets/nebula-bg.webp') center / cover;
-  box-shadow: inset 0 1px 0 rgba(177,244,228,.22), inset 0 0 70px rgba(1,13,15,.58), 0 14px 34px rgba(8,39,36,.2);
-  touch-action: pan-y;
-}
-.dl-3d-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: pan-y; cursor: grab; }
-.dl-3d-labels { position: absolute; inset: 0; z-index: 2; overflow: hidden; pointer-events: none; }
-.dl3d-anchor {
-  position: absolute; left: 0; top: 0; padding: 3px 8px; border-radius: 999px; font-size: 11px; line-height: 1.35;
-  color: #dff9f1; background: rgba(6,27,29,.72); border: 1px solid rgba(124,231,207,.22);
-  white-space: nowrap; backdrop-filter: blur(6px); will-change: transform;
-}
-.dl3d-anchor.dl3d-token-tag { font-size: 13px; font-weight: 700; padding: 4px 10px; color: #eafff8; }
-.dl3d-anchor.is-query { color: #2a1702; background: linear-gradient(135deg, #ffd27a, #ffb347); border-color: #ffe0a3; box-shadow: 0 0 16px rgba(255,193,94,.45); }
-.dl3d-anchor.dl3d-token-tag.is-step-focus { border-color: rgba(143,232,255,.65); box-shadow: 0 0 12px rgba(143,232,255,.22); }
-.dl3d-anchor.dl3d-layer-tag, .dl3d-anchor.dl3d-stage-tag, .dl3d-anchor.dl3d-soft-tag { font-size: 10.5px; color: #bfeee4; background: rgba(6,27,29,.55); border-color: rgba(124,231,207,.16); }
-.dl3d-anchor.dl3d-stage-tag.is-active { color: #06211d; background: linear-gradient(135deg, #5fe4c7, #9ff8e4); border-color: transparent; font-weight: 700; box-shadow: 0 0 14px rgba(95,228,199,.35); }
-.dl3d-anchor.dl3d-amber-tag { color: #ffd58c; border-color: rgba(255,193,94,.45); background: rgba(36,24,6,.72); }
-.dl3d-anchor.dl3d-kernel-tag { color: #2b1902; background: linear-gradient(135deg, #ffd27a, #ffb347); border-color: #ffe2ad; font-weight: 700; }
-.dl3d-anchor.dl3d-matrix-tag { font-size: 10.5px; font-weight: 700; padding: 2px 6px; }
-.dl-3d-pill {
-  position: absolute; top: 12px; left: 13px; z-index: 3; display: flex; align-items: center; gap: 6px;
-  padding: 4px 9px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: .02em;
-  color: #c8f5e9; background: rgba(6,27,29,.66); border: 1px solid rgba(124,231,207,.22);
-  backdrop-filter: blur(8px); pointer-events: none;
-}
-.dl-3d-pill i { width: 6px; height: 6px; border-radius: 50%; background: #5ff0cf; box-shadow: 0 0 8px #5ff0cf; animation: dl3dPulse 1.8s ease-in-out infinite; }
-@keyframes dl3dPulse { 0%, 100% { opacity: .45; transform: scale(.85); } 50% { opacity: 1; transform: scale(1.15); } }
-.dl-3d-caption {
-  position: absolute; top: 12px; right: 13px; z-index: 3; max-width: 64%; padding: 4px 10px; border-radius: 10px;
-  font-size: 11.5px; line-height: 1.45; color: rgba(217,248,239,.92); text-align: right;
-  background: rgba(6,27,29,.64); border: 1px solid rgba(124,231,207,.16); backdrop-filter: blur(8px); pointer-events: none;
-}
-.dl-3d-legend {
-  position: absolute; left: 13px; bottom: 12px; z-index: 3; display: flex; flex-wrap: wrap; gap: 5px 9px;
-  max-width: calc(100% - 148px); pointer-events: none;
-}
-.dl-3d-legend span {
-  display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: rgba(215,248,239,.86);
-  background: rgba(6,27,29,.55); padding: 2px 7px; border-radius: 999px; border: 1px solid rgba(124,231,207,.12); backdrop-filter: blur(6px);
-}
-.dl-3d-legend i { width: 7px; height: 7px; border-radius: 50%; background: var(--c); box-shadow: 0 0 7px var(--c); }
-.dl-3d-controls { position: absolute; right: 11px; bottom: 10px; z-index: 5; display: flex; gap: 5px; }
-.dl-3d-controls button {
-  height: 30px; min-width: 30px; padding: 0 9px; border-radius: 9px; border: 1px solid rgba(124,231,207,.26);
-  background: rgba(6,27,29,.72); color: #d9f8ef; font-size: 11.5px; font-weight: 600; cursor: pointer;
-  backdrop-filter: blur(10px); transition: background .15s, border-color .15s, color .15s;
-}
-.dl-3d-controls button:hover { background: rgba(14,52,52,.92); border-color: rgba(124,231,207,.6); }
-.dl-3d-controls button.is-paused { color: #06211d; background: linear-gradient(135deg, #5fe4c7, #9ff8e4); border-color: transparent; }
-.dl-3d-hint { position: absolute; right: 13px; bottom: 47px; z-index: 3; font-size: 10.5px; color: rgba(196,236,226,.72); pointer-events: none; }
-.dl-3d-stage.dl-3d-failed { height: 124px; display: grid; place-items: center; background: linear-gradient(180deg, #fbf8ef, #eef6f2); border-color: rgba(22,99,85,.14); box-shadow: inset 0 1px 0 #fff; }
-.dl-3d-fallback-msg { font-size: 13px; line-height: 1.7; color: #3f635a; padding: 16px 22px; text-align: center; max-width: 520px; }
-
 @media (max-width: 640px) {
-  .dl-3d-stage { height: 330px; border-radius: 15px; }
-  .dl-3d-caption { max-width: 68%; font-size: 10.5px; padding: 3px 8px; }
-  .dl-3d-pill { font-size: 10px; padding: 3px 7px; }
-  .dl-3d-hint { display: none; }
-  .dl-3d-legend { left: 8px; right: 8px; bottom: 50px; max-width: none; gap: 4px 6px; }
-  .dl-3d-legend span { font-size: 10px; padding: 2px 6px; }
-  .dl-3d-controls { right: 8px; bottom: 10px; }
-  .dl3d-anchor { font-size: 10px; padding: 2px 6px; }
-  .dl3d-anchor.dl3d-token-tag { font-size: 11.5px; padding: 3px 8px; }
-  .dl3d-cloud-tag, .dl3d-threshold-tag { display: none !important; }
   .dl-viz-subhead { flex-direction: column; align-items: flex-start; gap: 6px; }
   .dl-viz-subhead h3 { font-size: 19px; }
 }
@@ -4571,13 +4477,6 @@ body.theme-observatory.theme-observatory-light .dv-range input[type="range"] { a
 .tutor-3d-label b { font-size: 14px; }
 .tutor-3d-label span { font-size: 12.5px; }
 .tutor-3d-controls button { width: 38px; height: 38px; font-size: 17px; border-radius: 11px; }
-.dl-3d-controls button { height: 38px; min-width: 38px; padding: 0 12px; font-size: 12.5px; border-radius: 10px; }
-.dl3d-anchor { font-size: 12px; }
-.dl3d-anchor.dl3d-layer-tag, .dl3d-anchor.dl3d-stage-tag, .dl3d-anchor.dl3d-soft-tag { font-size: 11.5px; }
-.dl3d-anchor.dl3d-matrix-tag { font-size: 11.5px; }
-.dl-3d-caption { font-size: 12px; }
-.dl-3d-legend span { font-size: 11.5px; }
-.dl-3d-pill { font-size: 11.5px; }
 .file-ic { font-size: 11px; }
 
 /* 8. 教师端侧栏 / 手机头部与快捷按钮可读性 */
@@ -4616,16 +4515,6 @@ body.theme-observatory.theme-observatory-light .dv-range input[type="range"] { a
   .tutor-3d-controls { right: 8px; bottom: 8px; gap: 4px; }
   .tutor-3d-controls button { width: 38px; height: 38px; font-size: 17px; }
   .tutor-3d-hint { font-size: 11.5px; }
-  .dl-3d-caption { font-size: 11.5px; max-width: 63%; padding: 4px 8px; }
-  .dl-3d-pill { font-size: 11px; padding: 4px 8px; }
-  .dl-3d-legend { bottom: 56px; }
-  .dl-3d-legend span { font-size: 11px; padding: 3px 7px; }
-  .dl-3d-controls { right: 8px; bottom: 10px; }
-  .dl-3d-controls button { height: 38px; min-width: 38px; padding: 0 11px; font-size: 12px; }
-  .dl3d-anchor { font-size: 11.5px; padding: 3px 7px; }
-  .dl3d-anchor.dl3d-token-tag { font-size: 12.5px; padding: 4px 9px; }
-  .dl3d-anchor.dl3d-layer-tag, .dl3d-anchor.dl3d-stage-tag, .dl3d-anchor.dl3d-soft-tag { font-size: 11px; }
-  .dl3d-anchor.dl3d-matrix-tag { font-size: 11px; padding: 2px 6px; }
   .file-ic { font-size: 11px; }
 }
 @media (max-width: 370px) {
@@ -4636,7 +4525,6 @@ body.theme-observatory.theme-observatory-light .dv-range input[type="range"] { a
 .v4-ic { font-size: 12px; }
 .th-ai-badge { font-size: 11.5px; padding: 4px 9px; }
 .theme-observatory .obs-course-main > b em { font-size: 12px; }
-.dl-3d-hint { font-size: 11.5px; }
 .theme-observatory .dv-metrics span { font-size: 11.5px; }
 .theme-observatory .dv-conf-cell span { font-size: 11.5px; }
 .theme-observatory .dv-cell.dv-out-cell { font-size: 11.5px; }
@@ -5070,16 +4958,6 @@ pre code .hljs-strong { font-weight: 700; }
 }
 
 /* ================= v0.23.0 3D Transformer 阶段时间线 / 层标签 ================= */
-.dl3d-phasebar { position: absolute; left: 50%; bottom: 66px; transform: translateX(-50%); display: flex; gap: 4px; max-width: calc(100% - 20px); overflow-x: auto; padding: 4px 6px; border-radius: 999px; background: rgba(4, 22, 24, .56); border: 1px solid rgba(126, 230, 207, .22); z-index: 4; scrollbar-width: none; }
-.dl3d-phasebar::-webkit-scrollbar { display: none; }
-.dl3d-phasebar span { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; color: rgba(214, 255, 244, .72); padding: 2px 6px; border-radius: 999px; white-space: nowrap; }
-.dl3d-phasebar span i { font-style: normal; width: 15px; height: 15px; border-radius: 50%; display: inline-grid; place-items: center; background: rgba(126, 230, 207, .16); font-size: 9px; }
-.dl3d-phasebar span.done { color: rgba(166, 239, 225, .9); }
-.dl3d-phasebar span.active { background: rgba(255, 193, 94, .22); color: #ffe3b4; font-weight: 700; }
-.dl3d-phasebar span.active i { background: #ffc15e; color: #2c2415; }
-.dl3d-layer-tag { font-size: 9.5px !important; padding: 1px 5px !important; opacity: .78; }
-.dl3d-layer-tag.is-active { opacity: 1; border-color: rgba(255, 193, 94, .75) !important; color: #ffe3b4 !important; background: rgba(255, 193, 94, .18) !important; }
-@media (max-width: 760px) { .dl3d-phasebar { bottom: 58px; } .dl3d-layer-tag { display: none; } }
 
 /* ================= v0.23.0 AI 掌握路径 / 知识追踪 ================= */
 .ai-mastery-path, .ai-tracing { margin-top: 12px; border: 1px solid rgba(20, 52, 46, .12); border-radius: 14px; padding: 12px; background: rgba(255, 253, 247, .64); }
@@ -5317,12 +5195,6 @@ pre code .hljs-strong { font-weight: 700; }
 .theme-observatory.theme-observatory-light .ce-comp-result.bad { color: #8a3524; }
 .theme-observatory.theme-observatory-light .ce-comp-timer,
 .theme-observatory.theme-observatory-light .ce-hands-badge { color: #8a4b0a; }
-.theme-observatory.theme-observatory-light .dl3d-phasebar { background: rgba(255, 253, 247, .84); border-color: rgba(20, 52, 46, .14); }
-.theme-observatory.theme-observatory-light .dl3d-phasebar span { color: #4e7067; }
-.theme-observatory.theme-observatory-light .dl3d-phasebar span.done { color: #0b6e5b; }
-.theme-observatory.theme-observatory-light .dl3d-phasebar span.active { background: rgba(219, 131, 18, .18); color: #7a4210; }
-.theme-observatory.theme-observatory-light .dl3d-phasebar span.active i { background: #d97a2b; color: #fff; }
-.theme-observatory.theme-observatory-light .dl3d-layer-tag { color: #365a50 !important; background: rgba(255, 253, 247, .8) !important; border-color: rgba(20, 52, 46, .2) !important; }
 
 /* v0.23.0 fix: Transformer 全链路使用块级流式布局，不套用 .dv-lab 双列网格 */
 .dv-lab.dv-transformer, .theme-observatory .dv-lab.dv-transformer { display: block; }
@@ -5479,3 +5351,73 @@ pre code .hljs-strong { font-weight: 700; }
   .ce-bo-start-row .dv-btn { width: 100%; }
   .ce-bo-reply .dv-btn { padding: 6px 10px; }
 }
+
+/* ================= v0.25.0 去伪 3D：课程中心 2D 学习路径主视觉 ================= */
+.theme-observatory .learn-hero-figure {
+  position: relative; border-radius: 22px; padding: 16px 16px 12px;
+  border: 1px solid rgba(115, 234, 205, .18);
+  background: linear-gradient(160deg, rgba(9, 43, 42, .72), rgba(5, 28, 30, .56));
+  box-shadow: inset 0 1px 0 rgba(177, 244, 228, .12), 0 14px 34px rgba(4, 22, 22, .18);
+}
+.theme-observatory .learn-hero-svg { display: block; width: 100%; height: auto; }
+.theme-observatory .learn-hero-svg .lh-edges path { fill: none; stroke: rgba(126, 224, 202, .3); stroke-width: 1.4; }
+.theme-observatory .learn-hero-svg .lh-edges path.is-path { stroke: rgba(95, 228, 199, .9); stroke-width: 2.4; stroke-linecap: round; }
+.theme-observatory .learn-hero-svg .lh-nodes circle { fill: #0f4a44; stroke: rgba(127, 231, 208, .72); stroke-width: 1.6; }
+.theme-observatory .learn-hero-svg .lh-nodes circle.is-output { fill: rgba(242, 179, 92, .22); stroke: #f2b35c; }
+.theme-observatory .learn-hero-svg .lh-labels text { fill: rgba(216, 245, 236, .72); font-size: 11.5px; letter-spacing: .04em; }
+.theme-observatory .learn-hero-svg .lh-labels .lh-note { font-size: 10.5px; fill: rgba(180, 228, 217, .55); }
+.theme-observatory .learn-hero-steps { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; padding-top: 10px; border-top: 1px dashed rgba(126, 224, 202, .16); font-size: 12.5px; color: rgba(216, 245, 236, .86); }
+.theme-observatory .learn-hero-steps span { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px; background: rgba(79, 227, 176, .08); border: 1px solid rgba(126, 224, 202, .16); }
+.theme-observatory .learn-hero-steps b { display: inline-grid; place-items: center; width: 17px; height: 17px; border-radius: 50%; background: rgba(95, 228, 199, .2); color: #b9ffec; font-size: 10.5px; }
+.theme-observatory .learn-hero-steps i { font-style: normal; color: rgba(180, 228, 217, .45); }
+.theme-observatory .learn-hero-caption { display: flex; align-items: center; justify-content: center; gap: 7px; margin-top: 10px; font-size: 12.5px; color: rgba(196, 230, 220, .64); letter-spacing: .02em; }
+.theme-observatory .learn-hero-caption span { width: 6px; height: 6px; border-radius: 50%; background: #5ce7c5; }
+.theme-observatory.theme-observatory-light .learn-hero-figure { background: linear-gradient(160deg, rgba(255, 253, 247, .92), rgba(237, 248, 243, .85)); border-color: rgba(22, 99, 85, .14); box-shadow: 0 8px 22px rgba(36, 84, 72, .07); }
+.theme-observatory.theme-observatory-light .learn-hero-svg .lh-edges path { stroke: rgba(22, 99, 85, .22); }
+.theme-observatory.theme-observatory-light .learn-hero-svg .lh-edges path.is-path { stroke: #0e8f77; }
+.theme-observatory.theme-observatory-light .learn-hero-svg .lh-nodes circle { fill: #e7f6f0; stroke: #1d8d78; }
+.theme-observatory.theme-observatory-light .learn-hero-svg .lh-nodes circle.is-output { fill: #fff2dc; stroke: #c47816; }
+.theme-observatory.theme-observatory-light .learn-hero-svg .lh-labels text { fill: #3f635a; }
+.theme-observatory.theme-observatory-light .learn-hero-svg .lh-labels .lh-note { fill: #6a877f; }
+.theme-observatory.theme-observatory-light .learn-hero-steps { color: #2f574d; border-top-color: rgba(22, 99, 85, .14); }
+.theme-observatory.theme-observatory-light .learn-hero-steps span { background: #f2faf6; border-color: rgba(22, 99, 85, .14); }
+.theme-observatory.theme-observatory-light .learn-hero-steps b { background: #dff4ec; color: #0b6e5b; }
+.theme-observatory.theme-observatory-light .learn-hero-caption { color: #527269; }
+.theme-observatory.theme-observatory-light .learn-hero-caption span { background: #10907a; }
+.dl-viz-head + .dl-viz-slot { margin-top: 6px; }
+@media (max-width: 760px) {
+  .theme-observatory .learn-hero-figure { padding: 10px 10px 9px; border-radius: 16px; }
+  .theme-observatory .learn-hero-steps { gap: 5px; font-size: 11.5px; }
+  .theme-observatory .learn-hero-steps span { padding: 3px 7px; }
+  .theme-observatory .learn-hero-caption { font-size: 11.5px; text-align: center; }
+}
+
+/* ================= v0.25.0 知识星图：2D 列表 / 3D 星盘可切换 ================= */
+.theme-observatory .star-map-stage.star-2d-view .star-3d-mount { display: none !important; }
+.theme-observatory .star-map-stage.star-2d-view .star-map-fallback { display: grid; }
+.theme-observatory .star-map-stage.star-2d-view { background: linear-gradient(180deg, rgba(7, 37, 37, .42), rgba(4, 24, 27, .52)); border: 1px solid rgba(22, 99, 85, .12); box-shadow: inset 0 1px 0 rgba(177, 244, 228, .08); }
+.theme-observatory.theme-observatory-light .star-map-stage.star-2d-view { background: rgba(255, 253, 247, .86); box-shadow: 0 8px 24px rgba(39, 80, 66, .06); }
+.theme-observatory .star-controls.is-2d-view [data-star-action]:not([data-star-action="view2d"]) { display: none; }
+.theme-observatory .star-controls.is-2d-view { align-items: center; }
+.theme-observatory .star-fallback-node[hidden] { display: none; }
+.theme-observatory .star-controls button[data-star-action="view2d"] { border-color: rgba(242, 179, 92, .4); color: #ffe1b4; }
+.theme-observatory.theme-observatory-light .star-controls button[data-star-action="view2d"] { border-color: rgba(196, 120, 22, .3); color: #8a540f; }
+@media (max-width: 640px) {
+  .theme-observatory .star-map-stage.star-2d-view .star-map-fallback { grid-template-columns: 1fr; align-content: start; padding: 12px; }
+  .theme-observatory .star-controls.is-2d-view .star-search { flex: 1 1 100%; }
+  .theme-observatory .star-controls.is-2d-view .star-search input { width: 100%; max-width: none; }
+}
+
+/* ================= v0.25.0 AI 导师知识图谱：2D 图谱 / 3D 星盘可切换 ================= */
+.ai-tutor-graph-stage.is-2d .tutor-3d-mount { display: none; }
+.ai-tutor-graph-stage.is-2d .tutor-3d-fallback { display: block; border-radius: 16px; }
+.ai-tutor-graph-head { flex-wrap: wrap; gap: 6px 10px; }
+.ai-tutor-view-toggle { margin-left: auto; font-size: 12px; white-space: nowrap; }
+@media (max-width: 640px) {
+  .ai-tutor-graph-head { align-items: center; }
+  .ai-tutor-view-toggle { margin-left: 0; }
+  .ai-tutor-graph-stage.is-2d { min-height: 300px; }
+}
+
+/* v0.25.0 fix: 2D 列表模式隐藏星图暗角叠层，保持列表干净可读 */
+.theme-observatory .star-map-stage.star-2d-view::after { display: none; }
