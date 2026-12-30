@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 学习不通 · 备份校验脚本（v1.0.0）
+# 学习不通 · 备份校验脚本（v1.1.0）
 # 用法：BACKUP_PASSPHRASE='口令' bash scripts/verify-backup.sh <backup.tar.gz.enc>
 # 校验：sha256 校验文件（若存在）→ 解密 → 读取 manifest → 检查 SQL 含核心表（integration_class / users / integration_homework 等）→ 可选统计上传附件
 set -euo pipefail

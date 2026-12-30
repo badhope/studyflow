@@ -23,7 +23,7 @@ studyflow/
 │   ├── maven-settings.xml    # 阿里云 Maven 镜像
 │   └── nginx/                # 统一网关 + 服务导航页
 ├── docs/
-│   ├── MASTER-PLAN.md        # 总计划书（唯一剩余待办总表 + v0.26.0→v1.0.0 自主执行队列）
+│   ├── MASTER-PLAN.md        # 总计划书（全部项已勾完，v1.1.0 为最后收官）
 │   ├── architecture.md       # 架构、能力映射、端口、集成路线、数据模型
 │   ├── licenses.md           # 许可证台账 + 合规检查清单
 │   ├── runbook.md            # 启动、验证、AI 模型配置、可选组件、FAQ
@@ -128,6 +128,16 @@ AI 助手默认以**本地演示模式**（`AI_MOCK=1`）启动，无需模型 K
 ## 当前状态（已完成）
 
 > 后续全部待办、验收标准与自主推进队列统一见 [`docs/MASTER-PLAN.md`](docs/MASTER-PLAN.md)；旧计划已全部勾完，新想法只追加到总计划书，不再散落。
+
+- [x] **v1.1.0 总计划书最后 7 项清零：A5 层配置器 / D3 沙箱强隔离 / D4 测验题序 / E4 签到防代签 / F1 附件对象存储 / G2 Web Push / H4 两门新课程**（2026-12-30，见 `docs/v110-master-plan-acceptance.md`）：
+  - [x] A5：`arch-estimator.js` + 工具箱工具 04，图像 / 序列 / 向量输入、卷积 / 全连接 / 注意力增删排序、逐层形状 / 参数量 / FLOPs / 激活 / 优化器状态 / 8–80GB 适配与爆显存建议
+  - [x] D3：生产容器 `seccomp=unconfined` + `unshare`（user/pid/net/ipc/uts）+ `setpriv` + `prlimit`，总时长 30s、C/C++ 编译缓存；生产自检 18/18；`scripts/sandbox-security-check.js`
+  - [x] D4：随堂测验按「测验 + 学员 + 次数」确定性乱序（教师开关默认关、刷新稳定、按原下标判分）
+  - [x] E4：手势 25s 短时挑战原子消费 + 定位超范围异常提示与教师统计 + 随机手势点序
+  - [x] F1：作业附件写 RustFS/S3（小文件 PutObject / >5MB 分片）、签名预览 / 鉴权下载 / 安全头、班级 500MB 配额、上传频控、扫描与迁移脚本
+  - [x] G2：`web-push` VAPID + 订阅 / 偏好 / 测试 API、免打扰时段、推送去重、定时器（复习 / 作业 / 考试）与 SW `push/notificationclick`；通知中心已读 / 未读 + 红点
+  - [x] H4：《机器学习基础》《数据科学实战》各 7 节 + 5 个 2D 实验室（线性回归 / 逻辑回归 / K-Means / 描述统计 / A/B 检验），全部自测带误解反馈与提示
+  - [x] 验收：integration 单测 42/42、AI 12/12；生产沙箱自检 18/18；生产 Playwright 43/43（桌面 + 手机 390 零报错无 5xx 无溢出）；15 张 `docs/screenshots/v110/` WebP；三端 main + tag `v1.1.0`
 
 - [x] 7 个上游项目已**合并为单一 Git 仓库**（移除各自 `.git`，根仓库 `git init` 并打 tag `v0.0.1`，合并台账见 `apps/README.md`）
 - [x] 7 个上游仓库克隆到 `apps/`，记录 commit 与目录体积

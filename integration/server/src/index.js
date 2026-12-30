@@ -21,7 +21,7 @@ const helmet = require('helmet');
 const cookie = require('cookie');
 const contentDisposition = require('content-disposition');
 const compression = require('compression');
-const { rateLimit } = require('express-rate-limit');
+const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
 const jwt = require('jsonwebtoken');
 const dayjs = require('dayjs');
 const utc = require('dayjs/plugin/utc');
@@ -34,6 +34,10 @@ const { createParser: createSseParser } = require('eventsource-parser');
 const { stringify: csvStringify } = require('csv-stringify/sync');
 const archiver = require('archiver');
 const { CODE_LANGUAGES, CODE_LIMITS, availableCodeLanguages, languageAvailable, runCodeSandbox, runCodePractice, sandboxIsolationInfo } = require('./code-sandbox');
+const { quizQuestionDisplayOrder } = require('./quiz-order');
+const { storageConfig, storageInfo, fileKey, putFileObject, getFileObject, deleteFileObject, headFileObject } = require('./file-storage');
+const { heuristicScan, scanAttachment, clamavInfo } = require('./virus-scan');
+const { ensureVapid, sendPushToUsers, claimDedupe, inQuietHours } = require('./push-service');
 const {
   DEFAULT_COURSE_ID, GUIDANCE_MODES, normalizeTutorConfig, validateTutorConfigInput, rowToTutorConfig,
   COURSES, getCourse, courseOptions, computeTutorSnapshot, resolveFocus, buildStarterQuestions, buildTutorPromptBlock,
@@ -171,6 +175,15 @@ async function ensureSchema() {
       KEY idx_class (class_id),
       KEY idx_code (code)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='自研薄层·课堂签到'`,
+    `CREATE TABLE IF NOT EXISTS integration_signin_challenge (
+      token_hash CHAR(64) NOT NULL PRIMARY KEY,
+      signin_id INT UNSIGNED NOT NULL,
+      user_id INT NOT NULL,
+      issued_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+      expires_at DATETIME(3) NOT NULL,
+      used_at DATETIME(3) NULL,
+      KEY idx_ch_sig (signin_id, user_id, expires_at)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·手势签到短时挑战（v1.1.0）'`,
     `CREATE TABLE IF NOT EXISTS integration_signin_record (
       signin_id INT UNSIGNED NOT NULL,
       user_id INT NOT NULL,
@@ -214,6 +227,7 @@ async function ensureSchema() {
       pass_score INT NOT NULL DEFAULT 60,
       max_attempts INT NOT NULL DEFAULT 1 COMMENT '最多作答次数，0 表示不限',
       shuffle_options TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 表示学员端打乱选项顺序',
+      shuffle_questions TINYINT(1) NOT NULL DEFAULT 0 COMMENT 'v1.1.0 学员端按人/按次打乱题序',
       questions JSON NOT NULL,
       status VARCHAR(16) NOT NULL DEFAULT 'open' COMMENT 'open / closed',
       created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -296,6 +310,8 @@ async function ensureSchema() {
       mime_type VARCHAR(100) NOT NULL DEFAULT 'application/octet-stream',
       size INT UNSIGNED NOT NULL,
       storage_name VARCHAR(80) NOT NULL,
+      storage_driver VARCHAR(16) NOT NULL DEFAULT 'local' COMMENT 'local / s3（v1.1.0）',
+      storage_key VARCHAR(255) NULL COMMENT '对象存储 key（v1.1.0）',
       created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       UNIQUE KEY uk_storage_name (storage_name),
       KEY idx_hw_kind (homework_id, kind),
@@ -781,6 +797,43 @@ async function ensureSchema() {
       submitted_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
       KEY idx_hwh (homework_id, user_id, id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·作业多次提交历史（v0.31.0）'`,
+    `CREATE TABLE IF NOT EXISTS integration_push_config (
+      k VARCHAR(64) NOT NULL PRIMARY KEY,
+      v TEXT NOT NULL,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·Web Push VAPID 配置（v1.1.0，不入代码仓）'`,
+    `CREATE TABLE IF NOT EXISTS integration_push_subscription (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+      user_id INT NOT NULL,
+      role VARCHAR(16) NOT NULL DEFAULT 'student',
+      endpoint_hash CHAR(64) NOT NULL,
+      endpoint VARCHAR(600) NOT NULL,
+      p256dh VARCHAR(255) NOT NULL,
+      auth VARCHAR(128) NOT NULL,
+      user_agent VARCHAR(255) NOT NULL DEFAULT '',
+      created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+      last_seen_at DATETIME(3) NULL,
+      UNIQUE KEY uk_push_endpoint (endpoint_hash),
+      KEY idx_push_user (user_id)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·Web Push 浏览器订阅（v1.1.0）'`,
+    `CREATE TABLE IF NOT EXISTS integration_notification_pref (
+      user_id INT NOT NULL PRIMARY KEY,
+      push_enabled TINYINT(1) NOT NULL DEFAULT 1,
+      quiet_enabled TINYINT(1) NOT NULL DEFAULT 1,
+      quiet_start SMALLINT NOT NULL DEFAULT 22,
+      quiet_end SMALLINT NOT NULL DEFAULT 8,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·通知偏好与免打扰（v1.1.0）'`,
+    `CREATE TABLE IF NOT EXISTS integration_notification_state (
+      user_id INT NOT NULL,
+      notif_key VARCHAR(64) NOT NULL,
+      read_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+      PRIMARY KEY (user_id, notif_key)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·通知中心已读状态（v1.1.0）'`,
+    `CREATE TABLE IF NOT EXISTS integration_push_log (
+      dedupe_key VARCHAR(180) NOT NULL PRIMARY KEY,
+      sent_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·Web Push 去重日志（v1.1.0）'`,
     `CREATE TABLE IF NOT EXISTS integration_schema_meta (
       k VARCHAR(32) NOT NULL PRIMARY KEY,
       v VARCHAR(64) NOT NULL,
@@ -796,6 +849,15 @@ async function ensureSchema() {
   for (const sql of tables) await pool.query(sql);
   const rubricCol = await q1("SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='integration_homework' AND COLUMN_NAME='rubric_json'");
   if (!rubricCol || !Number(rubricCol.n)) await pool.query('ALTER TABLE integration_homework ADD COLUMN rubric_json TEXT NULL');
+  const quizShuffleCol = await q1("SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='integration_quiz' AND COLUMN_NAME='shuffle_questions'");
+  if (!quizShuffleCol || !Number(quizShuffleCol.n)) await pool.query('ALTER TABLE integration_quiz ADD COLUMN shuffle_questions TINYINT(1) NOT NULL DEFAULT 0');
+  for (const [colName, ddl] of [
+    ['storage_driver', "ALTER TABLE integration_file ADD COLUMN storage_driver VARCHAR(16) NOT NULL DEFAULT 'local'"],
+    ['storage_key', 'ALTER TABLE integration_file ADD COLUMN storage_key VARCHAR(255) NULL'],
+  ]) {
+    const c = await q1("SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='integration_file' AND COLUMN_NAME=?", [colName]);
+    if (!c || !Number(c.n)) await pool.query(ddl);
+  }
   const meta = await q1("SELECT v FROM integration_schema_meta WHERE k='schema_version'");
   if (!meta) {
     await q("INSERT INTO integration_schema_meta (k, v) VALUES ('schema_version', ?)", [SCHEMA_VERSION]);
@@ -1576,6 +1638,7 @@ function mapQuiz(row) {
     passScore: row.pass_score,
     maxAttempts: row.max_attempts == null ? 1 : Number(row.max_attempts),
     shuffleOptions: !!(Number(row.shuffle_options || 0)),
+    shuffleQuestions: !!(Number(row.shuffle_questions || 0)),
     status: row.status,
     questions,
     questionCount: (questions || []).length,
@@ -1622,13 +1685,9 @@ function prepareUploadedFiles(rawFiles) {
     if (!ALLOWED_UPLOAD_EXTS.has(ext)) {
       throw new HttpError(400, `不支持的文件类型：${originalName}（支持 PDF / Office / 文本 / 压缩包 / 图片）`);
     }
-    // v0.31.0 基础病毒/恶意文件扫描：EICAR 测试特征 + 可执行文件魔数（MZ/ELF）拦截
-    const probe = f.buffer.subarray(0, 256).toString('latin1');
-    if (probe.includes('X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR')) throw new HttpError(400, `附件「${originalName}」未通过病毒扫描（EICAR 测试特征），已拒绝上传`);
-    const magic = f.buffer.subarray(0, 4);
-    const isMz = magic[0] === 0x4d && magic[1] === 0x5a;
-    const isElf = magic[0] === 0x7f && magic[1] === 0x45 && magic[2] === 0x4c && magic[3] === 0x46;
-    if (isMz || isElf) throw new HttpError(400, `附件「${originalName}」看起来是可执行程序，未通过安全扫描，已拒绝上传`);
+    // v0.31.0 / v1.1.0 病毒/恶意文件扫描：EICAR 测试特征 + 可执行文件魔数（MZ/ELF）+ 危险扩展名拦截
+    const hscan = heuristicScan(f.buffer, originalName);
+    if (!hscan.ok) throw new HttpError(400, `${hscan.reason}，已拒绝上传`);
     const mimeType = String(f.mimetype || 'application/octet-stream').slice(0, 100) || 'application/octet-stream';
     const storageName = crypto.randomBytes(16).toString('hex') + ext;
     return { originalName, ext, mimeType, size: f.size, buffer: f.buffer, storageName };
@@ -1649,31 +1708,59 @@ function parseHomeworkFiles(req, res, next) {
     return res.status(400).json({ error: '附件上传失败：' + (err.message || '格式错误') });
   });
 }
+const uploadLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: Math.max(1, Number(process.env.UPLOAD_RATE_LIMIT_PER_MIN || 20)),
+  standardHeaders: 'draft-8', legacyHeaders: false,
+  keyGenerator: (req) => (req.user && req.user.uid ? `up:u:${req.user.uid}` : `up:ip:${ipKeyGenerator(req.ip || '')}`),
+  message: { error: '上传过于频繁，请稍后再试（每分钟最多 20 次，可用 UPLOAD_RATE_LIMIT_PER_MIN 调整）' },
+});
 const FILE_PREVIEW_EXTS = new Set(['.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.txt', '.md', '.csv', '.png', '.jpg', '.jpeg', '.webp', '.gif']);
 const filePreviewable = (name) => FILE_PREVIEW_EXTS.has(path.extname(String(name || '')).toLowerCase());
 const fileShape = (r) => ({
   id: r.id, name: r.original_name, mime: r.mime_type, size: Number(r.size || 0), uploadedAt: r.created_at,
   previewUrl: filePreviewable(r.original_name) ? `/api/files/${r.id}/preview` : null,
 });
+async function classStorageUsedBytes(classId) {
+  const a = Number((await q1('SELECT COALESCE(SUM(size),0) AS s FROM integration_file WHERE class_id=?', [classId]))?.s || 0);
+  const b = Number((await q1('SELECT COALESCE(SUM(size),0) AS s FROM integration_class_resource WHERE class_id=?', [classId]))?.s || 0);
+  return a + b;
+}
 async function storeUploadedFiles(files, meta) {
   if (!files || !files.length) return [];
+  // 可选 ClamAV 扫描（配置 CLAMAV_HOST 后启用；CLAMAV_REQUIRED=1 时不可用即拒绝）
+  for (const f of files) {
+    const sc = await scanAttachment(f.buffer, f.originalName);
+    if (!sc.ok) throw new HttpError(400, sc.reason || '附件未通过病毒扫描');
+  }
   const quotaMb = Number(process.env.CLASS_STORAGE_QUOTA_MB || 500);
-  const used = Number((await q1('SELECT COALESCE(SUM(size),0) AS s FROM integration_file WHERE class_id=?', [meta.classId]))?.s || 0);
+  const used = await classStorageUsedBytes(meta.classId);
   const incoming = files.reduce((a, f) => a + Number(f.size || 0), 0);
   if (quotaMb > 0 && used + incoming > quotaMb * 1024 * 1024) {
-    throw new HttpError(413, `班级附件空间不足：已用 ${(used / 1024 / 1024).toFixed(1)} MB，上限 ${quotaMb} MB（可由管理员调整 CLASS_STORAGE_QUOTA_MB）`);
+    throw new HttpError(413, `班级存储空间不足：已用 ${(used / 1024 / 1024).toFixed(1)} MB，上限 ${quotaMb} MB（可由管理员调整 CLASS_STORAGE_QUOTA_MB）`);
   }
-  fs.mkdirSync(UPLOAD_DIR, { recursive: true });
-  const written = [];
+  const cfg = storageConfig();
+  const useS3 = cfg.driver === 's3';
+  if (!useS3) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+  const writtenLocal = [];
+  const uploadedKeys = [];
   const ids = [];
   try {
     for (const f of files) {
-      const abs = path.join(UPLOAD_DIR, f.storageName);
-      await fs.promises.writeFile(abs, f.buffer, { flag: 'wx' });
-      written.push(abs);
+      let driver = 'local';
+      let key = null;
+      if (useS3) {
+        const up = await putFileObject(f.storageName, f.buffer, f.mimeType);
+        driver = 's3'; key = up.key;
+        uploadedKeys.push(key);
+      } else {
+        const abs = path.join(UPLOAD_DIR, f.storageName);
+        await fs.promises.writeFile(abs, f.buffer, { flag: 'wx' });
+        writtenLocal.push(abs);
+      }
       const r = await q(
-        'INSERT INTO integration_file (class_id, homework_id, uploader_role, uploader_id, user_id, kind, original_name, mime_type, size, storage_name) VALUES (?,?,?,?,?,?,?,?,?,?)',
-        [meta.classId, meta.homeworkId, meta.uploaderRole, meta.uploaderId, meta.userId == null ? null : meta.userId, meta.kind, f.originalName, f.mimeType, f.size, f.storageName]
+        'INSERT INTO integration_file (class_id, homework_id, uploader_role, uploader_id, user_id, kind, original_name, mime_type, size, storage_name, storage_driver, storage_key) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+        [meta.classId, meta.homeworkId, meta.uploaderRole, meta.uploaderId, meta.userId == null ? null : meta.userId, meta.kind, f.originalName, f.mimeType, f.size, f.storageName, driver, key]
       );
       ids.push(r.insertId);
     }
@@ -1681,10 +1768,12 @@ async function storeUploadedFiles(files, meta) {
     const rows = await q(`SELECT * FROM integration_file WHERE id IN (${ids.map(() => '?').join(',')}) ORDER BY id`, ids);
     return rows.map(fileShape);
   } catch (e) {
-    for (const abs of written) { try { await fs.promises.unlink(abs); } catch { /* ignore */ } }
+    for (const abs of writtenLocal) { try { await fs.promises.unlink(abs); } catch { /* ignore */ } }
+    for (const key of uploadedKeys) { try { await deleteFileObject(path.basename(key), key); } catch { /* ignore */ } }
     if (ids.length) {
       try { await q(`DELETE FROM integration_file WHERE id IN (${ids.map(() => '?').join(',')})`, ids); } catch { /* ignore */ }
     }
+    if (e && !e.status && /对象存储/.test(String(e.message || ''))) throw new HttpError(502, e.message);
     throw e;
   }
 }
@@ -1693,10 +1782,49 @@ async function deleteFileRecords(rows) {
   for (const r of rows) {
     const name = path.basename(String(r.storage_name || ''));
     if (!name) continue;
+    if (r.storage_driver === 's3' && r.storage_key) {
+      try { await deleteFileObject(name, r.storage_key); } catch (e) { console.warn('[hub] s3 delete failed:', e.message); }
+    }
     try { await fs.promises.unlink(path.join(UPLOAD_DIR, name)); } catch (e) { if (e.code !== 'ENOENT') console.warn('[hub] unlink failed:', e.message); }
   }
   const ids = rows.map((r) => r.id).filter(Boolean);
   if (ids.length) await q(`DELETE FROM integration_file WHERE id IN (${ids.map(() => '?').join(',')})`, ids);
+}
+/** 从 S3 或本地读取附件并流式输出；用于鉴权下载 / 公开预览 / kkFileView 抓取 */
+async function streamStoredFile(res, f, { inline = false, cacheControl = 'private, no-store' } = {}) {
+  const safeType = (() => {
+    const ext = path.extname(String(f.original_name || '')).toLowerCase();
+    if (['.txt', '.md', '.csv'].includes(ext)) return { type: 'text/plain; charset=utf-8', inlineOk: true };
+    if (ext === '.pdf') return { type: 'application/pdf', inlineOk: true };
+    if (['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(ext)) return { type: mime.contentType(ext) || 'application/octet-stream', inlineOk: true };
+    return { type: 'application/octet-stream', inlineOk: false };
+  })();
+  const asInline = !!(inline && safeType.inlineOk);
+  const headersCommon = {
+    'Content-Type': safeType.type,
+    'Content-Disposition': contentDisposition(f.original_name || '附件', { type: asInline ? 'inline' : 'attachment' }),
+    'X-Content-Type-Options': 'nosniff',
+    'Cache-Control': cacheControl,
+    'Content-Security-Policy': "default-src 'none'; sandbox",
+  };
+  if (f.storage_driver === 's3' && f.storage_key) {
+    try {
+      const out = await getFileObject(f.storage_name, f.storage_key);
+      if (out && out.Body) {
+        if (out.ContentLength != null) res.setHeader('Content-Length', String(out.ContentLength));
+        Object.entries(headersCommon).forEach(([k, v]) => res.setHeader(k, v));
+        const body = out.Body;
+        if (typeof body.pipe === 'function') { body.on('error', () => { try { res.destroy(); } catch { /* ignore */ } }); body.pipe(res); return true; }
+        const chunks = []; for await (const c of body) chunks.push(Buffer.from(c));
+        res.end(Buffer.concat(chunks)); return true;
+      }
+    } catch (e) { console.warn('[hub] s3 read failed, try local fallback:', e.message); }
+  }
+  const abs = path.join(UPLOAD_DIR, path.basename(String(f.storage_name || '')));
+  try { const st = await fs.promises.stat(abs); if (!st.isFile()) throw new Error('x'); } catch { return false; }
+  Object.entries(headersCommon).forEach(([k, v]) => res.setHeader(k, v));
+  if (asInline) res.sendFile(abs); else res.download(abs, f.original_name || '附件');
+  return true;
 }
 async function listHomeworkRefFiles(homeworkId) {
   const rows = await q("SELECT * FROM integration_file WHERE homework_id=? AND kind='homework_ref' ORDER BY id", [homeworkId]);
@@ -2561,7 +2689,7 @@ app.get('/api/me', (req, res) => {
 
 app.get('/api/health', async (req, res) => {
   const r = await q1('SELECT COUNT(*) AS n FROM integration_class');
-  res.json({ ok: true, service: 'integration-hub', version: HUB_VERSION, schemaVersion: SCHEMA_VERSION, classes: r ? r.n : 0, codeSandbox: availableCodeLanguages(), codeSandboxIsolation: sandboxIsolationInfo(), time: new Date().toISOString() });
+  res.json({ ok: true, service: 'integration-hub', version: HUB_VERSION, schemaVersion: SCHEMA_VERSION, classes: r ? r.n : 0, codeSandbox: availableCodeLanguages(), codeSandboxIsolation: sandboxIsolationInfo(), storage: storageInfo(), virusScan: { ...clamavInfo(), heuristics: true }, time: new Date().toISOString() });
 });
 
 // v0.0.28 代码沙箱支持的语言与当前服务器可用性
@@ -2590,14 +2718,8 @@ app.get('/api/public/files/:id', async (req, res) => {
   if (!Number.isInteger(id) || !Number.isFinite(exp) || exp < Date.now() || token !== signFilePreview(id, exp)) return res.status(403).end();
   const f = await q1('SELECT * FROM integration_file WHERE id=?', [id]);
   if (!f) return res.status(404).end();
-  const abs = path.join(UPLOAD_DIR, path.basename(String(f.storage_name || '')));
-  try { const st = await fs.promises.stat(abs); if (!st.isFile()) throw new Error('x'); } catch { return res.status(404).end(); }
-  const ext = path.extname(String(f.original_name || '')).toLowerCase();
-  const inlineText = ['.txt', '.md', '.csv'].includes(ext);
-  res.setHeader('Content-Type', inlineText ? 'text/plain; charset=utf-8' : (mime.contentType(String(f.original_name || '')) || 'application/octet-stream'));
-  res.setHeader('Content-Disposition', contentDisposition(f.original_name, { type: 'inline' }));
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.sendFile(abs);
+  const ok = await streamStoredFile(res, f, { inline: true, cacheControl: 'private, max-age=60' });
+  if (!ok && !res.headersSent) res.status(404).end();
 });
 app.get('/api/files/:id/preview', auth(), async (req, res) => {
   const id = Number(req.params.id);
@@ -2612,6 +2734,8 @@ app.get('/api/files/:id/preview', auth(), async (req, res) => {
   if (!filePreviewable(f.original_name)) return res.status(400).json({ error: '该附件类型不支持在线预览，请下载查看' });
   const exp = Date.now() + 10 * 60 * 1000;
   const publicUrl = `${PUBLIC_HUB_URL}/api/public/files/${id}?exp=${exp}&token=${signFilePreview(id, exp)}`;
+  const ext = path.extname(String(f.original_name || '')).toLowerCase();
+  if (['.txt', '.md', '.csv', '.pdf', '.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(ext)) return res.redirect(publicUrl);
   const encoded = Buffer.from(publicUrl, 'utf8').toString('base64');
   res.redirect(`${KKFILEVIEW_PUBLIC_URL}/onlinePreview?url=${encodeURIComponent(encoded)}`);
 });
@@ -2632,18 +2756,8 @@ app.get('/api/files/:id', auth(), async (req, res) => {
   } else {
     return res.status(403).json({ error: '没有权限下载该附件' });
   }
-  const abs = path.join(UPLOAD_DIR, path.basename(String(f.storage_name || '')));
-  try {
-    const st = await fs.promises.stat(abs);
-    if (!st.isFile()) throw new Error('not a file');
-  } catch {
-    return res.status(404).json({ error: '附件文件不存在或已被清理' });
-  }
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Cache-Control', 'private, no-store');
-  res.download(abs, f.original_name, (err) => {
-    if (err && !res.headersSent) res.status(500).json({ error: '附件下载失败' });
-  });
+  const ok = await streamStoredFile(res, f, { inline: false, cacheControl: 'private, no-store' });
+  if (!ok && !res.headersSent) return res.status(404).json({ error: '附件文件不存在或已被清理' });
 });
 
 
@@ -2722,12 +2836,19 @@ async function retrieveResourceContextForStudent(user, requestedClassId, query) 
   return searchResourceChunks(resources, query, { limit: 2, maxContextChars: 1200 });
 }
 
-app.post('/api/teacher/classes/:id/resources', auth('teacher'), parseResourceUpload, async (req, res) => {
+app.post('/api/teacher/classes/:id/resources', auth('teacher'), uploadLimiter, parseResourceUpload, async (req, res) => {
   const classId = Number(req.params.id);
   const own = await classOwnedBy(classId, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
   if (!req.file) return res.status(400).json({ error: '请选择要上传的资料文件' });
   const [f] = prepareUploadedFiles([req.file]);
+  const rscan = await scanAttachment(f.buffer, f.originalName);
+  if (!rscan.ok) return res.status(400).json({ error: rscan.reason || '资料未通过病毒扫描' });
+  const quotaMb = Number(process.env.CLASS_STORAGE_QUOTA_MB || 500);
+  const usedBytes = await classStorageUsedBytes(classId);
+  if (quotaMb > 0 && usedBytes + Number(f.size || 0) > quotaMb * 1024 * 1024) {
+    return res.status(413).json({ error: `班级存储空间不足：已用 ${(usedBytes / 1024 / 1024).toFixed(1)} MB，上限 ${quotaMb} MB（包含作业附件与课程资料）` });
+  }
   fs.mkdirSync(UPLOAD_DIR, { recursive: true });
   const abs = path.join(UPLOAD_DIR, f.storageName);
   await fs.promises.writeFile(abs, f.buffer, { flag: 'wx' });
@@ -3303,6 +3424,26 @@ app.post('/api/student/signin', auth('student'), async (req, res) => {
   res.json({ ok: true, signinId: s.id, title: s.title, className: s.class_name, already: !!existed, method: 'code' });
 });
 
+// v1.1.0 手势签到短时挑战：打开签到页后领取 25 秒有效 token，超时/复用/过短绘制都会被拒绝
+const GESTURE_WINDOW_SEC = Math.max(10, Math.min(60, Number(process.env.GESTURE_WINDOW_SEC || 25)));
+app.post('/api/student/signins/:id/gesture-challenge', auth('student'), async (req, res) => {
+  const uid = req.user.uid; const signinId = Number(req.params.id);
+  const raw = await q1('SELECT * FROM integration_signin WHERE id=?', [signinId]);
+  if (!raw) return res.status(404).json({ error: '签到不存在' });
+  const member = await q1('SELECT 1 AS ok FROM integration_class_member WHERE class_id=? AND user_id=?', [raw.class_id, uid]);
+  if (!member) return res.status(403).json({ error: '你不在该班级中' });
+  if (raw.status !== 'open' || (dbTimeMs(raw.expires_at) ?? 0) <= Date.now()) return res.status(409).json({ error: '签到已结束或已过期' });
+  if ((raw.mode || 'code') !== 'gesture') return res.status(400).json({ error: '当前签到不是手势签到' });
+  const existed = await q1('SELECT 1 AS x FROM integration_signin_record WHERE signin_id=? AND user_id=?', [signinId, uid]);
+  if (existed) return res.json({ already: true, token: '', windowSec: GESTURE_WINDOW_SEC, expiresAt: null });
+  const token = crypto.randomBytes(24).toString('hex');
+  const hash = crypto.createHash('sha256').update(token).digest('hex');
+  await q('DELETE FROM integration_signin_challenge WHERE expires_at < DATE_SUB(NOW(3), INTERVAL 10 MINUTE)');
+  await q('INSERT INTO integration_signin_challenge (token_hash, signin_id, user_id, expires_at) VALUES (?,?,?, DATE_ADD(NOW(3), INTERVAL ? SECOND))', [hash, signinId, uid, GESTURE_WINDOW_SEC]);
+  const row = await q1('SELECT issued_at, expires_at FROM integration_signin_challenge WHERE token_hash=?', [hash]);
+  res.json({ token, windowSec: GESTURE_WINDOW_SEC, issuedAt: row.issued_at, expiresAt: row.expires_at });
+});
+
 // v0.0.9：手势 / 定位签到（签到码模式不走这里，避免绕过）
 app.post('/api/student/signins/:id/checkin', auth('student'), async (req, res) => {
   const uid = req.user.uid;
@@ -3316,13 +3457,28 @@ app.post('/api/student/signins/:id/checkin', auth('student'), async (req, res) =
   if (raw.status !== 'open' || (dbTimeMs(raw.expires_at) ?? 0) <= Date.now()) return res.status(409).json({ error: '签到已结束或已过期' });
   const mode = raw.mode || 'code';
   if (mode === 'code') return res.status(400).json({ error: '该签到请使用签到码完成' });
+  const existed = await q1('SELECT signed_at FROM integration_signin_record WHERE signin_id=? AND user_id=?', [signinId, uid]);
+  if (existed) return res.json({ ok: true, signinId, title: raw.title, className: raw.class_name, already: true, method: mode });
   let lat = null;
   let lng = null;
   let distanceM = null;
+  let gestureMs = null;
   if (mode === 'gesture') {
     const pts = normalizeGesture(req.body?.gesture);
     if (!pts) return res.status(400).json({ error: '请依次连接至少 4 个不重复的点完成手势' });
+    const token = String(req.body?.challengeToken || '').trim();
+    if (!token) return res.status(400).json({ error: '手势验证已失效，请刷新页面重新领取验证后绘制', anomaly: 'challenge_required' });
+    const hash = crypto.createHash('sha256').update(token).digest('hex');
+    const ch = await q1('SELECT * FROM integration_signin_challenge WHERE token_hash=?', [hash]);
+    if (!ch || Number(ch.signin_id) !== signinId || Number(ch.user_id) !== uid || ch.used_at) return res.status(400).json({ error: '手势验证已失效，请刷新页面后重新绘制', anomaly: 'challenge_invalid' });
+    const expMs = dbTimeMs(ch.expires_at) ?? 0;
+    const issMs = dbTimeMs(ch.issued_at) ?? Date.now();
+    if (expMs <= Date.now()) return res.status(400).json({ error: `手势验证已超时（有效时间窗 ${GESTURE_WINDOW_SEC} 秒），请重新绘制`, anomaly: 'challenge_expired' });
+    gestureMs = Date.now() - issMs;
+    if (gestureMs < 450) return res.status(400).json({ error: '绘制耗时异常偏短，请按顺序逐点重新绘制', anomaly: 'too_fast' });
     if (pts.join('-') !== gestureFromStr(raw.gesture).join('-')) return res.status(400).json({ error: '手势不正确，请重新绘制' });
+    const upd = await q('UPDATE integration_signin_challenge SET used_at=NOW(3) WHERE token_hash=? AND used_at IS NULL', [hash]);
+    if (!upd || !upd.affectedRows) return res.status(400).json({ error: '手势验证已被使用，请刷新页面重新绘制', anomaly: 'challenge_used' });
   } else if (mode === 'location') {
     lat = Number(req.body?.lat);
     lng = Number(req.body?.lng);
@@ -3332,16 +3488,17 @@ app.post('/api/student/signins/:id/checkin', auth('student'), async (req, res) =
     if (raw.place_lat == null || raw.place_lng == null) return res.status(400).json({ error: '签到地点未配置，请联系教师' });
     distanceM = haversineMeters(Number(raw.place_lat), Number(raw.place_lng), lat, lng);
     const radius = Number(raw.radius_m || 100);
-    if (distanceM > radius) return res.status(400).json({ error: `当前位置距离签到地点约 ${distanceM} 米，超出 ${radius} 米范围`, distanceM });
+    if (distanceM > radius) {
+      await addEvent({ userId: uid, role: 'student', classId: raw.class_id, eventType: 'signin_location_reject', payload: { signinId, title: raw.title, distanceM, radiusM: radius, ratio: Number((distanceM / Math.max(1, radius)).toFixed(2)) } });
+      return res.status(400).json({ error: `定位异常：当前位置距离签到地点约 ${distanceM} 米，超出允许的 ${radius} 米范围（${(distanceM / radius).toFixed(1)} 倍）；请确认已到教室并开启高精度定位，切勿使用虚拟定位`, distanceM, radiusM: radius, anomaly: 'out_of_range', overRatio: Number((distanceM / radius).toFixed(2)) });
+    }
   } else {
     return res.status(400).json({ error: '不支持的签到方式' });
   }
-  const existed = await q1('SELECT signed_at FROM integration_signin_record WHERE signin_id=? AND user_id=?', [signinId, uid]);
-  if (!existed) {
-    await q('INSERT INTO integration_signin_record (signin_id, user_id, method, lat, lng, distance_m) VALUES (?,?,?,?,?,?)', [signinId, uid, mode, lat, lng, distanceM]);
-    await addEvent({ userId: uid, role: 'student', classId: raw.class_id, eventType: 'sign_in', payload: { signinId, title: raw.title, method: mode, ...(distanceM != null ? { distanceM } : {}) } });
-  }
-  res.json({ ok: true, signinId, title: raw.title, className: raw.class_name, already: !!existed, method: mode, distanceM });
+  await q('INSERT INTO integration_signin_record (signin_id, user_id, method, lat, lng, distance_m) VALUES (?,?,?,?,?,?)', [signinId, uid, mode, lat, lng, distanceM]);
+  const evPayload = { signinId, title: raw.title, method: mode, ...(distanceM != null ? { distanceM } : {}), ...(gestureMs != null ? { gestureMs } : {}) };
+  await addEvent({ userId: uid, role: 'student', classId: raw.class_id, eventType: 'sign_in', payload: evPayload });
+  res.json({ ok: true, signinId, title: raw.title, className: raw.class_name, already: false, method: mode, distanceM, ...(gestureMs != null ? { gestureMs } : {}) });
 });
 
 app.post('/api/student/events', auth('student'), async (req, res) => {
@@ -4378,7 +4535,9 @@ app.post('/api/teacher/signins/:id/remind', auth('teacher'), async (req, res) =>
   for (const m of missing) {
     await q('INSERT INTO integration_reminder (class_id, student_id, teacher_id, message) VALUES (?,?,?,?)', [signin.class_id, m.user_id, req.user.uid, message]);
   }
-  res.json({ ok: true, reminded: missing.length });
+  let pushResult = null;
+  try { pushResult = await sendPushToUsers(missing.map((m) => m.user_id), { title: '课堂签到提醒', body: message, url: `#/student/class/${signin.class_id}?tab=checkin`, tag: `signin-${signin.id}`, urgency: 'high' }, { q, force: true }); } catch (e) { console.warn('[hub] push signin remind failed:', e.message); }
+  res.json({ ok: true, reminded: missing.length, push: pushResult });
 });
 
 app.get('/api/student/quizzes/:id', auth('student'), async (req, res) => {
@@ -4411,8 +4570,14 @@ app.get('/api/student/quizzes/:id', auth('student'), async (req, res) => {
       })),
     };
   }
-  // 还能作答时打乱选项且不下发答案；停止作答后按原始顺序展示答案解析
-  const questions = quiz.questions.map((qq, i) => {
+  // 还能作答时按（测验+学员+次数）确定性打乱题序与选项且不下发答案；停止作答后按原始顺序展示答案解析
+  const attemptNo = used + 1;
+  let displayPairs = quiz.questions.map((qq, i) => ({ qq, i }));
+  if (canSubmit && quiz.shuffleQuestions && displayPairs.length > 1) {
+    const order = quizQuestionDisplayOrder(quiz.id, uid, attemptNo, displayPairs.length);
+    displayPairs = order.map((origIdx) => displayPairs[origIdx]);
+  }
+  const questions = displayPairs.map(({ qq, i }) => {
     let options = qq.options;
     if (canSubmit && quiz.shuffleOptions && (qq.type === 'single' || qq.type === 'multiple')) {
       options = optionDisplayOrder(quiz.id, uid, i, qq.options.length).map((idx) => qq.options[idx]);
@@ -4429,7 +4594,7 @@ app.get('/api/student/quizzes/:id', auth('student'), async (req, res) => {
   res.json({
     quiz: {
       id: quiz.id, classId: quiz.classId, className: row.class_name, courseId: quiz.courseId, courseTitle: row.course_title || '',
-      title: quiz.title, passScore: quiz.passScore, maxAttempts: quiz.maxAttempts, shuffleOptions: quiz.shuffleOptions,
+      title: quiz.title, passScore: quiz.passScore, maxAttempts: quiz.maxAttempts, shuffleOptions: quiz.shuffleOptions, shuffleQuestions: quiz.shuffleQuestions,
       questionCount: quiz.questionCount, status: quiz.status, createdAt: quiz.createdAt,
     },
     questions,
@@ -4922,7 +5087,7 @@ app.get('/api/student/homeworks/:id', auth('student'), async (req, res) => {
   });
 });
 
-app.post('/api/student/homeworks/:id/submit', auth('student'), parseHomeworkFiles, async (req, res) => {
+app.post('/api/student/homeworks/:id/submit', auth('student'), uploadLimiter, parseHomeworkFiles, async (req, res) => {
   const uid = req.user.uid;
   const hwId = Number(req.params.id);
   const row = await q1('SELECT * FROM integration_homework WHERE id=?', [hwId]);
@@ -5868,7 +6033,9 @@ app.post('/api/teacher/classes/:id/reminders', auth('teacher'), async (req, res)
     userId: req.user.uid, role: 'teacher', classId, eventType: 'reminder_send',
     payload: { count: sent, allRisk: !!req.body?.allRisk, userIds: sentIds },
   });
-  res.json({ ok: true, sent, userIds: sentIds });
+  let pushResult = null;
+  try { pushResult = await sendPushToUsers(sentIds, { title: `老师提醒 · ${cls.name}`, body: custom || '老师发来新的学习提醒，请及时查看学习工作台。', url: `#/student/class/${classId}`, tag: `reminder-${classId}` }, { q }); } catch (e) { console.warn('[hub] push reminder failed:', e.message); }
+  res.json({ ok: true, sent, userIds: sentIds, push: pushResult });
 });
 
 app.post('/api/teacher/classes/:id/members', auth('teacher'), async (req, res) => {
@@ -6051,6 +6218,7 @@ app.post('/api/teacher/classes/:id/quizzes', auth('teacher'), async (req, res) =
   if (!Number.isInteger(maxRaw) || maxRaw < 0 || maxRaw > 9) return res.status(400).json({ error: '作答次数应为 0–9 次（0 表示不限）' });
   const maxAttempts = maxRaw;
   const shuffleOptions = req.body?.shuffleOptions ? 1 : 0;
+  const shuffleQuestions = req.body?.shuffleQuestions ? 1 : 0;
   const drawRaw = req.body?.drawCount == null ? 0 : Number(req.body.drawCount);
   if (!Number.isInteger(drawRaw) || drawRaw < 0 || drawRaw > 20) return res.status(400).json({ error: '抽题数量应为 0–20 的整数' });
 
@@ -6082,20 +6250,24 @@ app.post('/api/teacher/classes/:id/quizzes', auth('teacher'), async (req, res) =
   if (questions.length > 20) return res.status(400).json({ error: '一次最多 20 道题' });
   const typeCounts = questionTypeCounts(questions);
   const r = await q(
-    'INSERT INTO integration_quiz (class_id, course_id, teacher_id, title, pass_score, max_attempts, shuffle_options, questions) VALUES (?,?,?,?,?,?,?,?)',
-    [classId, courseId, req.user.uid, title, passScore, maxAttempts, shuffleOptions, JSON.stringify(questions)]);
+    'INSERT INTO integration_quiz (class_id, course_id, teacher_id, title, pass_score, max_attempts, shuffle_options, shuffle_questions, questions) VALUES (?,?,?,?,?,?,?,?,?)',
+    [classId, courseId, req.user.uid, title, passScore, maxAttempts, shuffleOptions, shuffleQuestions, JSON.stringify(questions)]);
   const quizId = r.insertId;
   await q(
     'INSERT IGNORE INTO integration_task_point (class_id, course_id, source, source_id, title) VALUES (?,?,?,?,?)',
     [classId, courseId, 'integration_quiz', quizId, `测验及格：${title}`]);
   await addEvent({
     userId: req.user.uid, role: 'teacher', classId, courseId, eventType: 'quiz_create',
-    payload: { quizId, title, questionCount: questions.length, passScore, maxAttempts, shuffleOptions: !!shuffleOptions, drawnFromBank: drawn.length, typeCounts },
+    payload: { quizId, title, questionCount: questions.length, passScore, maxAttempts, shuffleOptions: !!shuffleOptions, shuffleQuestions: !!shuffleQuestions, drawnFromBank: drawn.length, typeCounts },
   });
   const row = await q1('SELECT * FROM integration_quiz WHERE id=?', [quizId]);
   const quiz = mapQuiz(row);
   quiz.typeCounts = typeCounts;
   delete quiz.questions;
+  try {
+    const members = await q('SELECT user_id FROM integration_class_member WHERE class_id=?', [classId]);
+    sendPushToUsers(members.map((m) => m.user_id), { title: `新随堂测验 · ${title}`, body: `共 ${questions.length} 道题，及格线 ${passScore} 分，点击进入作答。`, url: `#/student/quiz/${quizId}`, tag: `quiz-${quizId}` }, { q }).catch(() => {});
+  } catch { /* ignore */ }
   res.json({ ok: true, quiz });
 });
 
@@ -6560,6 +6732,11 @@ app.post('/api/teacher/exams/:id/publish', auth('teacher'), async (req, res) => 
   }
   await q("UPDATE integration_exam SET status='published' WHERE id=?", [row.id]);
   await addEvent({ userId: req.user.uid, role: 'teacher', classId: row.class_id, courseId: row.course_id || null, eventType: 'exam_publish', payload: { examId: row.id, title: row.title } });
+  try {
+    const members = await q('SELECT user_id FROM integration_class_member WHERE class_id=?', [row.class_id]);
+    const when = row.start_at ? `开考时间：${row.start_at}` : (row.end_at ? `截止时间：${row.end_at}` : '请按课程安排参加考试。');
+    sendPushToUsers(members.map((m) => m.user_id), { title: `考试已发布 · ${row.title}`, body: when, url: `#/student/exam/${row.id}`, tag: `exam-${row.id}` }, { q }).catch(() => {});
+  } catch { /* ignore */ }
   res.json({ ok: true, status: 'published' });
 });
 
@@ -6613,7 +6790,7 @@ app.delete('/api/teacher/exams/:id', auth('teacher'), async (req, res) => {
 });
 
 // ---- 教师端：作业 / 课堂投票 / 主题讨论（v0.0.5） ----
-app.post('/api/teacher/classes/:id/homeworks', auth('teacher'), parseHomeworkFiles, async (req, res) => {
+app.post('/api/teacher/classes/:id/homeworks', auth('teacher'), uploadLimiter, parseHomeworkFiles, async (req, res) => {
   const classId = Number(req.params.id);
   const own = await classOwnedBy(classId, req.user.uid);
   if (!own.ok) return res.status(own.status).json({ error: own.msg });
@@ -6647,6 +6824,10 @@ app.post('/api/teacher/classes/:id/homeworks', auth('teacher'), parseHomeworkFil
   }
   await addEvent({ userId: req.user.uid, role: 'teacher', classId, courseId, eventType: 'homework_create', payload: { homeworkId: hwId, title, passScore, deadline, attachmentCount: attachments.length } });
   const row = await q1('SELECT * FROM integration_homework WHERE id=?', [hwId]);
+  try {
+    const members = await q('SELECT user_id FROM integration_class_member WHERE class_id=?', [classId]);
+    sendPushToUsers(members.map((m) => m.user_id), { title: `新作业 · ${title}`, body: deadline ? `截止时间：${deadline}，请及时完成提交。` : '老师发布了新作业，请及时完成提交。', url: `#/student/homework/${hwId}`, tag: `homework-${hwId}` }, { q }).catch(() => {});
+  } catch { /* ignore */ }
   res.json({ ok: true, homework: { ...mapHomework(row), attachments } });
 });
 
@@ -7027,9 +7208,11 @@ app.get('/api/teacher/signins/:id', auth('teacher'), async (req, res) => {
     `SELECT r.user_id, u.name, u.email, r.signed_at, r.method, r.distance_m FROM integration_signin_record r
        JOIN users u ON u.id=r.user_id WHERE r.signin_id=? ORDER BY r.signed_at`, [s.id]);
   const mode = s.mode || 'code';
+  const anomalyRows = await q("SELECT COUNT(*) AS n FROM learn_event WHERE event_type='signin_location_reject' AND JSON_UNQUOTE(JSON_EXTRACT(payload,'$.signinId'))=?", [String(s.id)]).catch(() => [{ n: 0 }]);
+  const anomalyRejects = Number((anomalyRows && anomalyRows[0] && anomalyRows[0].n) || 0);
   res.json({
     signin: {
-      id: s.id, title: s.title, code: s.code, status: s.status, classId: s.class_id, mode,
+      id: s.id, title: s.title, code: s.code, status: s.status, classId: s.class_id, mode, anomalyRejects,
       durationMin: s.duration_min, createdAt: s.created_at, expiresAt: s.expires_at,
       radiusM: Number(s.radius_m || 100), placeName: s.place_name || '',
       ...(mode === 'gesture' ? { gesture: gestureFromStr(s.gesture) } : {}),
@@ -7280,8 +7463,8 @@ app.get('/api/search', auth(), async (req, res) => {
   res.json({ groups });
 });
 
-app.get('/api/notifications', auth(), async (req, res) => {
-  const uid = req.user.uid; const role = req.user.role;
+async function collectNotifications(user) {
+  const uid = user.uid; const role = user.role;
   const items = [];
   if (role === 'student') {
     const rem = await q('SELECT id, class_id, message, read_at, created_at FROM integration_reminder WHERE student_id=? ORDER BY id DESC LIMIT 15', [uid]).catch(() => []);
@@ -7289,24 +7472,108 @@ app.get('/api/notifications', auth(), async (req, res) => {
     const classIds = (await q('SELECT class_id FROM integration_class_member WHERE user_id=?', [uid])).map((r) => Number(r.class_id));
     if (classIds.length) {
       const anns = await q(`SELECT id, class_id, title, content, created_at FROM integration_announcement WHERE class_id IN (${classIds.map(() => '?').join(',')}) ORDER BY id DESC LIMIT 8`, classIds).catch(() => []);
-      for (const a of anns) items.push({ id: `a${a.id}`, type: '公告', title: a.title, body: String(a.content || '').slice(0, 90), time: a.created_at, read: true, url: `#/student/class/${a.class_id}?tab=notice` });
+      for (const a of anns) items.push({ id: `a${a.id}`, type: '公告', title: a.title, body: String(a.content || '').slice(0, 90), time: a.created_at, read: false, url: `#/student/class/${a.class_id}?tab=notice` });
     }
   } else {
     const classes = await q('SELECT id, name FROM integration_class WHERE teacher_id=?', [uid]);
     if (classes.length) {
       const ph = classes.map(() => '?').join(',');
       const anns = await q(`SELECT id, class_id, title, content, created_at FROM integration_announcement WHERE class_id IN (${ph}) ORDER BY id DESC LIMIT 6`, classes.map((c) => c.id)).catch(() => []);
-      for (const a of anns) items.push({ id: `a${a.id}`, type: '公告', title: a.title, body: String(a.content || '').slice(0, 90), time: a.created_at, read: true, url: `#/teacher/class/${a.class_id}?tab=manage&sec=announce` });
+      for (const a of anns) items.push({ id: `a${a.id}`, type: '公告', title: a.title, body: String(a.content || '').slice(0, 90), time: a.created_at, read: false, url: `#/teacher/class/${a.class_id}?tab=manage&sec=announce` });
       const pend = await q(`SELECT h.id, h.class_id, h.title, COUNT(s.user_id) AS n FROM integration_homework h JOIN integration_homework_submission s ON s.homework_id=h.id AND s.score IS NULL WHERE h.class_id IN (${ph}) GROUP BY h.id ORDER BY h.id DESC LIMIT 6`, classes.map((c) => c.id)).catch(() => []);
       for (const p of pend) items.push({ id: `h${p.id}`, type: '待批改', title: p.title, body: `${Number(p.n || 0)} 份提交待批改`, time: new Date().toISOString(), read: false, url: `#/teacher/class/${p.class_id}?tab=manage&sec=homework` });
     }
   }
+  const states = await q('SELECT notif_key FROM integration_notification_state WHERE user_id=?', [uid]).catch(() => []);
+  const readSet = new Set(states.map((x) => String(x.notif_key)));
+  for (const it of items) if (readSet.has(it.id)) it.read = true;
   items.sort((a, b) => new Date(b.time || 0) - new Date(a.time || 0));
-  res.json({ items: items.slice(0, 30), unread: items.filter((x) => !x.read).length });
+  return { items: items.slice(0, 30), unread: items.filter((x) => !x.read).length };
+}
+
+app.get('/api/notifications', auth(), async (req, res) => {
+  const data = await collectNotifications(req.user);
+  try { const pc = await pushConfigForClient(); data.push = pc; } catch { /* ignore */ }
+  res.json(data);
+});
+app.post('/api/notifications/read', auth(), async (req, res) => {
+  const key = String(req.body?.key || '').trim().slice(0, 64);
+  if (!key) return res.status(400).json({ error: '缺少通知标识' });
+  await q('INSERT IGNORE INTO integration_notification_state (user_id, notif_key) VALUES (?,?)', [req.user.uid, key]);
+  res.json({ ok: true });
 });
 app.post('/api/notifications/read-all', auth(), async (req, res) => {
   if (req.user.role === 'student') await q('UPDATE integration_reminder SET read_at=NOW() WHERE student_id=? AND read_at IS NULL', [req.user.uid]);
+  const data = await collectNotifications(req.user);
+  for (const it of data.items) await q('INSERT IGNORE INTO integration_notification_state (user_id, notif_key) VALUES (?,?)', [req.user.uid, it.id]);
   res.json({ ok: true });
+});
+
+// ================= v1.1.0 Web Push（web-push + VAPID 自建密钥） =================
+async function pushConfigForClient() {
+  const v = await ensureVapid(q);
+  return { enabled: true, publicKey: v.publicKey, subject: v.subject, source: v.source };
+}
+app.get('/api/push/public-key', auth(), async (req, res) => {
+  res.json(await pushConfigForClient());
+});
+app.get('/api/push/status', auth(), async (req, res) => {
+  const uid = req.user.uid;
+  const cfg = await pushConfigForClient();
+  const cnt = Number((await q1('SELECT COUNT(*) AS n FROM integration_push_subscription WHERE user_id=?', [uid]))?.n || 0);
+  let pref = await q1('SELECT * FROM integration_notification_pref WHERE user_id=?', [uid]);
+  if (!pref) {
+    await q('INSERT IGNORE INTO integration_notification_pref (user_id) VALUES (?)', [uid]);
+    pref = await q1('SELECT * FROM integration_notification_pref WHERE user_id=?', [uid]);
+  }
+  res.json({
+    enabled: cfg.enabled, publicKey: cfg.publicKey, subscribed: cnt,
+    prefs: { pushEnabled: Number(pref.push_enabled) !== 0, quietEnabled: Number(pref.quiet_enabled) !== 0, quietStart: Number(pref.quiet_start), quietEnd: Number(pref.quiet_end) },
+  });
+});
+app.post('/api/push/subscribe', auth(), async (req, res) => {
+  const sub = req.body?.subscription || req.body || {};
+  const endpoint = String(sub.endpoint || '').trim();
+  const p256dh = String(sub.keys && sub.keys.p256dh || '').trim();
+  const authKey = String(sub.keys && sub.keys.auth || '').trim();
+  if (!/^https:\/\//.test(endpoint) || endpoint.length > 580 || !p256dh || !authKey) return res.status(400).json({ error: '推送订阅信息不完整' });
+  const hash = crypto.createHash('sha256').update(endpoint).digest('hex');
+  const ua = String(req.headers['user-agent'] || '').slice(0, 250);
+  await q(
+    `INSERT INTO integration_push_subscription (user_id, role, endpoint_hash, endpoint, p256dh, auth, user_agent) VALUES (?,?,?,?,?,?,?)
+     ON DUPLICATE KEY UPDATE user_id=VALUES(user_id), role=VALUES(role), endpoint=VALUES(endpoint), p256dh=VALUES(p256dh), auth=VALUES(auth), user_agent=VALUES(user_agent), last_seen_at=NOW(3)`,
+    [req.user.uid, req.user.role, hash, endpoint, p256dh, authKey, ua]);
+  await q('INSERT IGNORE INTO integration_notification_pref (user_id) VALUES (?)', [req.user.uid]);
+  const cnt = Number((await q1('SELECT COUNT(*) AS n FROM integration_push_subscription WHERE user_id=?', [req.user.uid]))?.n || 0);
+  res.json({ ok: true, subscribed: cnt });
+});
+app.post('/api/push/unsubscribe', auth(), async (req, res) => {
+  const endpoint = String(req.body?.endpoint || '').trim();
+  if (endpoint) {
+    const hash = crypto.createHash('sha256').update(endpoint).digest('hex');
+    await q('DELETE FROM integration_push_subscription WHERE user_id=? AND endpoint_hash=?', [req.user.uid, hash]);
+  } else {
+    await q('DELETE FROM integration_push_subscription WHERE user_id=?', [req.user.uid]);
+  }
+  const cnt = Number((await q1('SELECT COUNT(*) AS n FROM integration_push_subscription WHERE user_id=?', [req.user.uid]))?.n || 0);
+  res.json({ ok: true, subscribed: cnt });
+});
+app.post('/api/push/prefs', auth(), async (req, res) => {
+  const b = req.body || {};
+  const pushEnabled = b.pushEnabled === false || b.pushEnabled === 0 ? 0 : 1;
+  const quietEnabled = b.quietEnabled === false || b.quietEnabled === 0 ? 0 : 1;
+  const clampHour = (v, d) => { const n = Math.round(Number(v)); return Number.isFinite(n) ? Math.max(0, Math.min(23, n)) : d; };
+  const qs = clampHour(b.quietStart, 22), qe = clampHour(b.quietEnd, 8);
+  await q(
+    `INSERT INTO integration_notification_pref (user_id, push_enabled, quiet_enabled, quiet_start, quiet_end) VALUES (?,?,?,?,?)
+     ON DUPLICATE KEY UPDATE push_enabled=VALUES(push_enabled), quiet_enabled=VALUES(quiet_enabled), quiet_start=VALUES(quiet_start), quiet_end=VALUES(quiet_end)`,
+    [req.user.uid, pushEnabled, quietEnabled, qs, qe]);
+  res.json({ ok: true, prefs: { pushEnabled: !!pushEnabled, quietEnabled: !!quietEnabled, quietStart: qs, quietEnd: qe } });
+});
+app.post('/api/push/test', auth(), async (req, res) => {
+  const r = await sendPushToUsers([req.user.uid], { title: '学习不通 · 测试通知', body: 'Web Push 已连接成功；点击通知会打开学习工作台。', url: req.user.role === 'teacher' ? '#/teacher' : '#/student', tag: 'sf-test' }, { q, force: true });
+  if (!r.sent && r.noSub) return res.status(400).json({ error: '当前账号还没有可用的推送订阅，请先开启浏览器通知', result: r });
+  res.json({ ok: true, result: r });
 });
 
 app.get('/api/app/version', async (req, res) => {
@@ -8959,6 +9226,66 @@ app.post('/api/student/study-plan/check', auth('student'), async (req, res) => {
   res.json({ ok: true, plan: await buildStudyPlanForStudent(req.user, cid) });
 });
 
+// v1.1.0 Web Push 定时提醒：待交作业、考试开始 / 截止、间隔复习到期（每 10 分钟巡检，去重表防重复推送）
+let pushSchedulerRunning = false;
+async function runPushScheduler(now = new Date()) {
+  if (pushSchedulerRunning) return { skipped: 'running' };
+  pushSchedulerRunning = true;
+  const out = { reviewSent: 0, homeworkSent: 0, examSent: 0, errors: 0 };
+  try {
+    const subs = await q('SELECT DISTINCT user_id FROM integration_push_subscription');
+    const dayKey = dayjs(now).utcOffset(8).format('YYYY-MM-DD');
+    for (const row of subs) {
+      const uid = Number(row.user_id);
+      try {
+        const user = await q1('SELECT id AS uid, name, email FROM users WHERE id=?', [uid]);
+        if (!user) continue;
+        const pref = await q1('SELECT * FROM integration_notification_pref WHERE user_id=?', [uid]);
+        if (pref && Number(pref.push_enabled) === 0) continue;
+        if (inQuietHours(pref, now)) continue;
+        // 1) 今日学习计划到期复习
+        const plan = await buildStudyPlanForStudent({ ...user, uid }, null, now);
+        if (Number(plan.summary && plan.summary.dueReviews || 0) > 0) {
+          const key = `review:${uid}:${dayKey}`;
+          if (await claimDedupe(q, key)) {
+            const r = await sendPushToUsers([uid], { title: '间隔复习到期', body: `今天有 ${plan.summary.dueReviews} 个知识点到期复习，点开学习计划开始巩固。`, url: '#/review', tag: key }, { q });
+            out.reviewSent += r.sent;
+          }
+        }
+        // 2) 24 小时内截止的作业 / 考试（且未提交）
+        const hws = await q(
+          `SELECT h.id, h.title, h.deadline FROM integration_homework h
+             JOIN integration_class_member m ON m.class_id=h.class_id AND m.user_id=?
+            WHERE h.status='open' AND h.deadline IS NOT NULL AND h.deadline > NOW() AND h.deadline <= DATE_ADD(NOW(), INTERVAL 24 HOUR)
+              AND NOT EXISTS (SELECT 1 FROM integration_homework_submission s WHERE s.homework_id=h.id AND s.user_id=?)`, [uid, uid]).catch(() => []);
+        for (const h of hws) {
+          const key = `hw-due:${h.id}:${uid}:${dayKey}`;
+          if (!(await claimDedupe(q, key))) continue;
+          const r = await sendPushToUsers([uid], { title: `作业即将截止 · ${h.title}`, body: `截止时间：${h.deadline}，还没提交的话尽快完成。`, url: `#/student/homework/${h.id}`, tag: key, urgency: 'high' }, { q });
+          out.homeworkSent += r.sent;
+        }
+        const exams = await q(
+          `SELECT e.id, e.title, e.start_at, e.end_at FROM integration_exam e
+             JOIN integration_class_member m ON m.class_id=e.class_id AND m.user_id=?
+            WHERE e.status='published' AND (
+              (e.start_at IS NOT NULL AND e.start_at > NOW() AND e.start_at <= DATE_ADD(NOW(), INTERVAL 12 HOUR))
+              OR (e.end_at IS NOT NULL AND e.end_at > NOW() AND e.end_at <= DATE_ADD(NOW(), INTERVAL 24 HOUR))
+            ) AND NOT EXISTS (SELECT 1 FROM integration_exam_submission s WHERE s.exam_id=e.id AND s.user_id=?)`, [uid, uid]).catch(() => []);
+        for (const e of exams) {
+          const key = `exam-due:${e.id}:${uid}:${dayKey}`;
+          if (!(await claimDedupe(q, key))) continue;
+          const body = e.end_at && new Date(e.end_at).getTime() - now.getTime() <= 24 * 3600 * 1000 && new Date(e.end_at).getTime() > now.getTime()
+            ? `截止时间：${e.end_at}，请及时参加考试。`
+            : `开考时间：${e.start_at || '待定'}，可提前做好准备。`;
+          const r = await sendPushToUsers([uid], { title: `考试提醒 · ${e.title}`, body, url: `#/student/exam/${e.id}`, tag: key, urgency: 'high' }, { q });
+          out.examSent += r.sent;
+        }
+      } catch (e) { out.errors += 1; }
+    }
+    return out;
+  } finally { pushSchedulerRunning = false; }
+}
+
 // ================= v0.28.0 AI 导师 2.0 =================
 // C1：错题本某题的苏格拉底式分步提示（级别 1 概念提示 → 2 思路 → 3 完整解析）
 app.post('/api/student/wrong-book/:id/explain', auth('student'), async (req, res) => {
@@ -9480,6 +9807,11 @@ app.use((err, req, res, next) => {
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`[hub] integration service listening on :${PORT}`);
   });
+  if (process.env.PUSH_SCHEDULER !== '0') {
+    const every = Math.max(60000, Number(process.env.PUSH_SCHEDULER_INTERVAL_MS || 10 * 60 * 1000));
+    setTimeout(() => { runPushScheduler().catch((e) => console.warn('[hub] push scheduler:', e.message)); }, Math.min(60000, every)).unref();
+    setInterval(() => { runPushScheduler().catch((e) => console.warn('[hub] push scheduler:', e.message)); }, every).unref();
+  }
   const shutdown = (signal) => {
     console.log(`[hub] received ${signal}, shutting down...`);
     server.close(async () => {

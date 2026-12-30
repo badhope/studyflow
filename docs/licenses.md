@@ -20,6 +20,8 @@
 | pdfjs-dist | Apache-2.0 | PDF 文本抽取 |
 | mammoth | BSD-2-Clause | DOCX 文本抽取 |
 | archiver | MIT | ZIP 打包 |
+| @aws-sdk/client-s3 / @aws-sdk/lib-storage | MIT / Apache-2.0 | 附件对象存储（RustFS/S3）读写、分片上传（v1.1.0） |
+| web-push | MIT | 标准 Web Push / VAPID 推送（v1.1.0） |
 | marked / DOMPurify / highlight.js | MIT / Apache-2.0 / BSD-3-Clause | Markdown、清洗、高亮 |
 | KaTeX | MIT | 公式渲染 |
 | ECharts | Apache-2.0 | 图表 |
@@ -29,3 +31,8 @@
 | TensorFlow.js | Apache-2.0 | 浏览器真实小模型实验 |
 
 注：完整版本与传递依赖见 `integration/server/package-lock.json` 与 `apps/ai-engine/package-lock.json`；前端 vendor 文件保留各自 LICENSE/头部注释。未引入 AGPL/GPL 代码。
+
+
+## v1.1.0 系统工具说明
+
+代码沙箱通过独立进程调用 util-linux 的 `unshare`、`setpriv`、`prlimit`（Debian/Ubuntu 基础镜像自带，GPL-2.0，不与本项目代码链接），仅作为运行时隔离工具使用；项目自身仍为 MIT。

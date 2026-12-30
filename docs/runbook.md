@@ -434,3 +434,16 @@ v0.3.0 教师首页课程中心改版：教师登录后的首页改为学习通�
 - **分组讨论**：新增 `integration_breakout`、`integration_breakout_message` 两张表；`GET /api/classes/:id/breakout`、`POST /api/teacher/classes/:id/breakouts`、`GET /api/teacher/classes/:id/breakouts`、`POST /api/classes/:id/breakout/:bid/messages`、`POST /api/teacher/breakouts/:id/close`；班级页「课堂互动」新增 `?tab=interact&sec=breakout`。
 - **星图**：`tutor-3d.js` 新增 `toggleDrag` / `setDragMode` / `getDragMode` / `getNodePosition`；三处星图工具栏加「拖动节点」。
 - **验收**：`integration/server npm test` 25 / 25，`apps/ai-engine npm test` 12 / 12；生产 Playwright `test_v24.py` 69 / 69；`docs/v024-superset-acceptance.md`；线上 health `0.24.0 / schemaVersion 1`；SW `studyflow-v0.24.0-1`（69 条预缓存）；18 张实拍 WebP 在 `docs/screenshots/v24/`。无新增 npm 依赖，无 AGPL/GPL 代码复制。
+
+
+### 8.16 v1.1.0 新能力部署与运维（2026-12-30）
+
+- **新增 npm 依赖**（`integration/server`）：`@aws-sdk/client-s3`、`@aws-sdk/lib-storage`、`web-push`；容器内 `/app/server/node_modules` 必须随部署同步。
+- **代码沙箱强隔离**：`deploy/docker-compose.yml` 的 integration 服务增加 `security_opt: ["seccomp:unconfined"]` 与 `CODE_SANDBOX_USE_NAMESPACES=1`、`CODE_SANDBOX_REQUIRE_ISOLATION=1`、`CODE_SANDBOX_TOTAL_MAX_MS=30000`。部署后执行：
+  `docker exec studyflow-integration-1 node /app/server/sandbox-security-check.js`
+  预期 18 项全过、模式 `userns+pid+net+ipc+uts+prlimit`；`/api/health` 的 `codeSandboxIsolation` 如实显示模式。脚本不执行真实 fork 炸弹，通过 `resource.getrlimit` 读取 NPROC/CPU/FSIZE/AS 验证。
+- **附件对象存储（F1）**：`.env` 设 `FILE_STORAGE_DRIVER=s3`、`S3_ENDPOINT_INTERNAL=http://s3:9000`、`S3_ACCESS_KEY` / `S3_SECRET_KEY` / `S3_BUCKET=playedu`、`S3_REGION=us-east-1`、`S3_FORCE_PATH_STYLE=1`、`S3_FILE_PREFIX=studyflow/files`；`CLASS_STORAGE_QUOTA_MB`（默认 500）、`UPLOAD_RATE_LIMIT_PER_MIN`（默认 20）。旧附件迁移：`node scripts/migrate-files-to-s3.js --dry-run` → 实跑 → `--verify`；回滚：`--rollback`（保留本地副本）。预览短链走 `/api/files/:id/preview`（302 到 `/api/public/files/:id?exp=&token=`），下载走 `/api/files/:id`（attachment）。
+- **Web Push（G2）**：可选在 `.env` 设 `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT`；未设时首次使用自动生成并存 `integration_push_config`（不入代码仓）。`PUSH_SCHEDULER=1`、`PUSH_SCHEDULER_INTERVAL_MS=600000`；通知中心提供订阅 / 退订 / 免打扰偏好 / 测试发送。`/api/push/status` 查看订阅数与偏好。
+- **签到防代签（E4）**：`GESTURE_WINDOW_SEC`（默认 25，范围 10–60）；手势挑战存 `integration_signin_challenge`，教师签到详情返回 `anomalyRejects`（统计 `signin_location_reject`）。
+- **健康检查**：`curl -sS https://study.badhope.top/api/health` 应返回 `version: 1.1.0`、`storage.driver: s3`、`codeSandboxIsolation.namespaces: true`；静态资源版本 `sw.js` 为 `studyflow-v1.1.0-1`。
+- **生产部署顺序（沿用 v1.0.0 流程）**：本地打包 `integration/server`（含 node_modules）、`integration/web`、`apps/ai-engine` → scp `/tmp` → 解压 `/opt/studyflow/repo`（保留生产 `deploy/.env`，仅同步 `docker-compose.yml` / `.env.example`）→ `docker cp` 到 `studyflow-integration-1:/app/server|/app/web` 与 `studyflow-ai-engine-1:/app/src` → `docker commit` 到 `studyflow-integration:0.2.0` / `studyflow-ai:0.2.0` → `cd /opt/studyflow/repo/deploy && docker compose --env-file .env up -d --force-recreate --no-deps integration ai-engine`。升级前对 MySQL 做 `--single-transaction` 备份并给旧镜像打 `v10-backup` tag。

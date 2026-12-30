@@ -6,6 +6,7 @@
 import { seededRandom } from './rand.js';
 
 import escapeHtml from './vendor/escape-html.esm.js';
+import { estimateArchitecture, cloneArchConfig, addArchLayer, moveArchLayer, removeArchLayer, ARCH_LIMITS } from './arch-estimator.js';
 
 const activeCleanups = new Set();
 
@@ -608,7 +609,237 @@ function initVramTool(root, on) {
   return () => {};
 }
 
-/* ---------------- 工具 04：常用工具速查 ---------------- */
+/* ---------------- 工具 04：网络层配置器与显存预算（v1.1.0，A5） ---------------- */
+const ARCH_TYPE_LABEL = { conv: 'Conv2d 卷积', linear: 'Linear 全连接', attention: 'MultiheadAttention' };
+const ARCH_BAR_COLORS = { weight: '#2f7d6d', grad: '#63a99a', master: '#d3a24c', optimizer: '#d97a2b', activation: '#b6543f', reserve: '#b9b2a0' };
+const ARCH_INPUT_FIELD = {
+  image: [['channels', '输入通道 C', 1, 4096, 1], ['height', '输入高 H', 1, 32768, 1], ['width', '输入宽 W', 1, 32768, 1]],
+  sequence: [['seqLen', '序列长度 T', 1, 32768, 1], ['hidden', '隐藏维度 D', 1, 32768, 1]],
+  vector: [['features', '特征维度 F', 1, 32768, 1]],
+};
+
+function archLayerRowHtml(layer, i, total) {
+  const type = layer.type;
+  let fields = '';
+  if (type === 'conv') {
+    fields = `
+      <label class="arch-field"><span>out_channels</span><input type="number" data-arch-field="outChannels" data-arch-idx="${i}" value="${Number(layer.outChannels) || 64}" min="1" max="${ARCH_LIMITS.channelsMax}" /></label>
+      <label class="arch-field"><span>kernel</span><input type="number" data-arch-field="kernel" data-arch-idx="${i}" value="${Number(layer.kernel) || 3}" min="1" max="${ARCH_LIMITS.kernelMax}" /></label>
+      <label class="arch-field"><span>stride</span><input type="number" data-arch-field="stride" data-arch-idx="${i}" value="${Number(layer.stride) || 1}" min="1" max="64" /></label>
+      <label class="arch-field"><span>padding</span><input type="number" data-arch-field="padding" data-arch-idx="${i}" value="${layer.padding == null ? 1 : Number(layer.padding)}" min="0" max="64" /></label>
+      <label class="arch-field"><span>groups</span><input type="number" data-arch-field="groups" data-arch-idx="${i}" value="${Number(layer.groups) || 1}" min="1" max="512" /></label>
+      <label class="arch-check"><input type="checkbox" data-arch-field="bias" data-arch-idx="${i}" ${layer.bias !== false ? 'checked' : ''} /> bias</label>`;
+  } else if (type === 'linear') {
+    fields = `
+      <label class="arch-field"><span>out_features</span><input type="number" data-arch-field="outFeatures" data-arch-idx="${i}" value="${Number(layer.outFeatures) || 128}" min="1" max="${ARCH_LIMITS.dimMax}" /></label>
+      <label class="arch-check"><input type="checkbox" data-arch-field="bias" data-arch-idx="${i}" ${layer.bias !== false ? 'checked' : ''} /> bias</label>`;
+  } else {
+    fields = `
+      <label class="arch-field"><span>num_heads</span><input type="number" data-arch-field="numHeads" data-arch-idx="${i}" value="${Number(layer.numHeads) || 8}" min="1" max="${ARCH_LIMITS.headsMax}" /></label>
+      <label class="arch-check"><input type="checkbox" data-arch-field="bias" data-arch-idx="${i}" ${layer.bias !== false ? 'checked' : ''} /> bias</label>`;
+  }
+  return `<div class="arch-layer-row" data-arch-row="${i}">
+    <div class="arch-layer-head">
+      <span class="arch-layer-no">${String(i + 1).padStart(2, '0')}</span>
+      <b class="arch-layer-type arch-type-${type}">${ARCH_TYPE_LABEL[type] || type}</b>
+      <span class="arch-layer-shape" data-arch-layer-shape="${i}">—</span>
+      <span class="arch-layer-ops">
+        <button type="button" class="arch-icon-btn" data-arch-act="up" data-arch-idx="${i}" ${i === 0 ? 'disabled' : ''} aria-label="上移第 ${i + 1} 层">↑</button>
+        <button type="button" class="arch-icon-btn" data-arch-act="down" data-arch-idx="${i}" ${i === total - 1 ? 'disabled' : ''} aria-label="下移第 ${i + 1} 层">↓</button>
+        <button type="button" class="arch-icon-btn danger" data-arch-act="del" data-arch-idx="${i}" aria-label="删除第 ${i + 1} 层">×</button>
+      </span>
+    </div>
+    <div class="arch-layer-fields">${fields}</div>
+    <div class="arch-layer-info small muted" data-arch-layer-info="${i}">—</div>
+  </div>`;
+}
+
+function initArchTool(root, on) {
+  const scope = $('.dl-tool-card[data-tool="arch"]', root);
+  if (!scope) return;
+  let state = cloneArchConfig();
+  const $s = (sel) => $(sel, scope);
+  const kindSel = $s('[data-arch="kind"]');
+  const precisionSel = $s('[data-arch="precision"]');
+  const optimizerSel = $s('[data-arch="optimizer"]');
+  const reserveSel = $s('[data-arch="reserve"]');
+  const batchInput = $s('[data-arch="batch"]');
+  const inputFields = $s('[data-arch-input-fields]');
+  const layersBox = $s('[data-arch-layers]');
+  const outTotal = $s('[data-arch-out="total"]');
+  const outRecommend = $s('[data-arch-out="recommend"]');
+  const outParams = $s('[data-arch-out="params"]');
+  const outFlops = $s('[data-arch-out="flops"]');
+  const outAct = $s('[data-arch-out="act"]');
+  const outOut = $s('[data-arch-out="outshape"]');
+  const outBar = $s('[data-arch-bar]');
+  const outLegend = $s('[data-arch-legend]');
+  const outFlow = $s('[data-arch-flow]');
+  const outWarn = $s('[data-arch-warnings]');
+  const outLayers = $s('[data-arch-breakdown]');
+  const outSuggest = $s('[data-arch-suggestions]');
+
+  const renderInputFields = () => {
+    const kind = state.input.kind;
+    const defs = ARCH_INPUT_FIELD[kind] || [];
+    inputFields.innerHTML = defs.map(([key, label, min, max, step]) => `<label class="arch-field"><span>${label}</span><input type="number" data-arch-input="${key}" value="${Number(state.input[key]) || min}" min="${min}" max="${max}" step="${step}" inputmode="numeric" /></label>`).join('');
+    $$('input[data-arch-input]', inputFields).forEach((inp) => {
+      const fn = () => {
+        const k = inp.dataset.archInput;
+        const n = Number(inp.value);
+        if (Number.isFinite(n)) { state.input[k] = Math.round(Math.max(1, n)); compute(); }
+      };
+      on(inp, 'input', fn);
+    });
+  };
+  const renderLayers = () => {
+    layersBox.innerHTML = state.layers.map((l, i) => archLayerRowHtml(l, i, state.layers.length)).join('') || '<div class="arch-empty">还没有层，点下方按钮添加第一层（卷积 / 全连接 / 注意力）。</div>';
+  };
+  const hexMix = (hex, alpha) => {
+    const h = String(hex || '#2f7d6d').replace('#', '');
+    const r = parseInt(h.slice(0, 2), 16), g = parseInt(h.slice(2, 4), 16), b = parseInt(h.slice(4, 6), 16);
+    const mix = (c) => Math.round(c * alpha + 247 * (1 - alpha));
+    return `rgb(${mix(r)}, ${mix(g)}, ${mix(b)})`;
+  };
+  const compute = () => {
+    state.input.batch = Math.max(1, Math.min(ARCH_LIMITS.batchMax, Math.round(Number(state.input.batch) || 8)));
+    if (batchInput) batchInput.value = state.input.batch;
+    state.precision = precisionSel ? precisionSel.value : 'fp32';
+    state.optimizer = optimizerSel ? optimizerSel.value : 'adamw';
+    state.reservePct = Number(reserveSel ? reserveSel.value : 20);
+    const est = estimateArchitecture(state);
+    if (outTotal) outTotal.textContent = est.ok ? `≈ ${est.totalGB.toFixed(2)} GB` : '配置有误';
+    if (outRecommend) {
+      if (!est.ok) outRecommend.textContent = '先修正标红的层配置';
+      else if (est.recommendedGb) outRecommend.textContent = `建议 ${est.recommendedGb} GB 及以上显卡（粗估，实际可用显存会小于标称值）`;
+      else outRecommend.textContent = '超过 80 GB 单卡参考线：考虑模型并行 / 分片优化器 / 减小 batch';
+    }
+    if (outParams) outParams.textContent = est.ok ? fmtParams(est.params) : '—';
+    if (outFlops) outFlops.textContent = est.ok ? `${fmtParams(est.flopsPerSample)} / 样本` : '—';
+    if (outAct) outAct.textContent = est.ok ? fmtGB(est.activationBytes) : '—';
+    if (outOut) outOut.textContent = est.ok ? shapeLabelSafe(est.outShape) : '—';
+    // 分层形状与信息回填
+    state.layers.forEach((_, i) => {
+      const item = est.layers[i];
+      const shapeEl = $(`[data-arch-layer-shape="${i}"]`, scope);
+      const infoEl = $(`[data-arch-layer-info="${i}"]`, scope);
+      const row = $(`[data-arch-row="${i}"]`, scope);
+      if (shapeEl) shapeEl.textContent = item && item.ok ? `${item.inputLabel} → ${item.outShapeLabel}` : `${item ? item.inputLabel : '—'} → 错误`;
+      if (infoEl) {
+        infoEl.textContent = item && item.ok ? `params ${fmtInt(item.params)} · FLOPs/样本 ${fmtInt(item.flopsPerSample)} · 激活 ${fmtInt(item.activationElements)} 元素` : (item && item.error ? item.error : '');
+        infoEl.classList.toggle('arch-error-text', !!(item && !item.ok));
+      }
+      if (row) row.classList.toggle('has-error', !!(item && !item.ok));
+    });
+    // 显存条形图
+    if (outBar && outLegend) {
+      if (!est.ok) { outBar.innerHTML = ''; outLegend.innerHTML = ''; }
+      else {
+        outBar.innerHTML = est.breakdown.map((b) => {
+          const pct = Math.max(2, Math.round((b.bytes / Math.max(1, est.totalBytes)) * 1000) / 10);
+          const alpha = 0.55 + 0.4 * Math.min(1, b.bytes / Math.max(1, est.totalBytes) * 2);
+          return `<i style="width:${pct}%;background:${hexMix(ARCH_BAR_COLORS[b.key], alpha)}" title="${escHtml(b.label)} ${fmtGB(b.bytes)}（${(b.ratio * 100).toFixed(1)}%）"></i>`;
+        }).join('');
+        outLegend.innerHTML = est.contributions.map((b) => `<div class="arch-legend-item"><span class="dot" style="background:${hexMix(ARCH_BAR_COLORS[b.key], 0.85)}"></span><span class="grow">${escHtml(b.label)}</span><b>${fmtGB(b.bytes)}</b><em>${(b.ratio * 100).toFixed(1)}%</em></div>`).join('');
+      }
+    }
+    if (outFlow) {
+      const chips = [`<span class="arch-flow-chip input">输入 ${escHtml(shapeLabelSafe(est.inputShape))}</span>`];
+      est.layers.forEach((l, i) => {
+        if (l.ok) chips.push(`<span class="arch-flow-chip ${l.type}"><b>${escHtml(ARCH_TYPE_LABEL[l.type] || l.type)}</b><small>${escHtml(l.outShapeLabel)}</small></span>`);
+        else chips.push(`<span class="arch-flow-chip err"><b>${escHtml(ARCH_TYPE_LABEL[l.type] || l.type)}</b><small>配置错误</small></span>`);
+      });
+      if (est.ok) chips.push(`<span class="arch-flow-chip output">输出 ${escHtml(shapeLabelSafe(est.outShape))}</span>`);
+      outFlow.innerHTML = chips.join('<span class="arch-flow-arrow">→</span>');
+    }
+    if (outWarn) {
+      const items = [...est.errors.map((x) => `错误：${x}`), ...est.warnings];
+      outWarn.innerHTML = items.length ? items.map((x) => `<li class="${String(x).startsWith('错误：') ? 'is-error' : ''}">${escHtml(x)}</li>`).join('') : '<li class="ok">配置合法：逐层形状推导通过。</li>';
+    }
+    if (outLayers) {
+      outLayers.innerHTML = est.layers.map((l, i) => `<details class="arch-breakdown-item ${l.ok ? '' : 'has-error'}">
+        <summary><span class="arch-layer-no">${String(i + 1).padStart(2, '0')}</span><b>${escHtml(ARCH_TYPE_LABEL[l.type] || l.type)}</b><span class="small muted">${l.ok ? `${escHtml(l.outShapeLabel)} · ${fmtInt(l.params)} 参数 · ${fmtInt(l.flopsPerSample)} FLOPs` : '配置错误'}</span></summary>
+        <div class="arch-formula">${l.ok ? escHtml(l.formula) : escHtml(l.error || '')}</div>
+      </details>`).join('');
+    }
+    if (outSuggest) {
+      outSuggest.innerHTML = est.suggestions.map((x) => `<li>${escHtml(x)}</li>`).join('');
+    }
+    scope._archEstimate = est;
+    return est;
+  };
+  function shapeLabelSafe(shape) {
+    if (!shape) return '—';
+    if (shape.kind === 'image') return `[${shape.B}, ${shape.C}, ${shape.H}, ${shape.W}]`;
+    if (shape.kind === 'sequence') return `[${shape.B}, ${shape.T}, ${shape.D}]`;
+    if (shape.kind === 'vector') return `[${shape.B}, ${shape.F}]`;
+    return '—';
+  }
+
+  if (kindSel) on(kindSel, 'change', () => { state.input.kind = kindSel.value; renderInputFields(); compute(); });
+  [precisionSel, optimizerSel, reserveSel].forEach((el) => { if (el) on(el, 'change', compute); });
+  if (batchInput) on(batchInput, 'input', () => {
+    const n = Number(batchInput.value);
+    if (Number.isFinite(n)) { state.input.batch = Math.max(1, Math.min(ARCH_LIMITS.batchMax, Math.round(n))); compute(); }
+  });
+  on(inputFields, 'input', (ev) => {
+    const inp = ev.target.closest && ev.target.closest('input[data-arch-input]');
+    if (!inp) return;
+  });
+  on(layersBox, 'input', (ev) => {
+    const inp = ev.target;
+    if (!inp || !inp.dataset || inp.dataset.archField == null) return;
+    const idx = Number(inp.dataset.archIdx);
+    const layer = state.layers[idx];
+    if (!layer) return;
+    const key = inp.dataset.archField;
+    if (inp.type === 'checkbox') layer[key] = inp.checked;
+    else {
+      const n = Number(inp.value);
+      if (Number.isFinite(n)) layer[key] = Math.max(0, Math.round(n));
+    }
+    compute();
+  });
+  on(layersBox, 'click', (ev) => {
+    const btn = ev.target.closest && ev.target.closest('[data-arch-act]');
+    if (!btn) return;
+    const idx = Number(btn.dataset.archIdx);
+    const act = btn.dataset.archAct;
+    if (act === 'del') state.layers = removeArchLayer(state.layers, idx);
+    else if (act === 'up') state.layers = moveArchLayer(state.layers, idx, -1);
+    else if (act === 'down') state.layers = moveArchLayer(state.layers, idx, 1);
+    renderLayers();
+    compute();
+  });
+  $$('[data-arch-add]', scope).forEach((btn) => on(btn, 'click', () => {
+    const r = addArchLayer(state.layers, btn.dataset.archAdd);
+    if (!r.ok) { toastArch(r.reason); return; }
+    state.layers = r.layers;
+    renderLayers();
+    compute();
+  }));
+  const resetBtn = $s('[data-arch-reset]');
+  if (resetBtn) on(resetBtn, 'click', () => {
+    state = cloneArchConfig();
+    if (kindSel) kindSel.value = state.input.kind;
+    if (precisionSel) precisionSel.value = state.precision;
+    if (optimizerSel) optimizerSel.value = state.optimizer;
+    if (reserveSel) reserveSel.value = String(state.reservePct);
+    if (batchInput) batchInput.value = state.input.batch;
+    renderInputFields();
+    renderLayers();
+    compute();
+  });
+  const toastArch = (msg) => {
+    const warn = $s('[data-arch-warnings]');
+    if (warn) warn.innerHTML = `<li class="is-error">${escHtml(msg)}</li>`;
+  };
+  renderInputFields();
+  renderLayers();
+  compute();
+}
+
+/* ---------------- 工具 05：常用工具速查 ---------------- */
 const TOOL_REFS = [
   {
     id: 'env', name: 'Python 虚拟环境', tag: '起步',
@@ -709,7 +940,7 @@ export function mountDeepLearningToolbox(root) {
           <li><b>03 · 学会观察</b><span>TensorBoard 看损失曲线，混淆矩阵和错例看错误类型。</span></li>
           <li><b>04 · 最后交付</b><span>检查点 → ONNX Runtime → Gradio / API 演示，端到端复验。</span></li>
         </ol>
-        <p class="dl-tb-tip">下面四个工具都在浏览器里运行，不会上传任何数据，也不调用外部接口。训练场由 TensorFlow.js 在浏览器本地完成前向、反向与优化器更新，但只是小型教学数据，不代表真实模型性能。</p>
+        <p class="dl-tb-tip">下面五个工具都在浏览器里运行，不会上传任何数据，也不调用外部接口。训练场由 TensorFlow.js 在浏览器本地完成前向、反向与优化器更新，但只是小型教学数据，不代表真实模型性能。</p>
       </section>
 
       <section class="dl-tool-card obs-glass" id="dl-tool-mlp" data-tool="mlp" aria-label="MLP 二分类训练场">
@@ -838,9 +1069,58 @@ export function mountDeepLearningToolbox(root) {
         </div>
       </section>
 
-      <section class="dl-tool-card obs-glass dl-ref-section" id="dl-tool-refs" aria-label="常用工具速查">
+      <section class="dl-tool-card obs-glass" id="dl-tool-arch" data-tool="arch" aria-label="网络层配置器与显存预算">
         <header class="dl-tool-head">
           <span class="dl-tool-no">工具 04</span>
+          <div><h2>网络层配置器与显存预算</h2><p>不再只算单层：把卷积、全连接、注意力层自由增删排序，实时推导每层形状、参数量、FLOPs 与训练显存；下方 2D 账本直接告诉你显存花在哪里、为什么爆显存。</p></div>
+        </header>
+        <div class="arch-toolbar">
+          <label class="arch-tl-field"><span>输入类型</span><select class="input small" data-arch="kind"><option value="image">图像 [B,C,H,W]</option><option value="sequence">序列 [B,T,D]</option><option value="vector">向量 [B,F]</option></select></label>
+          <label class="arch-tl-field"><span>batch</span><input class="input small" type="number" data-arch="batch" value="8" min="1" max="${ARCH_LIMITS.batchMax}" inputmode="numeric" /></label>
+          <div class="arch-input-fields" data-arch-input-fields></div>
+          <label class="arch-tl-field"><span>训练精度</span><select class="input small" data-arch="precision"><option value="fp32">FP32</option><option value="amp">AMP 混合精度</option></select></label>
+          <label class="arch-tl-field"><span>优化器</span><select class="input small" data-arch="optimizer"><option value="adamw">AdamW</option><option value="sgd">SGD + Momentum</option></select></label>
+          <label class="arch-tl-field"><span>显存余量</span><select class="input small" data-arch="reserve"><option value="0">0%</option><option value="10">10%</option><option value="20" selected>20%</option><option value="30">30%</option></select></label>
+        </div>
+        <div class="arch-layout">
+          <div class="arch-builder">
+            <div class="arch-builder-head"><b>网络层（从上到下）</b><div class="arch-add-btns"><button type="button" class="dv-btn" data-arch-add="conv">＋ 卷积层</button><button type="button" class="dv-btn" data-arch-add="linear">＋ 全连接层</button><button type="button" class="dv-btn" data-arch-add="attention">＋ 注意力层</button><button type="button" class="dv-btn" data-arch-reset>恢复示例</button></div></div>
+            <div class="arch-layers" data-arch-layers></div>
+          </div>
+          <div class="arch-result">
+            <div class="dl-result-box arch-summary" aria-live="polite">
+              <span class="dl-result-label">训练预计需要</span>
+              <b class="dl-result-shape" data-arch-out="total">—</b>
+              <p class="arch-recommend" data-arch-out="recommend">—</p>
+              <div class="arch-metrics">
+                <div><span>参数量</span><b data-arch-out="params">—</b></div>
+                <div><span>FLOPs</span><b data-arch-out="flops">—</b></div>
+                <div><span>激活缓存</span><b data-arch-out="act">—</b></div>
+                <div><span>输出形状</span><b data-arch-out="outshape">—</b></div>
+              </div>
+            </div>
+            <div class="arch-memory-card">
+              <div class="arch-subhead"><b>显存花在哪里</b><span class="small muted">2D 占比条 · 悬停看数值</span></div>
+              <div class="arch-bar" data-arch-bar role="img" aria-label="训练显存构成占比条"></div>
+              <div class="arch-legend" data-arch-legend></div>
+            </div>
+            <div class="arch-flow-card">
+              <div class="arch-subhead"><b>前向形状流水线</b></div>
+              <div class="arch-flow" data-arch-flow></div>
+            </div>
+            <div class="arch-warn-card"><ul class="arch-warnings" data-arch-warnings></ul></div>
+            <div class="arch-suggest-card">
+              <div class="arch-subhead"><b>为什么爆显存 & 怎么省</b></div>
+              <ul class="arch-suggestions" data-arch-suggestions></ul>
+            </div>
+          </div>
+        </div>
+        <div class="arch-breakdown" data-arch-breakdown></div>
+      </section>
+
+      <section class="dl-tool-card obs-glass dl-ref-section" id="dl-tool-refs" aria-label="常用工具速查">
+        <header class="dl-tool-head">
+          <span class="dl-tool-no">工具 05</span>
           <div><h2>常用工具速查 · 10 件随手可用的工具</h2><p>按课程进度用到哪个再装哪个，点开即可复制命令。命令里没有写死版本号，安装时请以当前官方版本为准。</p></div>
         </header>
         <div class="dl-ref-list">${toolRefsHtml()}</div>
@@ -853,6 +1133,7 @@ export function mountDeepLearningToolbox(root) {
   cleanups.push(mlpCtl.cleanup);
   initShapeTool(root, on);
   initVramTool(root, on);
+  initArchTool(root, on);
   $$('[data-copy-ref]', root).forEach((btn) => {
     const fn = async () => {
       const item = TOOL_REFS.find((t) => t.id === btn.dataset.copyRef);
@@ -879,6 +1160,10 @@ export function mountDeepLearningToolbox(root) {
     getMlpState: () => {
       const sc = $('.dl-tool-card[data-tool="mlp"]', root);
       return { ...mlpCtl.getState(), canvas: !!(sc && $('[data-mlp-canvas="boundary"]', sc)) };
+    },
+    getArchState: () => {
+      const sc = $('.dl-tool-card[data-tool="arch"]', root);
+      return sc && sc._archEstimate ? { estimate: sc._archEstimate } : null;
     },
     cleanup: () => { cleanups.splice(0).forEach((fn) => { try { fn(); } catch { /* ignore */ } }); },
   };

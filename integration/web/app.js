@@ -3,6 +3,7 @@ import escapeHtml from './vendor/escape-html.esm.js';
 import { createParser as createSseParser } from './vendor/eventsource-parser/index.js';
 import { BUILTIN_COURSES } from './builtin-courses.js';
 import { DL_LABS, DL_LAB_GROUPS, DL_TOTAL_LABS, labsForLesson, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
+import { ML_LAB_GROUPS, labsForMlCourse, countMlLabs, mountMlViz, disposeMlViz } from './ml-labs.js';
 import { GLOSSARY, searchGlossary } from './glossary.js';
 import { mountDeepLearningToolbox, disposeDeepToolbox } from './dl-toolbox.js';
 import { mountStudentAnalysisCharts, mountTeacherAnalysisCharts, disposeAnalysisCharts } from './charts.js';
@@ -316,12 +317,15 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
   function fileChipsHtml(files, emptyText = '') {
     if (!files || !files.length) return emptyText ? `<div class="small muted">${esc(emptyText)}</div>` : '';
     return `<div class="file-chips">${files.map((f) => `
-      <a class="file-chip" href="/api/files/${Number(f.id)}" target="_blank" rel="noopener" download="${esc(f.name)}" title="下载 ${esc(f.name)}">
-        <span class="file-ic">${esc(fileTag(f.name))}</span>
-        <span class="file-name">${esc(f.name)}</span>
-        <span class="file-size">${fmtBytes(f.size)}</span>
-        <span class="file-dl">下载</span>
-      </a>`).join('')}</div>`;
+      <span class="file-chip-row">
+        <a class="file-chip" href="/api/files/${Number(f.id)}" target="_blank" rel="noopener" download="${esc(f.name)}" title="下载 ${esc(f.name)}">
+          <span class="file-ic">${esc(fileTag(f.name))}</span>
+          <span class="file-name">${esc(f.name)}</span>
+          <span class="file-size">${fmtBytes(f.size)}</span>
+          <span class="file-dl">下载</span>
+        </a>
+        ${f.previewUrl ? `<a class="file-preview-btn" href="${esc(f.previewUrl)}" target="_blank" rel="noopener" title="在线预览 ${esc(f.name)}">预览</a>` : ''}
+      </span>`).join('')}</div>`;
   }
   function validateHomeworkFiles(files) {
     if (files.length > HW_MAX_FILES) return `最多上传 ${HW_MAX_FILES} 个附件`;
@@ -398,6 +402,12 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
         onDone();
       } catch (e) {
         toast(e.message, 'error');
+        const banner = button.closest('.signin-banner');
+        if (banner && e.data && e.data.anomaly === 'out_of_range') {
+          let tip = banner.querySelector('.signin-anomaly-tip');
+          if (!tip) { tip = document.createElement('div'); tip.className = 'signin-anomaly-tip'; banner.appendChild(tip); }
+          tip.innerHTML = `<b>定位异常提示</b><span>距签到点 ${Number(e.data.distanceM)} 米，允许 ${Number(e.data.radiusM)} 米（超出 ${Number(e.data.overRatio || 1).toFixed(1)} 倍）。请确认已到教室并开启高精度定位；系统仅记录距离，不声称绝对防止代签。</span>`;
+        }
         button.disabled = false;
         button.textContent = old;
       }
@@ -406,16 +416,47 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
 
   function bindGestureSignin(box, signinId, submitBtn, onDone) {
     let pts = [];
+    let challenge = null;
+    let challengeExp = 0;
+    let windowSec = 25;
     const hint = $(`#gesture-hint-${signinId}`);
+    if (state.gestureChallengeTimer) { clearInterval(state.gestureChallengeTimer); state.gestureChallengeTimer = null; }
+    const remain = () => Math.max(0, Math.ceil((challengeExp - Date.now()) / 1000));
     const paint = () => {
       box.innerHTML = gesturePadHtml(pts, { interactive: true });
-      if (hint) hint.textContent = pts.length ? `已连接 ${pts.length} 个点（至少 4 个）` : '请依次点击 3×3 点位，至少 4 个点';
-      submitBtn.disabled = pts.length < 4;
+      if (hint) {
+        const base = pts.length ? `已连接 ${pts.length} 个点（至少 4 个）` : '请依次点击 3×3 点位，至少 4 个点';
+        hint.textContent = challenge ? `${base} · 请在 ${remain()} 秒内完成` : `${base} · 正在领取短时验证…`;
+      }
+      submitBtn.disabled = pts.length < 4 || remain() <= 0;
+    };
+    const refreshChallenge = async () => {
+      const r = await api(`/api/student/signins/${signinId}/gesture-challenge`, { method: 'POST' });
+      if (r && r.already) { toast('你已签到过，无需重复签到', 'ok'); onDone(); return false; }
+      challenge = r && r.token ? r : null;
+      windowSec = Number(r && r.windowSec) || 25;
+      challengeExp = Date.now() + windowSec * 1000;
+      paint();
+      return !!challenge;
     };
     paint();
-    box.addEventListener('click', (ev) => {
+    refreshChallenge().catch((e) => { if (hint) hint.textContent = `验证领取失败：${e.message}`; });
+    if (state.gestureChallengeTimer) clearInterval(state.gestureChallengeTimer);
+    state.gestureChallengeTimer = setInterval(() => {
+      if (!document.body.contains(box)) { clearInterval(state.gestureChallengeTimer); state.gestureChallengeTimer = null; return; }
+      if (challenge && remain() <= 0) { submitBtn.disabled = true; if (hint) hint.textContent = '短时验证已过期，点任意位置或提交即可刷新验证'; }
+      else paint();
+    }, 1000);
+    box.addEventListener('click', async (ev) => {
       const cell = ev.target.closest('[data-gesture-dot]');
       if (!cell) return;
+      if (!challenge || remain() <= 0) {
+        pts = [];
+        const ok = await refreshChallenge().catch(() => false);
+        if (!ok) return;
+        toast(`已刷新手势验证，请在 ${windowSec} 秒内按顺序连接点位`, '');
+        return;
+      }
       const idx = Number(cell.dataset.gestureDot);
       if (pts.includes(idx)) return;
       pts.push(idx);
@@ -423,14 +464,23 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     });
     submitBtn.addEventListener('click', async () => {
       if (pts.length < 4) { toast('至少连接 4 个点', 'error'); return; }
+      if (!challenge || remain() <= 0) {
+        pts = [];
+        const ok = await refreshChallenge().catch(() => false);
+        paint();
+        if (ok) toast('手势验证已刷新，请重新连接点位', 'error');
+        return;
+      }
       submitBtn.disabled = true;
       try {
-        const r = await api(`/api/student/signins/${signinId}/checkin`, { method: 'POST', body: { gesture: pts } });
+        const r = await api(`/api/student/signins/${signinId}/checkin`, { method: 'POST', body: { gesture: pts, challengeToken: challenge.token } });
         toast(r.already ? '你已签到过，无需重复签到' : `手势签到成功：${r.title}`, 'ok');
+        if (state.gestureChallengeTimer) { clearInterval(state.gestureChallengeTimer); state.gestureChallengeTimer = null; }
         onDone();
       } catch (e) {
         toast(e.message, 'error');
         pts = [];
+        await refreshChallenge().catch(() => {});
         paint();
       }
     });
@@ -460,8 +510,21 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
       renderLogin();
       throw new Error('请先登录');
     }
-    if (!res.ok) throw new Error((data && data.error) || `请求失败（${res.status}）`);
+    if (!res.ok) { const err = new Error((data && data.error) || `请求失败（${res.status}）`); err.data = data; err.status = res.status; throw err; }
     return data;
+  }
+
+  async function apiUploadRetry(path, body, retries = 2) {
+    let lastErr = null;
+    for (let attempt = 0; attempt <= retries; attempt += 1) {
+      try { return await api(path, { method: 'POST', body }); } catch (e) {
+        lastErr = e;
+        const retryable = !e.status || e.status >= 500 || e.status === 429 || e.status === 408;
+        if (!retryable || attempt >= retries) throw e;
+        await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
+      }
+    }
+    throw lastErr;
   }
 
   function clearTimer() {
@@ -469,6 +532,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     if (state.timer) { clearInterval(state.timer); state.timer = null; }
     if (state.rushTimer) { clearInterval(state.rushTimer); state.rushTimer = null; }
     if (state.chatTimer) { clearInterval(state.chatTimer); state.chatTimer = null; }
+    if (state.gestureChallengeTimer) { clearInterval(state.gestureChallengeTimer); state.gestureChallengeTimer = null; }
     if (state.examGuard) { try { state.examGuard(); } catch { /* ignore */ } state.examGuard = null; }
   }
   function disposeCodeEditors(onlyDetached = false) {
@@ -651,24 +715,109 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     setTimeout(() => input.focus(), 30);
   }
 
+  function urlBase64ToUint8Array(base64String) {
+    const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+    const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+    const rawData = atob(base64);
+    const out = new Uint8Array(rawData.length);
+    for (let i = 0; i < rawData.length; i += 1) out[i] = rawData.charCodeAt(i);
+    return out;
+  }
+
   async function openNotifCenter() {
     if (state.modal) closeModal();
     const mask = document.createElement('div');
     mask.className = 'modal-mask';
-    mask.innerHTML = `<div class="modal" role="dialog" aria-modal="true"><div class="modal-head"><h3>通知中心</h3><button class="link-btn" data-close>关闭</button></div><div class="modal-body" id="notif-body"><div class="empty">加载中…</div></div><div class="modal-foot"><button class="btn" data-close>关闭</button><button class="btn primary" id="notif-read-all">全部标为已读</button></div></div>`;
+    mask.innerHTML = `<div class="modal notif-modal" role="dialog" aria-modal="true" aria-label="通知中心与浏览器推送"><div class="modal-head"><h3>通知中心</h3><button class="link-btn" data-close>关闭</button></div><div class="modal-body"><div id="notif-list"><div class="empty">加载中…</div></div><div id="notif-push-panel" class="notif-push-panel"></div></div><div class="modal-foot"><button class="btn" data-close>关闭</button><button class="btn primary" id="notif-read-all">全部标为已读</button></div></div>`;
     document.body.appendChild(mask); state.modal = mask;
     $$('[data-close]', mask).forEach((b) => b.addEventListener('click', closeModal));
-    const body = $('#notif-body', mask);
+    const listEl = $('#notif-list', mask);
+    const pushEl = $('#notif-push-panel', mask);
     const load = async () => {
       try {
         const r = await api('/api/notifications');
-        body.innerHTML = (r.items || []).length ? `<div class="notif-list">${r.items.map((n) => `<a class="notif-item ${n.read ? '' : 'unread'}" href="${esc(n.url || '#/')}" data-notif-link><span class="notif-type">${esc(n.type)}</span><div><b>${esc(n.title)}</b><p>${esc(n.body || '')}</p><span class="small muted">${fmtDateTime(n.time)}</span></div></a>`).join('')}</div>` : '<div class="empty"><div class="big empty-mark"></div>暂时没有新通知</div>';
-        $$('[data-notif-link]', body).forEach((a) => a.addEventListener('click', () => setTimeout(closeModal, 0)));
+        listEl.innerHTML = (r.items || []).length ? `<div class="notif-list">${r.items.map((n) => `<a class="notif-item ${n.read ? '' : 'unread'}" href="${esc(n.url || '#/')}" data-notif-link data-notif-key="${esc(n.id)}" data-notif-read="${n.read ? '1' : '0'}"><span class="notif-type">${esc(n.type)}</span><div><b>${esc(n.title)}</b><p>${esc(n.body || '')}</p><span class="small muted">${fmtDateTime(n.time)}</span></div>${n.read ? '' : '<span class="notif-unread-dot" aria-label="未读"></span>'}</a>`).join('')}</div>` : '<div class="empty"><div class="big empty-mark"></div>暂时没有新通知</div>';
+        $$('[data-notif-link]', listEl).forEach((a) => a.addEventListener('click', async () => {
+          if (a.dataset.notifRead !== '1') {
+            try { await api('/api/notifications/read', { method: 'POST', body: { key: a.dataset.notifKey } }); } catch { /* ignore */ }
+          }
+          setTimeout(() => { refreshNotifDot(); closeModal(); }, 0);
+        }));
         const dot = $('#notif-dot'); if (dot) dot.hidden = !r.unread;
-      } catch (e) { body.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+      } catch (e) { listEl.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+    };
+    const loadPush = async () => {
+      if (!pushEl) return;
+      let st;
+      try { st = await api('/api/push/status'); } catch (e) { pushEl.innerHTML = `<div class="small muted">推送状态读取失败：${esc(e.message)}</div>`; return; }
+      const supported = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+      const perm = supported ? Notification.permission : 'unsupported';
+      const hours = Array.from({ length: 24 }, (_, h) => `<option value="${h}">${String(h).padStart(2, '0')}:00</option>`).join('');
+      pushEl.innerHTML = `<div class="push-head"><div><b>浏览器推送（Web Push）</b><span class="small muted">待交作业、考试开始 / 截止、老师提醒、间隔复习到期</span></div><span class="tag ${st.subscribed > 0 ? 'green' : 'grey'}">${st.subscribed > 0 ? `已订阅 ${st.subscribed} 台设备` : '未订阅'}</span></div>
+        <div class="push-status small muted">${supported ? (perm === 'granted' ? '浏览器通知权限：已允许' : perm === 'denied' ? '浏览器通知权限：已拒绝（需在浏览器站点设置中重新允许）' : '浏览器通知权限：尚未授权（需 HTTPS 与浏览器授权；iOS 需先添加到主屏幕）') : '当前浏览器不支持 Web Push（iOS 请用 Safari「添加到主屏幕」后打开 PWA）'}</div>
+        <div class="push-actions">
+          <button type="button" class="btn small primary" id="push-enable-btn" ${!supported || perm === 'denied' ? 'disabled' : ''}>${st.subscribed > 0 ? '重新订阅' : '开启浏览器通知'}</button>
+          <button type="button" class="btn small" id="push-test-btn" ${st.subscribed > 0 ? '' : 'disabled'}>发送测试通知</button>
+          <button type="button" class="btn small" id="push-disable-btn" ${st.subscribed > 0 ? '' : 'disabled'}>关闭 / 退订</button>
+        </div>
+        <div class="push-prefs">
+          <div class="push-pref-toggles">
+            <label class="check-inline"><input type="checkbox" id="push-pref-enabled" ${st.prefs.pushEnabled ? 'checked' : ''} /> <span>接收推送</span></label>
+            <label class="check-inline"><input type="checkbox" id="push-pref-quiet" ${st.prefs.quietEnabled ? 'checked' : ''} /> <span>开启免打扰时段</span></label>
+          </div>
+          <div class="push-quiet-range">
+            <label>开始 <select class="input small" id="push-pref-start" aria-label="免打扰开始时间">${hours.replace(`value="${st.prefs.quietStart}"`, `value="${st.prefs.quietStart}" selected`)}</select></label>
+            <span class="push-range-sep">至</span>
+            <label>结束 <select class="input small" id="push-pref-end" aria-label="免打扰结束时间">${hours.replace(`value="${st.prefs.quietEnd}"`, `value="${st.prefs.quietEnd}" selected`)}</select></label>
+            <button type="button" class="btn small primary" id="push-pref-save">保存偏好</button>
+          </div>
+        </div>
+        <div class="small muted push-hint">免打扰时段只跳过定时推送；老师提醒与签到提醒按紧急通知规则处理。订阅信息只保存在本站数据库，密钥不入代码仓库。</div>`;
+      const enableBtn = $('#push-enable-btn', pushEl);
+      if (enableBtn) enableBtn.addEventListener('click', async () => {
+        enableBtn.disabled = true; enableBtn.textContent = '订阅中…';
+        try {
+          if (!supported) throw new Error('当前浏览器不支持 Web Push');
+          const permission = perm === 'granted' ? 'granted' : await Notification.requestPermission();
+          if (permission !== 'granted') throw new Error('未获得浏览器通知权限，请在浏览器设置中允许本站通知后重试');
+          const reg = await navigator.serviceWorker.ready;
+          const cfg = await api('/api/push/public-key');
+          if (!cfg || !cfg.publicKey) throw new Error('服务器尚未生成 VAPID 公钥');
+          const existing = await reg.pushManager.getSubscription();
+          const sub = existing || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlBase64ToUint8Array(cfg.publicKey) });
+          const r = await api('/api/push/subscribe', { method: 'POST', body: { subscription: sub.toJSON ? sub.toJSON() : sub } });
+          toast(`浏览器通知已开启（已订阅 ${r.subscribed} 台设备）`, 'ok');
+          await loadPush();
+        } catch (e) { toast(e.message || '开启推送失败', 'error'); await loadPush(); }
+      });
+      const disableBtn = $('#push-disable-btn', pushEl);
+      if (disableBtn) disableBtn.addEventListener('click', async () => {
+        disableBtn.disabled = true;
+        try {
+          let sub = null;
+          try { const reg = await navigator.serviceWorker.ready; sub = await reg.pushManager.getSubscription(); } catch { /* ignore */ }
+          await api('/api/push/unsubscribe', { method: 'POST', body: sub && sub.endpoint ? { endpoint: sub.endpoint } : {} });
+          if (sub && sub.unsubscribe) { try { await sub.unsubscribe(); } catch { /* ignore */ } }
+          toast('已关闭并退订浏览器推送', 'ok');
+          await loadPush();
+        } catch (e) { toast(e.message, 'error'); await loadPush(); }
+      });
+      const testBtn = $('#push-test-btn', pushEl);
+      if (testBtn) testBtn.addEventListener('click', async () => {
+        testBtn.disabled = true; testBtn.textContent = '发送中…';
+        try { const r = await api('/api/push/test', { method: 'POST' }); toast(r.result && r.result.sent ? '测试通知已发送到你的设备' : '测试通知已提交', 'ok'); } catch (e) { toast(e.message, 'error'); }
+        testBtn.disabled = false; testBtn.textContent = '发送测试通知';
+      });
+      const savePref = $('#push-pref-save', pushEl);
+      if (savePref) savePref.addEventListener('click', async () => {
+        try {
+          const r = await api('/api/push/prefs', { method: 'POST', body: { pushEnabled: $('#push-pref-enabled', pushEl).checked, quietEnabled: $('#push-pref-quiet', pushEl).checked, quietStart: Number($('#push-pref-start', pushEl).value), quietEnd: Number($('#push-pref-end', pushEl).value) } });
+          toast(`通知偏好已保存：${r.prefs.pushEnabled ? '接收推送' : '已关闭推送'}${r.prefs.quietEnabled ? `，免打扰 ${String(r.prefs.quietStart).padStart(2, '0')}:00–${String(r.prefs.quietEnd).padStart(2, '0')}:00` : '，不启用免打扰'}`, 'ok');
+        } catch (e) { toast(e.message, 'error'); }
+      });
     };
     $('#notif-read-all', mask).addEventListener('click', async () => { try { await api('/api/notifications/read-all', { method: 'POST' }); await load(); toast('已全部标为已读', 'ok'); } catch (e) { toast(e.message, 'error'); } });
-    await load();
+    await Promise.all([load(), loadPush()]);
   }
 
   async function refreshNotifDot() {
@@ -1415,6 +1564,18 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     const edges = nodes.slice(1).map((n, i) => [`l${i}`, n.id]);
     return { nodes, edges };
   }
+  function labsForAnyCourse(course, idx) {
+    if (course.id === 'deep-learning') return labsForLesson(idx);
+    return labsForMlCourse(course.id, idx);
+  }
+  function courseLabCards(course) {
+    if (course.id === 'deep-learning') return DL_LAB_GROUPS.flatMap((group, li) => group.map((lab) => ({ ...lab, li })));
+    const groups = ML_LAB_GROUPS[course.id] || {};
+    return Object.entries(groups).flatMap(([li, labs]) => labs.map((lab) => ({ ...lab, li: Number(li) })));
+  }
+  function courseLabCount(course) {
+    return course.id === 'deep-learning' ? DL_TOTAL_LABS : countMlLabs(course.id);
+  }
   function lessonNodeState(course, lessonIdx, rec) {
     const lesson = course.lessons[lessonIdx];
     const r = normalizeLearnRecord(rec);
@@ -1776,8 +1937,8 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
           <div class="obs-hero-copy">
             <div class="obs-eyebrow">学习不通 · 知识图谱课程中心</div>
             <h1>深度学习核心课<br><span>从感知机到 Transformer</span></h1>
-            <p class="obs-sub">沿着知识图谱学完 7 节核心课与 15 个知识点：从感知机、反向传播到 CNN、Transformer 与 PyTorch 实战。每节以 2D 可交互实验为主，配可运行代码、工具实战与即时自测；知识星图支持 2D 列表 / 3D 星盘切换，另配深度学习工具箱补齐环境、调试与部署工具，学完点亮你的星图。</p>
-            <div class="obs-hero-meta"><span>7 节核心课</span><b>·</b><span>15 个知识点</span><b>·</b><span>${DL_TOTAL_LABS} 个交互实验</span><b>·</b><span>4 个工具箱工具</span></div>
+            <p class="obs-sub">以深度学习 7 节核心课、15 个知识点为主线：从感知机、反向传播到 CNN、Transformer 与 PyTorch 实战；再沿《机器学习基础》《数据科学实战》两门各 7 节的 2D 互动课，把线性回归、K-Means、数据清洗与 A/B 检验真正动手做一遍。每节配可交互实验、可运行代码与即时自测；知识星图支持 2D 列表 / 3D 星盘切换，学完点亮你的星图。</p>
+            <div class="obs-hero-meta"><span>6 门原创课程</span><b>·</b><span>${totalLessons} 节</span><b>·</b><span>${DL_TOTAL_LABS + countMlLabs('ml-basics') + countMlLabs('data-science')} 个 2D 交互实验</span><b>·</b><span>4 个工具箱工具</span></div>
             <div class="obs-hero-actions">
               <a class="obs-btn primary lg" href="#/learn/${deep.id}">进入知识星图 →</a>
               <a class="obs-btn ghost lg" href="#/learn/${deep.id}/0">开始第 1 课 →</a>
@@ -1828,7 +1989,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
                   <span class="obs-course-orb tone-${ci % 3}"><i></i></span>
                   <span class="obs-course-main">
                     <b>${esc(c.title)}${c.featured ? '<em>核心课程</em>' : ''}</b>
-                    <small>${c.graph ? `7 节 · ${c.graph.nodes.length} 个知识点 · 7 个交互可视化 · ${c.graph.edges.length} 条知识连线` : `${esc(c.tag)} · ${c.lessons.length} 节 · 约 ${c.minutes} 分钟`}</small>
+                    <small>${c.graph ? `${c.lessons.length} 节 · ${c.graph.nodes.length} 个知识点 · ${courseLabCount(c)} 个交互可视化 · ${c.graph.edges.length} 条知识连线` : `${esc(c.tag)} · ${c.lessons.length} 节 · 约 ${c.minutes} 分钟`}</small>
                     <span class="obs-course-progress"><span class="bar"><i style="width:${pct}%"></i></span><em>${done} / ${c.lessons.length} 节</em></span>
                   </span>
                   <span class="obs-course-go">${done ? '继续 →' : '开始 →'}</span>
@@ -1899,7 +2060,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
             <div class="obs-eyebrow">${esc(course.tag)} · ${esc(course.level)} · 约 ${course.minutes} 分钟</div>
             <h1>${esc(course.title)}</h1>
             <p class="obs-sub">${esc(course.subtitle)}</p>
-            ${course.id === 'deep-learning' ? `<div class="obs-hero-meta obs-course-meta"><span>7 节核心课</span><b>·</b><span>15 个知识点</span><b>·</b><span>${DL_TOTAL_LABS} 个交互可视化</span><b>·</b><span>4 个工具箱工具</span></div>` : ''}
+            ${course.id === 'deep-learning' ? `<div class="obs-hero-meta obs-course-meta"><span>7 节核心课</span><b>·</b><span>15 个知识点</span><b>·</b><span>${DL_TOTAL_LABS} 个交互可视化</span><b>·</b><span>4 个工具箱工具</span></div>` : (course.graph ? `<div class="obs-hero-meta obs-course-meta"><span>${course.lessons.length} 节互动课</span><b>·</b><span>${graph.nodes.length} 个知识点</span><b>·</b><span>${courseLabCount(course)} 个交互可视化</span></div>` : '')}
           </div>
           <div class="obs-course-actions">
             <a class="obs-btn primary" id="learn-continue-btn" href="#/learn/${course.id}/${startIdx}">${done.length ? '继续学习 →' : '从第一课开始 →'}</a>
@@ -1937,21 +2098,21 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
           <label class="star-search"><input type="search" data-star-search placeholder="搜索知识点并聚焦" aria-label="搜索知识点并聚焦" /></label>
         </div>
         <p class="star-hint">拖动旋转 · 滚轮 / 双指缩放 · 点击节点查看知识点 · 共 ${graph.nodes.length} 个知识点 / ${(graph.edges || []).length} 条先修关联</p>` : ''}
-        ${course.id === 'deep-learning' ? `<section class="obs-viz-strip-section" id="learn-viz-strip">
+        ${courseLabCards(course).length ? `<section class="obs-viz-strip-section" id="learn-viz-strip">
           <div class="obs-section-head">
-            <div><div class="obs-eyebrow">交互可视化实验室</div><h2>${DL_TOTAL_LABS} 个可以动手拖的 2D 实验</h2></div>
+            <div><div class="obs-eyebrow">交互可视化实验室</div><h2>${courseLabCount(course)} 个可以动手拖的 2D 实验</h2></div>
             <span class="obs-count">每节课内嵌 · 点卡片直达对应课时</span>
           </div>
           <div class="obs-viz-strip">
-            ${DL_LAB_GROUPS.flatMap((group, li) => group.map((lab) => ({ ...lab, li }))).map((lab, i) => `<a class="obs-viz-card obs-glass" href="#/learn/deep-learning/${lab.li}">
+            ${courseLabCards(course).map((lab, i) => `<a class="obs-viz-card obs-glass" href="#/learn/${course.id}/${lab.li}">
               <span class="obs-viz-num">${String(i + 1).padStart(2, '0')}</span>
               <b>${esc(lab.title)}</b>
               <small>${esc(lab.short)}</small>
               <em>第 ${lab.li + 1} 课 · 去实验室 →</em>
             </a>`).join('')}
           </div>
-        </section>
-        <section class="obs-toolbox-card obs-glass" id="learn-toolbox-card" aria-label="深度学习工具箱">
+        </section>` : ''}
+        ${course.id === 'deep-learning' ? `<section class="obs-toolbox-card obs-glass" id="learn-toolbox-card" aria-label="深度学习工具箱">
           <div class="obs-toolbox-copy">
             <div class="obs-eyebrow">课程配套工具箱</div>
             <h2>把环境、调试和部署工具一次补齐</h2>
@@ -1968,7 +2129,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
           <div class="obs-lesson-list">
             ${course.lessons.map((l, i) => `<a class="obs-lesson-row${doneSet.has(i) ? ' done' : ''}" href="#/learn/${course.id}/${i}">
               <span class="obs-lesson-num">${doneSet.has(i) ? '✓' : pad(i + 1)}</span>
-              <span class="obs-lesson-main"><b>第 ${i + 1} 课 · ${esc(l.title)}${course.id === 'deep-learning' && DL_LABS[i] ? '<em class="obs-lab-tag">交互实验</em>' : ''}</b><small>${esc(l.intro)}</small></span>
+              <span class="obs-lesson-main"><b>第 ${i + 1} 课 · ${esc(l.title)}${labsForAnyCourse(course, i).length ? '<em class="obs-lab-tag">交互实验</em>' : ''}</b><small>${esc(l.intro)}</small></span>
               <span class="obs-lesson-meta">${l.minutes} 分钟${doneSet.has(i) ? ' · 已学完' : ''} <i>→</i></span>
             </a>`).join('')}
           </div>
@@ -2030,6 +2191,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     const lesson = course.lessons[idx];
     if (!lesson) return renderLearnCourse(course);
     disposeDeepViz();
+    disposeMlViz();
     disposeDeepToolbox();
     setObsTheme(true);
     markLessonVisited(course.id, idx);
@@ -2039,7 +2201,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     const prevIdx = idx > 0 ? idx - 1 : null;
     const nextIdx = idx < course.lessons.length - 1 ? idx + 1 : null;
     const pct = Math.round((done.length / course.lessons.length) * 100);
-    const lessonLabs = course.id === 'deep-learning' ? labsForLesson(idx) : [];
+    const lessonLabs = labsForAnyCourse(course, idx);
     const activeLab = lessonLabs.find((l) => l.key === state.dlLabKey) || lessonLabs[0] || null;
     appEl.innerHTML = `
       ${learnHeader()}
@@ -2188,10 +2350,14 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
       if (titleEl) titleEl.textContent = lab.title;
       if (hintEl) hintEl.textContent = lab.hint;
       $$('.dl-lab-tab', appEl).forEach((b) => { const on2 = b.dataset.dlLab === lab.key; b.classList.toggle('active', on2); b.setAttribute('aria-selected', on2 ? 'true' : 'false'); });
-      state.deepViz = mountDeepLearningViz(vizSlot, idx, lab.key);
+      state.deepViz = course.id === 'deep-learning'
+        ? mountDeepLearningViz(vizSlot, idx, lab.key)
+        : mountMlViz(vizSlot, course.id, idx, lab.key);
     };
     if (vizSlot) {
-      state.deepViz = mountDeepLearningViz(vizSlot, idx, activeLab ? activeLab.key : null);
+      state.deepViz = course.id === 'deep-learning'
+        ? mountDeepLearningViz(vizSlot, idx, activeLab ? activeLab.key : null)
+        : mountMlViz(vizSlot, course.id, idx, activeLab ? activeLab.key : null);
       $$('.dl-lab-tab', appEl).forEach((btn) => btn.addEventListener('click', () => {
         state.dlLabKey = btn.dataset.dlLab;
         mountLessonLab(state.dlLabKey);
@@ -2289,6 +2455,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
   }
   function renderLearnToolbox(course) {
     disposeDeepViz();
+    disposeMlViz();
     disposeTutor3d();
     disposeDeepToolbox();
     setObsTheme(true);
@@ -2319,6 +2486,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
       window.scrollTo(0, 0);
     }
     disposeDeepViz();
+    disposeMlViz();
     disposeDeepToolbox();
     if (!courseId) { renderLearnHome(); return; }
     const course = BUILTIN_COURSES.find((c) => c.id === courseId);
@@ -3280,7 +3448,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
               <div class="gesture-side">
                 <div class="small muted" id="gesture-hint-${s.id}">请依次点击 3×3 点位，至少 4 个点</div>
                 <button type="button" class="btn warm" id="gesture-submit-${s.id}" disabled>完成手势签到</button>
-                <span class="small muted">手势不显示在手机上，请对照老师投屏或教师端画面绘制；点错可刷新页面重来。</span>
+                <span class="small muted">手势不显示在手机上，请对照老师投屏或教师端画面绘制；每次验证 25 秒内有效，点错可刷新页面重来。</span>
               </div>
             </div>
           </div>` : ''}
@@ -4369,7 +4537,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
       btn.disabled = true;
       try {
         const body = files.length ? hwFormData({ content }, files) : { content };
-        const r = await api(`/api/student/homeworks/${id}/submit`, { method: 'POST', body });
+        const r = files.length ? await apiUploadRetry(`/api/student/homeworks/${id}/submit`, body) : await api(`/api/student/homeworks/${id}/submit`, { method: 'POST', body });
         const n = (r.attachments || []).length;
         toast((r.resubmit ? '已重新提交作业' : '作业提交成功') + (n ? `（含 ${n} 个附件）` : ''), 'ok');
         renderStudentHomework(id);
@@ -4413,7 +4581,8 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     };
     const questionHtml = questions.map((q, i) => {
       const type = q.type || 'single';
-      const chosen = reviewing && myAnswers ? myAnswers[i] : null;
+      const qi = q.index != null ? q.index : i;
+      const chosen = reviewing && myAnswers ? myAnswers[qi] : null;
       const chosenSet = new Set(normArr(chosen));
       const correctSet = new Set(normArr(q.answer));
       const isRight = ansEq(q, chosen);
@@ -4423,7 +4592,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
             <div class="quiz-text-row"><span>你的答案</span><b class="${isRight ? 'ok' : 'bad'}">${chosen == null || String(chosen).trim() === '' ? '未作答' : esc(String(chosen))}</b></div>
             <div class="quiz-text-row"><span>正确答案</span><b>${esc(questionAnswerText(q))}</b></div>
           </div>` : `
-          <input class="input quiz-text-input" type="text" name="q${i}" ${type === 'calc' ? 'inputmode="decimal"' : ''} maxlength="${type === 'calc' ? '40' : '120'}" placeholder="${type === 'calc' ? '填写数值，例如 3.14' : '填写你的答案'}" autocomplete="off" />
+          <input class="input quiz-text-input" type="text" name="q${qi}" ${type === 'calc' ? 'inputmode="decimal"' : ''} maxlength="${type === 'calc' ? '40' : '120'}" placeholder="${type === 'calc' ? '填写数值，例如 3.14' : '填写你的答案'}" autocomplete="off" />
           <div class="quiz-text-hint">${type === 'calc' ? `计算题：填写数值，允许误差 ±${Number(q.tolerance == null ? 0.01 : q.tolerance)}` : '填空题：忽略大小写与多余空格，命中任意一个可接受答案即可得分'}</div>`;
         const analysis = reviewing && q.analysis ? `<div class="q-analysis"><b>解析</b><span>${esc(q.analysis)}</span></div>` : '';
         return `<div class="q-card ${reviewing ? (isRight ? 'right' : 'wrong') : ''}">
@@ -4443,7 +4612,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
           </div>`;
         }
         return `<label class="q-opt">
-          <input type="${inputType}" name="q${i}" value="${oi}" />
+          <input type="${inputType}" name="q${qi}" value="${oi}" />
           <span class="letter">${LETTERS[oi] || oi + 1}</span><span class="grow">${esc(opt)}</span>
         </label>`;
       }).join('');
@@ -4458,7 +4627,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
 
     const ruleText = quiz.maxAttempts === 1 ? '仅可作答 1 次' : quiz.maxAttempts === 0 ? '不限作答次数，取最高分' : `最多作答 ${quiz.maxAttempts} 次，取最高分`;
     const usedText = my ? (my.maxAttempts === 0 ? `已作答 ${my.attemptsUsed} 次（不限次数）` : `已作答 ${my.attemptsUsed} / ${my.maxAttempts} 次`) : '';
-    const subtitle = `${esc(quiz.courseTitle || '未关联课程')} · 共 ${questions.length} 道题 · 及格线 ${quiz.passScore} 分 · ${ruleText}${quiz.shuffleOptions ? ' · 选项乱序' : ''}${my ? ` · ${usedText}` : quiz.status === 'open' ? '' : ' · 测验已结束'}`;
+    const subtitle = `${esc(quiz.courseTitle || '未关联课程')} · 共 ${questions.length} 道题 · 及格线 ${quiz.passScore} 分 · ${ruleText}${quiz.shuffleOptions ? ' · 选项乱序' : ''}${quiz.shuffleQuestions ? ' · 题序乱序' : ''}${my ? ` · ${usedText}` : quiz.status === 'open' ? '' : ' · 测验已结束'}`;
     const summaryHtml = my ? `
       <div class="quiz-result ${my.passed ? 'pass' : 'fail'}">
         <div class="big-score">${my.score}<small>分</small></div>
@@ -4518,22 +4687,23 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     const form = $('#quiz-form');
     if (form) form.addEventListener('submit', async (ev) => {
       ev.preventDefault();
-      const answers = [];
+      const answers = new Array(questions.length).fill(null);
       for (let i = 0; i < questions.length; i++) {
         const qq = questions[i];
+        const qi = qq.index != null ? qq.index : i;
         if (qq.type === 'fill' || qq.type === 'calc') {
-          const input = form.querySelector(`input[name="q${i}"]`);
+          const input = form.querySelector(`input[name="q${qi}"]`);
           const val = String(input && input.value || '').trim();
           if (!val) { toast(`请先完成第 ${i + 1} 题`, 'error'); if (input) input.focus(); return; }
-          answers.push(val);
+          answers[qi] = val;
         } else if (qq.type === 'multiple') {
-          const sels = $$(`input[name="q${i}"]:checked`, form);
+          const sels = $$(`input[name="q${qi}"]:checked`, form);
           if (!sels.length) { toast(`请先完成第 ${i + 1} 题（多选题至少选择 1 项）`, 'error'); return; }
-          answers.push(sels.map((el) => Number(el.value)));
+          answers[qi] = sels.map((el) => Number(el.value));
         } else {
-          const sel = form.querySelector(`input[name="q${i}"]:checked`);
+          const sel = form.querySelector(`input[name="q${qi}"]:checked`);
           if (!sel) { toast(`请先完成第 ${i + 1} 题`, 'error'); return; }
-          answers.push(Number(sel.value));
+          answers[qi] = Number(sel.value);
         }
       }
       const btn = form.querySelector('button[type=submit]');
@@ -5365,6 +5535,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     clearTimer();
     disposeTutor3d();
     disposeDeepViz();
+    disposeMlViz();
     disposeDeepToolbox();
     setObsTheme(true);
     window.scrollTo(0, 0);
@@ -5859,6 +6030,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
               <option value="0">不限次数（取最高）</option>
             </select>
             <label class="check-inline"><input type="checkbox" id="quiz-shuffle-options" /> <span>选项乱序</span></label>
+            <label class="check-inline"><input type="checkbox" id="quiz-shuffle-questions" /> <span>题序乱序（按学员/按次）</span></label>
             <span class="small muted" style="margin-left:auto">发布后自动生成任务点「测验及格：标题」</span>
           </div>
           <div class="seg-tabs" role="tablist" aria-label="出题方式">
@@ -6010,6 +6182,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
         passScore: Number($('#quiz-pass', mask).value),
         maxAttempts: Number($('#quiz-max-attempts', mask).value),
         shuffleOptions: $('#quiz-shuffle-options', mask).checked,
+        shuffleQuestions: $('#quiz-shuffle-questions', mask).checked,
       };
       let drawn = 0;
       if (builderMode === 'bank') {
@@ -7950,6 +8123,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
                     <div id="signin-gesture-pad"></div>
                     <div class="gesture-side">
                       <div class="small muted" id="signin-gesture-hint">已连接 0 个点（至少 4 个）</div>
+                      <button type="button" class="btn small" id="signin-gesture-random">随机点序</button>
                       <button type="button" class="btn small" id="signin-gesture-reset">重绘</button>
                     </div>
                   </div>
@@ -8214,7 +8388,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
         fd.append('file', file);
         const titleInput = $('#resource-title');
         if (titleInput && titleInput.value.trim()) fd.append('title', titleInput.value.trim());
-        const ur = await api(`/api/teacher/classes/${id}/resources`, { method: 'POST', body: fd });
+        const ur = await apiUploadRetry(`/api/teacher/classes/${id}/resources`, fd);
         const ix = ur && ur.index;
         toast(ix && ix.ok ? `课程资料已上传，并已抽取 ${ix.chars} 字供 AI 检索` : `课程资料已上传${ix && ix.error ? `；未建立检索索引：${ix.error}` : ''}`, ix && ix.ok ? 'ok' : '');
         renderTeacherClass(id);
@@ -8584,6 +8758,15 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
         });
         const resetBtn = $('#signin-gesture-reset');
         if (resetBtn) resetBtn.addEventListener('click', () => { state.gestureDraft = []; paintGesture(); });
+        const randomBtn = $('#signin-gesture-random');
+        if (randomBtn) randomBtn.addEventListener('click', () => {
+          const pool = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+          for (let i = pool.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
+          const len = 4 + Math.floor(Math.random() * 3);
+          state.gestureDraft = pool.slice(0, len);
+          paintGesture();
+          toast('已随机生成点序，请照此手势投屏给学员（学员需在 25 秒内完成）', 'ok');
+        });
       }
       const locateBtn = $('#signin-locate-btn');
       if (locateBtn) locateBtn.addEventListener('click', async () => {
@@ -10143,6 +10326,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     disposeCodeEditors(false);
     disposeAnalysisCharts();
     disposeDeepViz();
+    disposeMlViz();
     disposeDeepToolbox();
     disposeTutor3d();
     setObsTheme(false);
@@ -10216,7 +10400,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     }
     checkAppUpdate();
     if ('serviceWorker' in navigator && window.isSecureContext) {
-      navigator.serviceWorker.register('/sw.js').catch(() => {});
+      navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).then((reg) => { document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); }); }).catch(() => {});
     }
   })();
 })();

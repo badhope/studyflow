@@ -287,7 +287,7 @@ function composeKnowledgeTracing(input = {}) {
   const avgMastery = practiced.length ? Math.round(practiced.reduce((s, x) => s + x.predictedMastery, 0) / practiced.length) : 0;
   const evaluation = evaluateTemporal(input.samples);
   return {
-    version: 'v1.0.0',
+    version: 'v1.1.0',
     model: 'BKT-Lite + Logistic-KT（贝叶斯 + 多特征联合）',
     generatedAt: now.toISOString(),
     params: { ...params },

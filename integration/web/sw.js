@@ -1,9 +1,9 @@
-/* 学习不通 StudyFlow · PWA Service Worker（v1.0.0）
+/* 学习不通 StudyFlow · PWA Service Worker（v1.1.0）
    仅缓存同源静态资源；/api/ 一律直连网络，不缓存登录态与学情数据。 */
-const CACHE = 'studyflow-v1.0.0-1';
+const CACHE = 'studyflow-v1.1.0-1';
 const PRECACHE = [
   '/index.html', '/app.css', '/app.js', '/rand.js', '/builtin-courses.js', '/dl-viz.js', '/dl-extra-labs.js', '/glossary.js', '/dl-attention.js',
-  '/tutor-3d.js', '/tutor-3d-models.js', '/dl-toolbox.js', '/dl-cnn.js', '/charts.js', '/notebook-lab.js', '/notebook-format.js', '/classroom-extras.js', '/manifest.webmanifest',
+  '/tutor-3d.js', '/tutor-3d-models.js', '/dl-toolbox.js', '/arch-estimator.js', '/ml-labs.js', '/dl-cnn.js', '/charts.js', '/notebook-lab.js', '/notebook-format.js', '/classroom-extras.js', '/manifest.webmanifest',
   '/vendor/marked.umd.js', '/vendor/purify.min.js', '/vendor/dayjs.min.js', '/vendor/flv.min.js',
   '/vendor/dayjs.utc.js', '/vendor/hls.min.js', '/vendor/three.module.min.js',
   '/vendor/three-orbit-controls.js', '/vendor/seedrandom.min.js', '/vendor/escape-html.esm.js',
@@ -51,6 +51,37 @@ self.addEventListener('activate', (event) => {
     caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
+});
+
+self.addEventListener('push', (event) => {
+  let data = {};
+  try { data = event.data ? event.data.json() : {}; } catch { data = { title: '学习不通', body: event.data ? String(event.data.text()).slice(0, 180) : '' }; }
+  const title = data.title || '学习不通';
+  const url = data.url || '#/';
+  const options = {
+    body: data.body || '',
+    icon: '/icons/icon-192.png',
+    badge: '/icons/icon-192.png',
+    tag: data.tag || 'sf-notify',
+    renotify: true,
+    data: { url },
+  };
+  event.waitUntil(self.registration.showNotification(title, options));
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const target = event.notification.data && event.notification.data.url ? event.notification.data.url : '#/';
+  const targetUrl = new URL(target, self.location.origin).href;
+  event.waitUntil(clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
+    for (const c of list) {
+      if (c.url && new URL(c.url).origin === self.location.origin && 'focus' in c) {
+        if ('navigate' in c) { return c.navigate(targetUrl).then(() => c.focus()).catch(() => c.focus()); }
+        return c.focus();
+      }
+    }
+    return clients.openWindow(targetUrl);
+  }));
 });
 
 self.addEventListener('fetch', (event) => {

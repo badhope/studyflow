@@ -37,7 +37,7 @@
 
 ## 3. 明确不引入 / 暂缓
 
-- **ClamAV**：生产容器未安装病毒库守护进程，当前附件采用 EICAR 测试特征 + 可执行文件魔数（MZ/ELF）基础扫描；如后续需要强查毒，可接 ClamAV REST 服务，不手写扫描器。
-- **Web Push（web-push）**：当前通知中心采用站内聚合 + 轮询未读红点；真实 Web Push 需要 VAPID 密钥与 Service Worker push 订阅管理，列为后续增强项。
-- **对象存储迁移**：作业附件仍落盘到挂载卷 `/data/uploads`，新增班级配额（默认 500MB，`CLASS_STORAGE_QUOTA_MB`）与 kkFileView 在线预览；迁移 RustFS 需要统一改造历史文件与下载鉴权，暂缓，不影响现有功能。
-- **bubblewrap 强隔离**：生产容器未授权 user namespace，代码沙箱实际运行在 `prlimit` 模式（CPU/内存/进程数/输出限制 + 临时目录）；`/api/health` 如实返回 `codeSandboxIsolation`，不假装强隔离。
+- **ClamAV（可选）**：v1.1.0 已内置 clamd `INSTREAM` 客户端（`CLAMAV_HOST` / `CLAMAV_PORT` / `CLAMAV_REQUIRED`），生产默认未部署守护进程，仍以启发式扫描（EICAR / MZ / ELF / 危险扩展名）为主；需要强查毒时只需侧车部署 ClamAV 并设置 `CLAMAV_HOST`，不手写病毒引擎。
+- **Web Push（v1.1.0 已引入）**：`web-push` + 自建 VAPID 密钥；iOS 需要 ≥16.4 且用户「添加到主屏幕」后才支持 Web Push，桌面 / 安卓 Chrome 可用；浏览器未授权时不打扰。
+- **对象存储（v1.1.0 已接入）**：附件优先写 RustFS/S3，`FILE_STORAGE_DRIVER=s3`；本地卷保留作回退与迁移前副本；历史文件用 `scripts/migrate-files-to-s3.js` 迁移并 `--verify`，可 `--rollback`。
+- **bubblewrap / nsjail**：生产 bwrap 在容器内因挂载传播权限失败，已改用 util-linux `unshare` + `setpriv` + `prlimit`（compose `security_opt: seccomp:unconfined`）；若宿主不允许该选项，可关闭 `CODE_SANDBOX_REQUIRE_ISOLATION` 退回 prlimit 模式并在 `/api/health` 如实显示。

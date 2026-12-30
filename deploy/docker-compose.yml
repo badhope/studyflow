@@ -160,6 +160,11 @@ services:
       dockerfile: server/Dockerfile
     image: ${INTEGRATION_IMAGE:-integration-hub:local}
     restart: unless-stopped
+    # v1.1.0 代码沙箱强隔离：需要 unshare 创建 user/pid/net/ipc/uts 命名空间，默认 Docker seccomp 会拦截 unshare；
+    # 沙箱内部再用 setpriv 映射为容器内 nobody(uid 1) + prlimit，见 scripts/sandbox-security-check.js。
+    # 若宿主策略不允许 seccomp:unconfined，可删除这两行并设 CODE_SANDBOX_REQUIRE_ISOLATION=0（会退回 prlimit 模式，安全性降低）。
+    security_opt:
+      - seccomp:unconfined
     environment:
       TZ: ${TZ:-Asia/Shanghai}
       PORT: 9705
@@ -169,8 +174,24 @@ services:
       DB_USER: root
       DB_PASS: ${MYSQL_ROOT_PASSWORD}
       PLAYEDU_API: http://playedu:9898
-      S3_PUBLIC_ENDPOINT: http://s3:9000
+      S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-http://s3:9000}
+      S3_ENDPOINT: ${S3_ENDPOINT_INTERNAL:-http://s3:9000}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-}
       S3_BUCKET: ${S3_BUCKET:-playedu}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_FORCE_PATH_STYLE: "1"
+      S3_FILE_PREFIX: ${S3_FILE_PREFIX:-studyflow/files}
+      FILE_STORAGE_DRIVER: ${FILE_STORAGE_DRIVER:-s3}
+      UPLOAD_RATE_LIMIT_PER_MIN: ${UPLOAD_RATE_LIMIT_PER_MIN:-20}
+      CLASS_STORAGE_QUOTA_MB: ${CLASS_STORAGE_QUOTA_MB:-500}
+      CODE_SANDBOX_USE_NAMESPACES: "1"
+      CODE_SANDBOX_REQUIRE_ISOLATION: ${CODE_SANDBOX_REQUIRE_ISOLATION:-1}
+      CODE_SANDBOX_TOTAL_MAX_MS: ${CODE_SANDBOX_TOTAL_MAX_MS:-30000}
+      GESTURE_WINDOW_SEC: ${GESTURE_WINDOW_SEC:-25}
+      PUSH_SCHEDULER: ${PUSH_SCHEDULER:-1}
+      PUSH_SCHEDULER_INTERVAL_MS: ${PUSH_SCHEDULER_INTERVAL_MS:-600000}
+      VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:studyflow@badhope.top}
       SESSION_SECRET: ${INTEGRATION_SESSION_SECRET:?set INTEGRATION_SESSION_SECRET in deploy/.env}
       PLAYEDU_PC_URL: ${PUBLIC_PC_URL:-http://study.localhost:8088}
       PLAYEDU_ADMIN_URL: ${PUBLIC_ADMIN_URL:-http://admin.study.localhost:8088}
