@@ -206,6 +206,15 @@ services:
       SRS_HTTP_PUBLIC_URL: ${PUBLIC_SRS_URL:-https://srs.study.badhope.top}
       SRS_RTMP_PUBLIC_URL: ${SRS_PUBLIC_RTMP_URL:-rtmp://127.0.0.1:1935/live}
       UPLOAD_DIR: /data/uploads
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-465}
+      SMTP_SECURE: ${SMTP_SECURE:-1}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      CLAMAV_HOST: ${CLAMAV_HOST:-}
+      CLAMAV_PORT: ${CLAMAV_PORT:-3310}
+      CLAMAV_REQUIRED: ${CLAMAV_REQUIRED:-0}
     volumes:
       - integration-uploads:/data/uploads
     ports:
@@ -322,6 +331,19 @@ services:
       - kkfileview
     logging: *default-logging
 
+
+  # v1.2.0 可选病毒扫描服务：docker compose --profile core --profile clamav up -d clamav
+  clamav:
+    profiles: ["clamav"]
+    image: clamav/clamav:stable
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      CLAMAV_NO_MITM: "true"
+    volumes:
+      - clamav-db:/var/lib/clamav
+    logging: *default-logging
+
 volumes:
   mysql-data:
   s3-data:
@@ -329,3 +351,4 @@ volumes:
   surveyking-files:
   surveyking-logs:
   integration-uploads:
+  clamav-db:

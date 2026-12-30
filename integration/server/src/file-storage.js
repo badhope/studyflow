@@ -102,12 +102,14 @@ async function putFileObject(storageName, buffer, mimeType = 'application/octet-
   throw err;
 }
 
-async function getFileObject(storageName, storageKey = null) {
+async function getFileObject(storageName, storageKey = null, opts = {}) {
   const c = storageConfig();
   if (c.driver !== 's3') throw new Error('当前存储驱动不是 s3');
   const key = storageKey || fileKey(storageName);
   try {
-    const out = await getClient().send(new GetObjectCommand({ Bucket: c.bucket, Key: key }));
+    const params = { Bucket: c.bucket, Key: key };
+    if (opts && opts.range) params.Range = opts.range;
+    const out = await getClient().send(new GetObjectCommand(params));
     return out;
   } catch (e) {
     const status = Number(e && e.$metadata && e.$metadata.httpStatusCode) || 0;

@@ -125,7 +125,7 @@ function composeMasteryPath(input = {}) {
     .map((x) => ({ id: x.id, name: x.name, mastery: x.mastery, reviewDueAt: x.reviewDueAt, due: x.reviewDue }));
 
   return {
-    version: 'v1.1.0',
+    version: 'v1.2.0',
     generatedAt: now.toISOString(),
     courseId: snapshot.courseId || 'deep-learning',
     courseTitle: snapshot.courseTitle || '深度学习核心课',

@@ -10,6 +10,7 @@ import { mountStudentAnalysisCharts, mountTeacherAnalysisCharts, disposeAnalysis
 import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
 import { mountNotebookLab } from './notebook-lab.js';
 import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras.js';
+import { initV12 } from './v12.js';
 (() => {
   'use strict';
   if (window.dayjs && window.dayjs_plugin_utc) window.dayjs.extend(window.dayjs_plugin_utc);
@@ -20,12 +21,14 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
   // 扫码签到：/?signin=CODE 进入时记下签到码，登录后自动签到
   const bootParams = new URLSearchParams(location.search);
   const scannedSignin = (bootParams.get('signin') || '').trim().toUpperCase() || null;
+  const scannedQrToken = (bootParams.get('qrToken') || '').trim() || '';
+  let v12 = null;
   if (bootParams.has('signin')) {
     bootParams.delete('signin');
     const qs = bootParams.toString();
     history.replaceState(null, '', location.pathname + (qs ? `?${qs}` : '') + location.hash);
   }
-  const state = { me: null, links: null, timer: null, rushTimer: null, chatTimer: null, pickResult: null, modal: null, gestureDraft: [], pendingSignin: scannedSignin, learnHydratedFor: '', analysisClassId: null, codeEditors: [] };
+  const state = { me: null, links: null, timer: null, rushTimer: null, chatTimer: null, pickResult: null, modal: null, gestureDraft: [], pendingSignin: scannedSignin ? { code: scannedSignin, qrToken: scannedQrToken } : null, learnHydratedFor: '', analysisClassId: null, codeEditors: [] };
   const PUBLIC_LINK_BASE_FOR_UI = `${location.origin}/#/live/`;
   const TYPE_LABEL = Object.freeze({ single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', calc: '计算题', code: '编程题', subjective: '简答题' });
   const LETTERS = Object.freeze(['A', 'B', 'C', 'D', 'E', 'F']);
@@ -528,6 +531,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
   }
 
   function clearTimer() {
+    try { if (v12) v12.dispose(); } catch { /* ignore */ }
     try { disposeClassroomExtras(); } catch { /* ignore */ }
     if (state.timer) { clearInterval(state.timer); state.timer = null; }
     if (state.rushTimer) { clearInterval(state.rushTimer); state.rushTimer = null; }
@@ -886,6 +890,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     if (brand) brand.addEventListener('click', () => { location.hash = state.me.role === 'teacher' ? '#/teacher' : '#/student'; });
     const themeBtn = $('#obs-theme-toggle');
     if (themeBtn) themeBtn.addEventListener('click', toggleObsTheme);
+    if (v12) v12.enhanceTopbar();
     const out = $('#logout-btn');
     if (out) out.addEventListener('click', async () => {
       try { await api('/api/auth/logout', { method: 'POST' }); } catch { /* ignore */ }
@@ -2402,12 +2407,14 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
           done2 = true; solved += 1;
           if (hintBtn) hintBtn.disabled = true;
           setLessonQuiz(course.id, idx, solved, lesson.quiz.length);
+          if (v12) v12.quizEvent(course, idx, qi, [oi], true);
           opts.forEach((b, bi) => { b.disabled = true; if (bi === q.answer) b.classList.add('correct'); });
           explain.hidden = false;
           explain.className = 'learn-quiz-explain correct';
           explain.innerHTML = `<b>答对了。</b>${esc(q.explain)}${wrongTries ? `<span class="learn-quiz-retry">你排除了 ${wrongTries} 个错误选项，再自己选出正确答案，这一步记入学习分析。</span>` : ''}`;
           if (stEl) stEl.textContent = `已答对 ${solved} / ${lesson.quiz.length} · 已记入学习分析`;
         } else {
+          if (v12) v12.quizEvent(course, idx, qi, [oi], false);
           wrongTries += 1;
           btn.disabled = true;
           btn.classList.add('wrong');
@@ -2452,6 +2459,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
       if (nowDone && nextIdx != null) { location.hash = `#/learn/${course.id}/${nextIdx}`; }
       else renderLearnPage(course.id, idx, true);
     });
+    if (v12) v12.afterLearnLesson(course, idx);
   }
   function renderLearnToolbox(course) {
     disposeDeepViz();
@@ -2924,6 +2932,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
       <div style="margin-top:14px"><a class="btn" href="/">登录学习不通 →</a></div>
     </div></div>`;
     initLivePlayers();
+    if (v12) v12.afterLivePage(Number(id));
   }
 
   // ------------------------------------------------------------------ 登录页
@@ -2956,12 +2965,12 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
             </div>
           </div>
           <h1>把课程、课堂与考试，<br/>收进同一个 AI 工作台</h1>
-          <p class="lead">由 PlayEdu、SurveyKing 与自研教学薄层拼成课堂骨架，再接入自研 StudyFlow 学习引擎作为 AI 助手：学情看得懂，问题问得清，一处登录，处处可用。</p>
+          <p class="lead">课程学习、班级课堂、作业测验与 AI 导师收进同一个工作台：学情看得懂，问题问得清，一处登录，处处可用。</p>
           <div class="login-points">
-            <div class="login-point"><span class="dot">课</span><div><b>统一账号</b><span>沿用 PlayEdu 学员与管理员账号，一处登录进入全部教学环节</span></div></div>
+            <div class="login-point"><span class="dot">课</span><div><b>统一账号</b><span>支持学员自助注册、教师邀请码注册、邮箱找回与修改密码，一处登录进入全部教学环节</span></div></div>
             <div class="login-point"><span class="dot">务</span><div><b>任务与作业</b><span>视频课时、课程、作业与考试自动汇总为任务清单，完成进度一眼看清</span></div></div>
-            <div class="login-point"><span class="dot">堂</span><div><b>课堂现场</b><span>数字 / 手势 / 定位签到、抢答投票、讨论与课堂投屏，现场组织更从容</span></div></div>
-            <div class="login-point"><span class="dot">问</span><div><b>AI 助手</b><span>由 StudyFlow 学习引擎驱动，结合课程进度、作业、出勤与学情回答问题、梳理待办</span></div></div>
+            <div class="login-point"><span class="dot">堂</span><div><b>课堂现场</b><span>签到码 / 手势 / 定位 / 拍照签到、动态二维码、抢答投票、直播互动与课堂投屏，现场组织更从容</span></div></div>
+            <div class="login-point"><span class="dot">问</span><div><b>AI 助手</b><span>结合课程进度、作业、出勤与学情回答问题、梳理待办，支持图片转文字、外部知识引用与用量透明</span></div></div>
           </div>
         </section>
         <section class="login-form">
@@ -2973,8 +2982,9 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
             <div class="login-error" id="login-error" role="alert" aria-live="polite"></div>
             <button class="btn primary" type="submit" style="width:100%;padding:15px 22px;font-size:16px;min-height:52px">进入工作台 →</button>
           </form>
+          <div class="v12-login-links"><button type="button" class="link-btn" id="v12-open-register">注册新账号</button><button type="button" class="link-btn" id="v12-open-forgot">忘记密码？</button></div>
           <div class="login-download"><a href="/download/studyflow-android.apk" download>下载安卓客户端 APK ↓</a><span>Android 手机也可直接用浏览器访问 H5</span></div>
-          <div class="login-learn-link"><a href="#/learn">不登录先逛逛内置课程 →</a><span>4 门原创课程 · 17 节内容 · 深度学习核心课</span></div>
+          <div class="login-learn-link"><a href="#/learn">不登录先逛逛内置课程 →</a><span>8 门原创课程 · 45 节内容 · 基础与进阶</span></div>
         </section>
       </div>
     </div>`;
@@ -2998,6 +3008,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
         btn.textContent = btnLabel;
       }
     });
+    if (v12) v12.bindLogin();
   }
 
   // ------------------------------------------------------------------ 学员端
@@ -3118,10 +3129,12 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
   async function renderStudentHome(params = new URLSearchParams()) {
     clearTimer();
     if (state.pendingSignin) {
-      const code = state.pendingSignin;
+      const pending = state.pendingSignin;
+      const code = typeof pending === 'string' ? pending : pending.code;
+      const qrToken = typeof pending === 'string' ? '' : (pending.qrToken || '');
       state.pendingSignin = null;
       try {
-        const r = await api('/api/student/signin', { method: 'POST', body: { code } });
+        const r = await api('/api/student/signin', { method: 'POST', body: { code, qrToken: qrToken || undefined } });
         toast(r.already ? `扫码签到：你已签到过「${r.title}」` : `扫码签到成功：${r.title}`, 'ok');
       } catch (e) { toast('扫码签到失败：' + e.message, 'error'); }
     }
@@ -3386,6 +3399,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
           renderStudentHome();
         } catch (e) { toast(e.message, 'error'); b.disabled = false; }
       }));
+      if (v12) v12.afterStudentHome();
     } catch (e) {
       if (state.me) appEl.innerHTML = `${topbar()}<main class="page"><div class="card"><div class="empty">${esc(e.message)}</div></div></main>`;
     }
@@ -3651,7 +3665,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
             </div>
             <div class="card" data-panel-card="checkin" data-panel-order="2" data-panel-section="tips" id="student-tips-card">
               <div class="card-head"><h2>学习提示</h2></div>
-              <p class="small muted" style="line-height:1.9">· 视频课时需要看完（进度 100%）才会被计入任务点；<br/>· 点「去学习」会在学习端打开对应课程；<br/>· 老师发起签到时，可按投屏提示输入签到码 / 扫码，或按投屏手势在班级页绘制手势、在范围内打开定位签到；<br/>· 老师随机分组后，可在「我的分组」查看自己所在小组与成员；<br/>· 随堂测验提交后立即出分，达到及格线即自动完成对应任务点，不可重复作答；<br/>· 作业提交后、老师批改前可反复修改；老师批改达到及格线后自动完成「作业及格」任务点；<br/>· 正式考试由 SurveyKing 引擎计时判分：点「进入考试」即开始计时，交卷立即出分并展示逐题得分与正确答案，达到及格线自动完成「考试及格」任务点；<br/>· 课堂投票每人一票，投完即时看到各选项得票，匿名投票不展示谁投了什么；课堂抢答由老师发起，点击「抢答！」按提交顺序获得名次；主题讨论支持点赞、置顶与精华。</p>
+              <p class="small muted" style="line-height:1.9">· 视频课时需要看完（进度 100%）才会被计入任务点；<br/>· 点「去学习」会在学习端打开对应课程；<br/>· 老师发起签到时，可按投屏提示输入签到码 / 扫码，或按投屏手势在班级页绘制手势、在范围内打开定位签到；<br/>· 老师随机分组后，可在「我的分组」查看自己所在小组与成员；<br/>· 随堂测验提交后立即出分，达到及格线即自动完成对应任务点，支持多次作答取最高分；<br/>· 作业提交后、老师批改前可反复修改；老师批改达到及格线后自动完成「作业及格」任务点；<br/>· 正式考试由 SurveyKing 引擎计时判分：点「进入考试」即开始计时，交卷立即出分并展示逐题得分与正确答案，达到及格线自动完成「考试及格」任务点；<br/>· 课堂投票每人一票，投完即时看到各选项得票，匿名投票不展示谁投了什么；课堂抢答由老师发起，点击「抢答！」按提交顺序获得名次；主题讨论支持点赞、置顶与精华。</p>
             </div>
 
             <div class="card" data-panel-card="interact" data-panel-order="5" data-panel-section="whiteboard" id="student-whiteboard-card">
@@ -3826,6 +3840,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
         const submitBtn = $(`#gesture-submit-${s.id}`);
         if (box && submitBtn) bindGestureSignin(box, s.id, submitBtn, () => renderStudentClass(id));
       });
+      if (v12) v12.afterStudentClass(id);
     } catch (e) {
       if (state.me) appEl.innerHTML = `${topbar()}<main class="page"><button class="back-link" id="back-home">← 返回工作台</button><div class="card"><div class="empty">${esc(e.message)}</div></div></main>`;
       const b = $('#back-home'); if (b) b.addEventListener('click', () => { location.hash = '#/student'; });
@@ -4543,6 +4558,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
         renderStudentHomework(id);
       } catch (e) { toast(e.message, 'error'); btn.disabled = false; }
     });
+    if (v12) v12.afterStudentHomework(id);
   }
 
   async function renderStudentQuiz(id) {
@@ -8363,6 +8379,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
       stripHashParam('focus');
     }
     bindTopbar();
+    if (v12) v12.afterTeacherClass(Number(id));
     mountChat({ classId: Number(id), initialMessages: d.chatMessages || [], initialLatestId: d.chatLatestId || 0 });
     $('#back-home').addEventListener('click', () => { location.hash = '#/teacher'; });
     $('#back-top').addEventListener('click', () => { location.hash = '#/teacher'; });
@@ -9709,7 +9726,11 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     if (!Array.isArray(refs) || !refs.length) return '';
     const kindLabel = (k) => (k === 'keypoints' ? '本节要点' : k === 'quiz' ? '自测解析' : k === 'intro' ? '导语' : k === 'resource' ? '课程资料' : '');
     const hasResource = refs.some((r) => r.kind === 'resource');
-    const items = refs.slice(0, 4).map((r) => {
+    const hasExternal = refs.some((r) => r.kind === 'external');
+    const items = refs.slice(0, 6).map((r) => {
+      if (r.kind === 'external') {
+        return `<a class="ai-ref ai-ref-ext" href="${esc(r.url || '#')}" target="_blank" rel="noopener"><span class="ai-ref-head"><span class="ai-ref-kicker">外部参考 · 维基百科</span><span class="ai-ref-go">打开原文 ↗</span></span><span class="ai-ref-title">${esc(r.title || '外部条目')}</span>${r.snippet ? `<span class="ai-ref-preview">${esc(r.snippet)}</span>` : ''}</a>`;
+      }
       if (r.kind === 'resource') {
         const href = `/api/resources/${encodeURIComponent(r.resourceId || '')}/download`;
         return `<a class="ai-ref ai-ref-resource" href="${href}" target="_blank" rel="noopener" download>
@@ -9729,8 +9750,8 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
         ${r.preview ? `<span class="ai-ref-preview">${esc(r.preview)}</span>` : ''}
       </a>`;
     }).join('');
-    return `<div class="ai-refs" aria-label="${hasResource ? '参考资料' : '参考课程原文'}">
-      <div class="ai-refs-title"><span class="ai-refs-mark">文</span>${hasResource ? '参考资料 · 课程原文与班级资料' : '参考课程原文'}<span class="ai-refs-count">${refs.length} 条</span></div>
+    return `<div class="ai-refs" aria-label="${hasResource || hasExternal ? '参考资料' : '参考课程原文'}">
+      <div class="ai-refs-title"><span class="ai-refs-mark">文</span>${hasResource ? '参考资料 · 课程原文与班级资料' : hasExternal ? '参考课程原文与外部参考' : '参考课程原文'}<span class="ai-refs-count">${refs.length} 条</span></div>
       <div class="ai-refs-list">${items}</div>
     </div>`;
   }
@@ -10115,6 +10136,8 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
         </div>
         <div class="assistant-head-actions">
           <span id="ai-status-badge" class="ai-status ${st.online === false ? 'offline' : st.mock ? 'mock' : 'online'}"></span>
+          <button type="button" class="btn" id="v12-ocr-btn">图片转文字</button>
+          <button type="button" class="btn" id="v12-usage-btn">用量与成本</button>
           <button type="button" class="btn" id="ai-export-btn">导出 Markdown</button>
           <button type="button" class="btn" id="ai-fav-btn">收藏最近回答</button>
           <button type="button" class="btn" id="ai-notes-btn">我的笔记</button>
@@ -10304,6 +10327,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     paintAiThread();
     paintAiConversations();
     bindAiEvents();
+    if (v12) v12.afterAssistant();
     try {
       const prefill = sessionStorage.getItem('studyflow_ai_prefill');
       if (prefill) {
@@ -10317,6 +10341,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
         }
       }
     } catch { /* ignore */ }
+    if (v12) v12.afterAssistant();
   }
 
   // ------------------------------------------------------------------ 路由
@@ -10333,6 +10358,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     const screenMatch = /^#\/screen\/(\d+)\?key=([A-Za-z0-9]+)/.exec(location.hash || '');
     if (screenMatch) return renderScreen(Number(screenMatch[1]), screenMatch[2]);
     window.scrollTo(0, 0);
+    if (v12 && v12.route()) return;
     const hash = location.hash || '';
     const liveMatch = /^#\/live\/(\d+)$/.exec(hash);
     if (liveMatch) return renderLivePage(Number(liveMatch[1]));
@@ -10378,6 +10404,7 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     return renderStudentHome();
   }
 
+  v12 = initV12({ state, appEl, api, esc, toast, topbar, bindTopbar, closeModal, fmtDateTime, learnInline, $, $$ });
   window.addEventListener('hashchange', route);
   window.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeModal(); });
 
@@ -10394,7 +10421,8 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
     } catch {
       const bootHash = location.hash || '';
       const bootLearn = /^#\/learn(?:\/([a-z0-9-]+)(?:\/(\d+|toolbox))?(?:\?[^#]*)?)?$/.exec(bootHash);
-      if (bootLearn) renderLearnPage(bootLearn[1] || '', bootLearn[2] == null ? '' : bootLearn[2]);
+      if (v12 && v12.route()) { /* 公开页：重置密码 / 证书验证 */ }
+      else if (bootLearn) renderLearnPage(bootLearn[1] || '', bootLearn[2] == null ? '' : bootLearn[2]);
       else if (bootHash === '#/resources') renderResourcesPage();
       else renderLogin();
     }
