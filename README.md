@@ -23,6 +23,7 @@ studyflow/
 │   ├── maven-settings.xml    # 阿里云 Maven 镜像
 │   └── nginx/                # 统一网关 + 服务导航页
 ├── docs/
+│   ├── MASTER-PLAN.md        # 总计划书（唯一剩余待办总表 + v0.26.0→v1.0.0 自主执行队列）
 │   ├── architecture.md       # 架构、能力映射、端口、集成路线、数据模型
 │   ├── licenses.md           # 许可证台账 + 合规检查清单
 │   ├── runbook.md            # 启动、验证、AI 模型配置、可选组件、FAQ
@@ -125,6 +126,8 @@ AI 助手默认以**本地演示模式**（`AI_MOCK=1`）启动，无需模型 K
 | S3 对象存储（RustFS） | 9000（API）/ 9001（控制台） | `.env` 的 `S3_ACCESS_KEY` / `S3_SECRET_KEY` |
 
 ## 当前状态（已完成）
+
+> 后续全部待办、验收标准与自主推进队列统一见 [`docs/MASTER-PLAN.md`](docs/MASTER-PLAN.md)；旧计划已全部勾完，新想法只追加到总计划书，不再散落。
 
 - [x] 7 个上游项目已**合并为单一 Git 仓库**（移除各自 `.git`，根仓库 `git init` 并打 tag `v0.0.1`，合并台账见 `apps/README.md`）
 - [x] 7 个上游仓库克隆到 `apps/`，记录 commit 与目录体积
