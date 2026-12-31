@@ -1,4 +1,4 @@
-/* 学习不通 v1.2.0 扩展样式 */
+/* 学习不通 v1.2+ 扩展样式（v1.4.0 维护） */
 .topbar-inner { flex-wrap: wrap; row-gap: 4px; height: auto; min-height: 62px; padding-top: 6px; padding-bottom: 6px; }
 .topbar-inner > * { flex-shrink: 0; }
 .v12-top-extra { display: inline-flex; align-items: center; gap: 2px; flex-wrap: wrap; }
@@ -159,7 +159,7 @@
   .v12-cert h2 { font-size: 20px; }
 }
 
-/* v1.2.0 验收补充：教师批改详情 / 语音按钮 */
+/* 教师批改详情 / 语音按钮 */
 .v12-feedback { border: 1px solid var(--line, #dbe5df); border-radius: 12px; padding: 12px 14px; margin-bottom: 12px; background: rgba(21, 94, 117, .04); }
 .v12-feedback h4 { margin: 0 0 8px; }
 .v12-feedback p { margin: 6px 0; }

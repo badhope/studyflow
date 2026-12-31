@@ -28,12 +28,12 @@ test('v1.0.0 前端：2D 实验/术语表/新页面与 SW 预缓存', () => {
     assert.ok(app.includes(marker), `缺少 ${marker}`);
   }
   const sw = webRead('sw.js');
-  assert.ok(sw.includes('studyflow-v1.3.0-1'));
-  for (const f of ['/dl-extra-labs.js', '/glossary.js', '/vendor/flv.min.js', '/arch-estimator.js', '/ml-labs.js']) assert.ok(sw.includes(f), `SW 缺少 ${f}`);
+  assert.ok(sw.includes('studyflow-v1.4.0-1'));
+  for (const f of ['/dl-extra-labs.js', '/glossary.js', '/vendor-loader.js', '/arch-estimator.js', '/ml-labs.js']) assert.ok(sw.includes(f), `SW 缺少 ${f}`);
   const lab = webRead('dl-extra-labs.js');
   assert.ok(lab.includes('setupRealTfLab') && lab.includes('realtf'));
   const html = webRead('index.html');
-  assert.ok(html.includes('/vendor/flv.min.js'));
+  assert.ok(html.includes('/app.js'), '首页缺少模块入口 app.js');
 });
 
 test('v1.0.0 沙箱隔离信息如实返回', () => {
@@ -46,8 +46,8 @@ test('v1.0.0 沙箱隔离信息如实返回', () => {
 
 test('v1.3.0 版本号统一为 1.3.0', () => {
   const pkg = JSON.parse(read('package.json'));
-  assert.equal(pkg.version, '1.3.0');
+  assert.equal(pkg.version, '1.4.0');
   const aiPkg = JSON.parse(fs.readFileSync(path.join(root, '..', '..', 'apps', 'ai-engine', 'package.json'), 'utf8'));
-  assert.equal(aiPkg.version, '1.3.0');
+  assert.equal(aiPkg.version, '1.4.0');
   assert.ok(read('src', 'index.js').includes("require('../package.json').version"));
 });

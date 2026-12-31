@@ -1,3 +1,4 @@
+import { ensureVendor } from './vendor-loader.js';
 /* StudyFlow · v0.26.0 2D 交互实验室扩展：RNN/LSTM/GRU、过拟合与正则化、Embedding 与位置编码
    全部为纯原生 SVG/Canvas + 确定性教学计算，不依赖 WebGL；数学函数导出供单测。 */
 
@@ -453,6 +454,17 @@ function setupEmbeddingLab(root) {
 
 // H2：TensorFlow.js 真实小模型 2D 演示（浏览器内实时训练一个两层 MLP，观察决策边界随 epoch 变化）
 function setupRealTfLab(root) {
+  if (!window.tf) {
+    root.innerHTML = '<div class="rtf-lab"><div class="rtf-loading small muted">正在加载 TensorFlow.js 真实训练环境…</div></div>';
+    let disposed = false; let inner = null;
+    ensureVendor('tf').then(() => {
+      if (disposed) return;
+      inner = setupRealTfLab(root);
+    }).catch(() => {
+      if (!disposed) root.innerHTML = '<div class="dv-error-fallback">TensorFlow.js 加载失败，请检查网络后刷新重试</div>';
+    });
+    return () => { disposed = true; if (typeof inner === 'function') { try { inner(); } catch { /* ignore */ } } };
+  }
   root.innerHTML = `
     <div class="rtf-lab">
       <div class="rtf-bar">

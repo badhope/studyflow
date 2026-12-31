@@ -209,19 +209,19 @@
 ## 7. v1.0.0 执行结果（2026-12-30）
 
 - **已完成（`[x]`）**：A1–A4/A6、B1–B4、C1–C4、D1/D2/D5、E1–E3、F2/F3、G1/G3/G4/G5、H1–H3。生产 `https://study.badhope.top` 已升级 `1.0.0`，SW `studyflow-v1.0.0-1`；单测 `integration/server` 35/35、`apps/ai-engine` 12/12；生产 Playwright 30/30（桌面学员/教师/手机 390，零 pageerror/console error/5xx/横向溢出）。实拍截图见 `docs/screenshots/v100/`，详细验收见 `docs/v100-master-plan-acceptance.md`。
-- **部分完成（`[~]`）与边界**：
+- **v1.0.0 当时未完成项（均已在 v1.1.0 及后续版本完成，见第 8–9 节）**：
   - **A5**：现有形状/参数量估算器已输出 FLOPs，但「增删层的交互式配置器」未做成独立拖拽层编辑器（保留现有工具箱入口）。
   - **D3**：生产容器无 bwrap / user namespace 权限，实际运行 `prlimit` 模式（CPU/内存/nproc/输出限制 + 必须设置 `CODE_SANDBOX_REQUIRE_ISOLATION=1` 可拒绝降级评测），`/api/health` 如实返回 `codeSandboxIsolation`；未实现编译缓存。
   - **D4**：正式考试已支持按人/按次题序打乱 + 选项打乱 + 刷新稳定；随堂测验题序打乱未做（仅选项乱序）。
   - **E4**：已支持手势/定位/限时签到与「一键提醒未签到学员」；动态刷新二维码/手势未做。
   - **F1**：已加附件基础病毒扫描（EICAR + MZ/ELF 魔数）、班级 500MB 配额、kkFileView 在线预览（HMAC 短链）；附件仍存 `/data/uploads` 挂载卷，未迁移 RustFS/S3。
   - **G2**：通知中心已聚合提醒/公告/待批改并显示未读红点；真实 Web Push（VAPID + Service Worker push 订阅）未接，采用站内轮询。
-- **可选未做（`[ ]`）**：**H4** 可选课程扩展未新增第 5 门内置课（现有 4 门课程与 11 个 2D 实验室保持精简）。
+- **v1.0.0 当时可选未做项**：**H4** 可选课程扩展（已在 v1.1.0 完成，现有 8 门内置课与 16 个 2D 实验）。
 
 
 ## 8. v1.1.0 执行结果（2026-12-30）
 
-- **全部剩余项完成（`[x]`）**：A5、D3、D4、E4、F1、G2、H4；总计划书已无 `[~]/[ ]` 项。
+- **全部剩余项完成**：A5、D3、D4、E4、F1、G2、H4；总计划书已全部勾完。
   - **A5 网络层配置器与显存预算**：纯前端 `arch-estimator.js` + `dl-toolbox.js` 工具 04，支持图像 / 序列 / 向量输入，卷积 / 全连接 / 注意力增删排序，逐层形状、参数量、FLOPs、激活缓存、权重 / 梯度 / AMP 主权重 / 优化器状态、余量、8–80GB 适配与爆显存建议；2D 占比条与逐层推导 details。
   - **D3 代码沙箱强隔离**：`unshare`（user/pid/net/ipc/uts）+ `setpriv`（uid 1 / no-new-privs）+ `prlimit`（AS/CPU/FSIZE/NOFILE/CORE/NPROC）+ 总时长 30s + CPU 编译缓存（120 项 / 64MB）；无隔离且 `CODE_SANDBOX_REQUIRE_ISOLATION=1` 时拒绝评测；`scripts/sandbox-security-check.js` 安全自检（不执行真实 fork 炸弹，通过读取 RLIMIT 验证）。
   - **D4 随堂测验题序乱序**：`quiz-order.js` 按 quizId + userId + attemptNo 确定性洗牌，教师开关默认关，按原题下标回填判分。

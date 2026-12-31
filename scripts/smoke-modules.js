@@ -11,6 +11,7 @@ const expected = {
   'v12-files.js': ['createV12Files'],
   'v12-routes.js': ['registerV12Routes'],
   'virus-scan.js': ['scanAttachment', 'clamavHealth'],
+  'question-utils.js': ['normalizeQuestionItem', 'examLocalAutoCorrect', 'questionTypeCounts'],
 };
 let n = 0;
 for (const f of files) {

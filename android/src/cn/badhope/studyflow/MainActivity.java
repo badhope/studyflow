@@ -73,7 +73,7 @@ public class MainActivity extends Activity {
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         s.setJavaScriptCanOpenWindowsAutomatically(true);
         s.setGeolocationEnabled(true);
-        s.setUserAgentString(s.getUserAgentString() + " StudyFlowAndroid/1.3.0");
+        s.setUserAgentString(s.getUserAgentString() + " StudyFlowAndroid/1.4.0");
 
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);

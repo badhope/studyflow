@@ -1,4 +1,4 @@
-/* 学习不通 v1.2.0 前端扩展：账号设置、私信、管理后台、教师工作室、学生自建课、证书、OBE、
+/* 学习不通 v1.2+ 前端扩展（v1.4.0 维护）：账号设置、私信、管理后台、教师工作室、学生自建课、证书、OBE、
  * 课程问答/笔记、作业互评、签到增强、直播互动、AI OCR/用量。挂在 app.js 的闭包上下文上。 */
 export function initV12(ctx) {
   const { state, appEl, api, esc, toast, topbar, bindTopbar, closeModal, fmtDateTime, learnInline, $, $$ } = ctx;

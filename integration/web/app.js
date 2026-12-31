@@ -12,6 +12,8 @@ import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras
 import { initV12 } from './v12.js';
 import { createAiMarkdownRenderer } from './ai-render.js';
 import { SH_UTC_OFFSET_MIN, esc, $, $$, pad, parseDate, fmtClock, fmtDateTime, fmtDur, fmtDurShort, greeting, todayText, initial, shareText } from './utils.js';
+import { createLearnStore } from './learn-store.js';
+import { ensureVendor } from './vendor-loader.js';
 (() => {
   'use strict';
   if (window.dayjs && window.dayjs_plugin_utc) window.dayjs.extend(window.dayjs_plugin_utc);
@@ -487,6 +489,7 @@ import { SH_UTC_OFFSET_MIN, esc, $, $$, pad, parseDate, fmtClock, fmtDateTime, f
     if (state.chatTimer) { clearInterval(state.chatTimer); state.chatTimer = null; }
     if (state.gestureChallengeTimer) { clearInterval(state.gestureChallengeTimer); state.gestureChallengeTimer = null; }
     if (state.examGuard) { try { state.examGuard(); } catch { /* ignore */ } state.examGuard = null; }
+    state.toolboxLoadSeq = (state.toolboxLoadSeq || 0) + 1;
   }
   function disposeCodeEditors(onlyDetached = false) {
     const keep = [];
@@ -497,13 +500,19 @@ import { SH_UTC_OFFSET_MIN, esc, $, $$, pad, parseDate, fmtClock, fmtDateTime, f
     state.codeEditors = keep;
   }
   function enhanceCodeEditors(root = appEl) {
-    if (!root || !window.StudyFlowCodeEditor) return;
+    if (!root) return;
     // 清理已被 DOM 移除的旧编辑器，避免切题型 / 关弹窗后残留
     state.codeEditors = (state.codeEditors || []).filter((ctrl) => {
       if (ctrl.source && ctrl.source.isConnected) return true;
       try { ctrl.destroy(); } catch { /* ignore */ }
       return false;
     });
+    if (!window.StudyFlowCodeEditor) {
+      const hasPending = $$('textarea.exam-code-text, textarea[data-code-ref], textarea[data-code-editor]', root)
+        .some((ta) => ta.dataset.cmMounted !== '1');
+      if (hasPending) ensureVendor('codemirror').then(() => { if (root.isConnected) enhanceCodeEditors(root); }).catch(() => {});
+      return;
+    }
     $$('textarea.exam-code-text, textarea[data-code-ref], textarea[data-code-editor]', root).forEach((ta) => {
       if (ta.dataset.cmMounted === '1') return;
       const scope = ta.closest('.code-editor') || ta.closest('.q-card') || root;
@@ -533,7 +542,13 @@ import { SH_UTC_OFFSET_MIN, esc, $, $$, pad, parseDate, fmtClock, fmtDateTime, f
   }
   function openCodeRunner(initialCode = '', initialLang = 'python') {
     if (!state.me) { toast('登录后可以运行课程代码', 'error'); return; }
-    if (!window.StudyFlowCodeEditor) { toast('代码编辑器还没加载好，请刷新页面重试', 'error'); return; }
+    if (!window.StudyFlowCodeEditor) {
+      toast('正在加载代码编辑器…', '');
+      ensureVendor('codemirror')
+        .then(() => openCodeRunner(initialCode, initialLang))
+        .catch(() => toast('代码编辑器加载失败，请检查网络后重试', 'error'));
+      return;
+    }
     closeModal();
     const lang = CODE_LANGS[initialLang] ? initialLang : 'python';
     const mask = document.createElement('div');
@@ -798,17 +813,22 @@ import { SH_UTC_OFFSET_MIN, esc, $, $$, pad, parseDate, fmtClock, fmtDateTime, f
     mask.innerHTML = `<div class="modal wide" role="dialog" aria-modal="true"><div class="modal-head"><h3>${esc(title || '直播回放')}</h3><button class="link-btn" data-close>关闭</button></div><div class="modal-body"><video id="replay-video" controls playsinline style="width:100%;max-height:70vh;background:#000;border-radius:12px"></video><div class="small muted" style="margin-top:8px">回放来自香港直播入口的录制文件（FLV）；若无法播放，可直接<a href="${esc(url)}" target="_blank" rel="noopener">下载回放文件</a>。</div></div></div>`;
     document.body.appendChild(mask); state.modal = mask;
     const video = $('#replay-video', mask);
-    let player = null;
-    const destroy = () => { if (player) { try { player.pause(); player.unload(); player.detachMediaElement(); player.destroy(); } catch { /* ignore */ } player = null; } };
+    let player = null; let cancelled = false;
+    const destroy = () => { cancelled = true; if (player) { try { player.pause(); player.unload(); player.detachMediaElement(); player.destroy(); } catch { /* ignore */ } player = null; } };
     $$('[data-close]', mask).forEach((b) => b.addEventListener('click', () => { destroy(); closeModal(); }));
     mask.addEventListener('click', (ev) => { if (ev.target === mask) destroy(); });
-    if (window.flvjs && window.flvjs.isSupported()) {
-      player = window.flvjs.createPlayer({ type: 'flv', url, isLive: false });
-      player.attachMediaElement(video); player.load();
-      player.play().catch(() => {});
-    } else {
-      video.src = url;
-    }
+    const start = () => {
+      if (cancelled || !document.body.contains(mask)) return;
+      if (window.flvjs && window.flvjs.isSupported()) {
+        player = window.flvjs.createPlayer({ type: 'flv', url, isLive: false });
+        player.attachMediaElement(video); player.load();
+        player.play().catch(() => {});
+      } else {
+        video.src = url;
+      }
+    };
+    if (window.flvjs) start();
+    else ensureVendor('flv').then(start).catch(() => { if (!cancelled && document.body.contains(mask)) video.src = url; });
   }
 
   function bindTopbar() {
@@ -1245,8 +1265,12 @@ import { SH_UTC_OFFSET_MIN, esc, $, $$, pad, parseDate, fmtClock, fmtDateTime, f
     state.chatTimer = setInterval(poll, 3000);
   }
 
-  function initLivePlayers() {
-    $$('.live-video[data-hls-url]').forEach((video) => {
+  async function initLivePlayers() {
+    const videos = $$('.live-video[data-hls-url]');
+    if (!videos.length) return;
+    if (!window.Hls) { try { await ensureVendor('hls'); } catch { /* 降级本机 HLS 或提示 */ } }
+    videos.forEach((video) => {
+      if (!video.isConnected) return;
       const url = video.dataset.hlsUrl || '';
       const wrap = video.closest('.v4-live-player-wrap');
       const status = wrap ? wrap.querySelector('.v4-live-status') : null;
@@ -1415,160 +1439,13 @@ import { SH_UTC_OFFSET_MIN, esc, $, $$, pad, parseDate, fmtClock, fmtDateTime, f
   }
 
   // ------------------------------------------------------------------ v0.6.0 内置课程中心
-  const learnStoreKey = () => `studyflow_builtin_progress_v1_${state.me ? `${state.me.role}_${state.me.id}` : 'guest'}`;
-  function readLearnProgress() {
-    try { return JSON.parse(localStorage.getItem(learnStoreKey()) || '{}') || {}; } catch { return {}; }
-  }
-  function writeLearnProgress(all) {
-    try { localStorage.setItem(learnStoreKey(), JSON.stringify(all)); } catch { /* 隐私模式下只保留当前页状态 */ }
-  }
-  const learnIntList = (arr, max = 500) => [...new Set((Array.isArray(arr) ? arr : []).map(Number).filter((i) => Number.isInteger(i) && i >= 0 && i <= max))].sort((a, b) => a - b);
-  function normalizeLearnRecord(raw) {
-    const src = raw && typeof raw === 'object' ? raw : {};
-    const quiz = {};
-    if (src.quiz && typeof src.quiz === 'object') {
-      for (const [k, v] of Object.entries(src.quiz)) {
-        const idx = Number(k);
-        if (!Number.isInteger(idx) || idx < 0 || idx > 500) continue;
-        if (v && typeof v === 'object') quiz[idx] = { correct: Math.max(0, Number(v.correct) || 0), total: Math.max(0, Number(v.total) || 0) };
-        else quiz[idx] = { correct: Math.max(0, Number(v) || 0), total: 0 };
-      }
-    }
-    const last = Number(src.last);
-    return { done: learnIntList(src.done), visited: learnIntList(src.visited), quiz, last: Number.isInteger(last) && last >= 0 ? last : null };
-  }
-  function mergeLearnRecords(a, b) {
-    const ra = normalizeLearnRecord(a), rb = normalizeLearnRecord(b);
-    const quiz = {};
-    for (const k of new Set([...Object.keys(ra.quiz), ...Object.keys(rb.quiz)])) {
-      const qa = ra.quiz[k] || { correct: 0, total: 0 }, qb = rb.quiz[k] || { correct: 0, total: 0 };
-      quiz[k] = { correct: Math.max(qa.correct, qb.correct), total: Math.max(qa.total, qb.total) };
-    }
-    return {
-      done: learnIntList([...ra.done, ...rb.done]),
-      visited: learnIntList([...ra.visited, ...rb.visited]),
-      quiz,
-      last: rb.last != null ? rb.last : ra.last,
-    };
-  }
-  function syncLearnCourseToServer(courseId) {
-    if (!state.me) return;
-    const rec = readLearnProgress()[courseId];
-    if (!rec) return;
-    api('/api/learn/progress', { method: 'POST', body: { courseId, progress: rec } }).catch(() => {});
-  }
-  async function hydrateLearnProgressFromServer() {
-    if (!state.me) return false;
-    const key = `${state.me.role}_${state.me.id}`;
-    if (state.learnHydratedFor === key) return false;
-    state.learnHydratedFor = key;
-    try {
-      const d = await api('/api/learn/progress');
-      const local = readLearnProgress();
-      let changed = false;
-      for (const [cid, remote] of Object.entries(d.items || {})) {
-        const before = normalizeLearnRecord(local[cid]);
-        const merged = mergeLearnRecords(before, remote);
-        if (JSON.stringify(merged) !== JSON.stringify(before)) { local[cid] = merged; changed = true; }
-      }
-      if (changed) writeLearnProgress(local);
-      return changed;
-    } catch { return false; }
-  }
-  function courseDoneIndexes(course) {
-    const all = readLearnProgress();
-    const raw = all[course.id] && Array.isArray(all[course.id].done) ? all[course.id].done : [];
-    return learnIntList(raw).filter((i) => i < course.lessons.length);
-  }
-  function courseVisitedIndexes(course) {
-    const all = readLearnProgress();
-    const raw = all[course.id] && Array.isArray(all[course.id].visited) ? all[course.id].visited : [];
-    return learnIntList(raw).filter((i) => i < course.lessons.length);
-  }
-  function markLessonVisited(courseId, idx) {
-    const all = readLearnProgress();
-    const rec = normalizeLearnRecord(all[courseId]);
-    if (rec.visited.includes(Number(idx))) return;
-    rec.visited = [...new Set([...rec.visited, Number(idx)])].sort((a, b) => a - b);
-    if (rec.last == null) rec.last = Number(idx);
-    all[courseId] = rec;
-    writeLearnProgress(all);
-    syncLearnCourseToServer(courseId);
-  }
-  function setLessonDone(courseId, idx, done = true) {
-    const all = readLearnProgress();
-    const rec = normalizeLearnRecord(all[courseId]);
-    const set = new Set(rec.done);
-    if (done) { set.add(Number(idx)); rec.visited = [...new Set([...rec.visited, Number(idx)])].sort((a, b) => a - b); }
-    else set.delete(Number(idx));
-    rec.done = [...set].filter((i) => Number.isInteger(i) && i >= 0).sort((a, b) => a - b);
-    rec.last = Number(idx);
-    all[courseId] = rec;
-    writeLearnProgress(all);
-    syncLearnCourseToServer(courseId);
-  }
-  function setLessonQuiz(courseId, idx, correct, total) {
-    const all = readLearnProgress();
-    const rec = normalizeLearnRecord(all[courseId]);
-    const prev = rec.quiz[idx] || { correct: 0, total: 0 };
-    rec.quiz[idx] = { correct: Math.max(prev.correct, Number(correct) || 0), total: Math.max(prev.total, Number(total) || 0) };
-    rec.visited = [...new Set([...rec.visited, Number(idx)])].sort((a, b) => a - b);
-    all[courseId] = rec;
-    writeLearnProgress(all);
-    syncLearnCourseToServer(courseId);
-  }
-  function getCourseGraph(course) {
-    if (course.graph && Array.isArray(course.graph.nodes) && course.graph.nodes.length) return course.graph;
-    const nodes = course.lessons.map((l, i) => ({ id: `l${i}`, name: l.title, desc: l.intro, lesson: i, row: 0 }));
-    const edges = nodes.slice(1).map((n, i) => [`l${i}`, n.id]);
-    return { nodes, edges };
-  }
-  function labsForAnyCourse(course, idx) {
-    if (course.id === 'deep-learning') return labsForLesson(idx);
-    return labsForMlCourse(course.id, idx);
-  }
-  function courseLabCards(course) {
-    if (course.id === 'deep-learning') return DL_LAB_GROUPS.flatMap((group, li) => group.map((lab) => ({ ...lab, li })));
-    const groups = ML_LAB_GROUPS[course.id] || {};
-    return Object.entries(groups).flatMap(([li, labs]) => labs.map((lab) => ({ ...lab, li: Number(li) })));
-  }
-  function courseLabCount(course) {
-    return course.id === 'deep-learning' ? DL_TOTAL_LABS : countMlLabs(course.id);
-  }
-  function lessonNodeState(course, lessonIdx, rec) {
-    const lesson = course.lessons[lessonIdx];
-    const r = normalizeLearnRecord(rec);
-    const done = r.done.includes(lessonIdx);
-    const visited = r.visited.includes(lessonIdx);
-    const quiz = r.quiz[lessonIdx];
-    const quizTotal = lesson && Array.isArray(lesson.quiz) ? lesson.quiz.length : 0;
-    if (done && (quizTotal === 0 || (quiz && quiz.correct >= quizTotal))) return 'mastered';
-    if (done || visited || (quiz && quiz.correct > 0)) return 'learning';
-    return 'todo';
-  }
-  function courseProgressStats(course, rawRec) {
-    const rec = normalizeLearnRecord(rawRec);
-    const doneList = rec.done.filter((i) => i < course.lessons.length);
-    const visitedList = rec.visited.filter((i) => i < course.lessons.length);
-    let quizCorrect = 0, quizTotal = 0;
-    const nodeStates = {};
-    course.lessons.forEach((l, i) => {
-      const total = Array.isArray(l.quiz) ? l.quiz.length : 0;
-      quizTotal += total;
-      quizCorrect += Math.min(total, rec.quiz[i]?.correct || 0);
-    });
-    const graph = getCourseGraph(course);
-    graph.nodes.forEach((n) => { nodeStates[n.id] = lessonNodeState(course, n.lesson, rec); });
-    const masteredNodes = Object.values(nodeStates).filter((x) => x === 'mastered').length;
-    const learningNodes = Object.values(nodeStates).filter((x) => x === 'learning').length;
-    const started = doneList.length > 0 || visitedList.length > 0 || quizCorrect > 0;
-    return {
-      rec, done: doneList, visited: visitedList, doneCount: doneList.length,
-      totalLessons: course.lessons.length, quizCorrect, quizTotal,
-      accuracy: quizTotal ? Math.round((quizCorrect / quizTotal) * 100) : 0,
-      nodeStates, masteredNodes, learningNodes, totalNodes: graph.nodes.length, started,
-    };
-  }
+  const {
+    readLearnProgress, writeLearnProgress, normalizeLearnRecord, mergeLearnRecords, syncLearnCourseToServer,
+    hydrateLearnProgressFromServer, courseDoneIndexes, courseVisitedIndexes, markLessonVisited, setLessonDone,
+    setLessonQuiz, getCourseGraph, labsForAnyCourse, courseLabCards, courseLabCount, lessonNodeState, courseProgressStats,
+  } = createLearnStore({
+    getMe: () => state.me, sessionState: state, api, labsForLesson, labsForMlCourse, DL_LAB_GROUPS, DL_TOTAL_LABS, ML_LAB_GROUPS, countMlLabs,
+  });
   function renderKatex(expr, displayMode = false) {
     const source = String(expr == null ? '' : expr);
     if (!window.katex) return displayMode ? `$$${esc(source)}$$` : `$${esc(source)}$`;
@@ -2435,7 +2312,15 @@ import { SH_UTC_OFFSET_MIN, esc, $, $$, pad, parseDate, fmtClock, fmtDateTime, f
       </main>`;
     bindLearnHeader();
     const mount = $('#dl-toolbox-mount', appEl);
-    if (mount) state.deepToolbox = mountDeepLearningToolbox(mount);
+    if (mount) {
+      const seq = (state.toolboxLoadSeq = (state.toolboxLoadSeq || 0) + 1);
+      mount.innerHTML = '<div class="obs-glass" style="padding:24px;text-align:center">正在加载 TensorFlow.js 训练场…</div>';
+      ensureVendor('tf').then(() => {
+        if (state.toolboxLoadSeq !== seq || !mount.isConnected) return;
+        mount.innerHTML = '';
+        state.deepToolbox = mountDeepLearningToolbox(mount);
+      }).catch(() => { if (mount.isConnected) mount.innerHTML = '<div class="empty">TensorFlow.js 加载失败，请检查网络后刷新重试</div>'; });
+    }
   }
   async function renderLearnPage(courseId = '', lessonIdx = '') {
     clearTimer();
@@ -2611,7 +2496,8 @@ import { SH_UTC_OFFSET_MIN, esc, $, $$, pad, parseDate, fmtClock, fmtDateTime, f
       </main>`;
     bindTopbar();
     bindObsJumpNav();
-    mountStudentAnalysisCharts($('#ana-charts'), { deep, graph, stats });
+    const studentChartRoot = $('#ana-charts');
+    if (studentChartRoot) ensureVendor('echarts').then(() => { if (studentChartRoot.isConnected) mountStudentAnalysisCharts(studentChartRoot, { deep, graph, stats }); }).catch(() => {});
     const stageEl = $('#profile-star-map');
     const detailEl = $('#student-node-detail');
     const controlsEl = $('#profile-star-controls');
@@ -2812,7 +2698,8 @@ import { SH_UTC_OFFSET_MIN, esc, $, $$, pad, parseDate, fmtClock, fmtDateTime, f
       </main>`;
     bindTopbar();
     bindObsJumpNav();
-    mountTeacherAnalysisCharts($('#teacher-charts'), { deep, graph, rows, learners, classMastery });
+    const teacherChartRoot = $('#teacher-charts');
+    if (teacherChartRoot) ensureVendor('echarts').then(() => { if (teacherChartRoot.isConnected) mountTeacherAnalysisCharts(teacherChartRoot, { deep, graph, rows, learners, classMastery }); }).catch(() => {});
     const stageEl = $('#teacher-star-map');
     const detailEl = $('#teacher-node-detail');
     const controlsEl = $('#teacher-star-controls');
@@ -4831,7 +4718,7 @@ import { SH_UTC_OFFSET_MIN, esc, $, $$, pad, parseDate, fmtClock, fmtDateTime, f
             <div class="verdict">${pending ? '人工阅卷题等待教师批改' : my.passed ? '考试及格通过（取最高分）' : '未达及格线'}</div>
             <div class="small muted">${pending
               ? `第 ${my.attemptNo} 次交卷于 ${fmtDateTime(my.submittedAt)}${my.durationSec != null ? ` · 用时 ${fmtDurShort(my.durationSec)}` : ''} · 人工阅卷题共 ${my.totalScore - objectiveTotal} 分待批改，批改后自动更新总分、及格状态与任务点${canRetake ? ` · ${retakeHint}` : ''}`
-              : `及格线 ${exam.passScore} 分 · 最高分答卷（第 ${my.attemptNo} 次）提交于 ${fmtDateTime(my.submittedAt)}${my.durationSec != null ? ` · 用时 ${fmtDurShort(my.durationSec)}` : ''}${exam.manualCount ? ` · 自动判分 ${my.objectiveScore} 分 + 人工阅卷 ${my.subjectiveScore} 分` : ''} · ${my.passed ? '已自动完成「考试及格」任务点' : (canRetake ? retakeHint : '未完成对应任务点，可联系老师重置后重考')}${my.answerId && !String(my.answerId).startsWith('local_') ? ` · 卷王答卷 ${esc(String(my.answerId).slice(0, 8))}…` : ''}`}${my.switchCount ? ` · 切屏 ${my.switchCount} 次` : ''}</div>
+              : `及格线 ${exam.passScore} 分 · 最高分答卷（第 ${my.attemptNo} 次）提交于 ${fmtDateTime(my.submittedAt)}${my.durationSec != null ? ` · 用时 ${fmtDurShort(my.durationSec)}` : ''}${exam.manualCount ? ` · 自动判分 ${my.objectiveScore} 分 + 人工阅卷 ${my.subjectiveScore} 分` : ''} · ${my.passed ? '已自动完成「考试及格」任务点' : (canRetake ? retakeHint : '未完成对应任务点，可联系老师重置后重考')}${my.answerId && !String(my.answerId).startsWith('local_') ? ` · 答卷编号 ${esc(String(my.answerId).slice(0, 8))}…` : ''}`}${my.switchCount ? ` · 切屏 ${my.switchCount} 次` : ''}</div>
           </div>
         </div>
         ${attemptsBlock}

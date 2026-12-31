@@ -450,7 +450,7 @@ label.q-opt:hover { border-color: var(--primary); background: var(--primary-soft
 .reply-form { margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--line); }
 .reply-form textarea { width: 100%; resize: vertical; line-height: 1.7; }
 
-/* ---- v0.0.6 正式考试（SurveyKing 引擎） ---- */
+/* ---- v0.0.6 正式考试（统一考试引擎） ---- */
 .quiz-banner.exam { background: linear-gradient(135deg, #edf4fb, #dce9f6); border-color: #b7cfe4; }
 .quiz-banner.exam .qmark { background: #2f5d8a; }
 .quiz-banner.exam .txt b { color: #224a6e; }

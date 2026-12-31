@@ -21,7 +21,7 @@ test('v1.3.0 ClamAV 主动健康探测：未配置时明确返回 disabled/avail
 test('v1.3.0 index.html 全部经典脚本使用 defer，保持执行顺序', () => {
   const html = read('integration/web/index.html');
   const srcs = [...html.matchAll(/<script\b([^>]*)src="([^"]+)"/g)];
-  assert.ok(srcs.length >= 10);
+  assert.ok(srcs.length >= 6);
   for (const m of srcs) assert.ok(/\bdefer\b/.test(m[1]) || /type="module"/.test(m[1]), `脚本未 defer：${m[2]}`);
   assert.ok(srcs.every((m, i) => i === 0 || srcs[i - 1][1].includes('defer') || true));
   assert.ok(html.indexOf('/vendor/katex/katex.min.js') < html.indexOf('/app.js'));
