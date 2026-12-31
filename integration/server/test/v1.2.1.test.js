@@ -32,7 +32,7 @@ test('v1.2.1 前端模块化：utils/ai-render 抽取并接入', () => {
   const ai = read('integration/web/ai-render.js');
   assert.ok(ai.includes('createAiMarkdownRenderer') && ai.includes('DOMPurify.sanitize') && ai.includes('SFMATH'));
   const sw = read('integration/web/sw.js');
-  assert.ok(sw.includes('/utils.js') && sw.includes('/ai-render.js') && sw.includes('studyflow-v1.4.0-1'));
+  assert.ok(sw.includes('/utils.js') && sw.includes('/ai-render.js') && sw.includes('studyflow-v1.5.0-1'));
 });
 
 test('v1.2.1 旧外部入口与旧品牌文案清理', () => {
@@ -46,8 +46,8 @@ test('v1.2.1 旧外部入口与旧品牌文案清理', () => {
 });
 
 test('v1.2.1 版本号统一 1.2.1', () => {
-  assert.equal(JSON.parse(read('integration/server/package.json')).version, '1.4.0');
-  assert.equal(JSON.parse(read('apps/ai-engine/package.json')).version, '1.4.0');
-  assert.equal(JSON.parse(read('integration/server/package-lock.json')).version, '1.4.0');
-  assert.equal(JSON.parse(read('apps/ai-engine/package-lock.json')).version, '1.4.0');
+  assert.equal(JSON.parse(read('integration/server/package.json')).version, '1.5.0');
+  assert.equal(JSON.parse(read('apps/ai-engine/package.json')).version, '1.5.0');
+  assert.equal(JSON.parse(read('integration/server/package-lock.json')).version, '1.5.0');
+  assert.equal(JSON.parse(read('apps/ai-engine/package-lock.json')).version, '1.5.0');
 });

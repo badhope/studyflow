@@ -39,7 +39,7 @@ function normalizeAcceptedAnswers(raw) {
   let arr;
   if (Array.isArray(raw)) arr = raw;
   else if (raw == null) arr = [];
-  else arr = String(raw).split(/\|/);
+  else arr = String(raw).split(/[|｜]/);
   return [...new Set(arr.map((x) => String(x == null ? '' : x).trim()).filter(Boolean))];
 }
 function validateFillAnswers(raw, label) {
@@ -152,7 +152,12 @@ function examLocalAutoCorrect(qq, raw) {
 }
 function examReferenceText(qq) {
   if (qq.type === 'fill') return (qq.acceptedAnswers && qq.acceptedAnswers.length ? qq.acceptedAnswers : normalizeAcceptedAnswers(qq.answer)).join(' / ');
-  if (qq.type === 'calc') return `${qq.answer}（允许误差 ±${qq.tolerance == null ? CALC_DEFAULT_TOLERANCE : qq.tolerance}）`;
+  if (qq.type === 'calc') {
+    const ansObj = qq.answer && typeof qq.answer === 'object' ? qq.answer : null;
+    const value = ansObj ? ansObj.value : qq.answer;
+    const tol = qq.tolerance != null ? qq.tolerance : (ansObj && ansObj.tolerance != null ? ansObj.tolerance : CALC_DEFAULT_TOLERANCE);
+    return `${value == null ? '' : value}（允许误差 ±${tol}）`;
+  }
   return qq.referenceAnswer || '';
 }
 
@@ -176,8 +181,14 @@ function normalizeStoredQuestion(raw) {
   }
   if (type === 'judge') {
     options = ['正确', '错误'];
-    const n = Array.isArray(answer) ? Number(answer[0]) : Number(answer);
-    answer = n === 1 ? 1 : 0;
+    const rawAns = Array.isArray(answer) ? answer[0] : answer;
+    if (typeof rawAns === 'boolean') answer = rawAns ? 0 : 1;
+    else if (['正确', '对', 'true', 't', '是', 'A'].includes(String(rawAns).trim())) answer = 0;
+    else if (['错误', '错', 'false', 'f', '否', 'B'].includes(String(rawAns).trim())) answer = 1;
+    else {
+      const n = Number(rawAns);
+      answer = n === 1 ? 1 : 0;
+    }
   } else if (type === 'multiple') {
     const arr = Array.isArray(answer) ? answer : (answer == null ? [] : [answer]);
     answer = [...new Set(arr.map(Number).filter((n) => Number.isInteger(n)))].sort((a, b) => a - b);
@@ -246,6 +257,7 @@ function normalizeQuestionItem(it, label = '题目', defaultDifficulty = 'medium
   if (type === 'judge') {
     let answer;
     const raw = src.answer;
+    if (raw == null || raw === '') return { error: `${label}未选择正确答案` };
     if (typeof raw === 'boolean') answer = raw ? 0 : 1;
     else if (['正确', '对', 'true', 'A'].includes(String(raw))) answer = 0;
     else if (['错误', '错', 'false', 'B'].includes(String(raw))) answer = 1;
@@ -258,7 +270,8 @@ function normalizeQuestionItem(it, label = '题目', defaultDifficulty = 'medium
   if (options.length > 6) return { error: `${label}最多 6 个选项` };
   if (type === 'multiple') {
     if (options.length < 3 || options.some((o) => !o)) return { error: `${label}多选题至少填写 3 个非空选项` };
-    const rawAns = Array.isArray(src.answer) ? src.answer : (src.answer == null ? [] : [src.answer]);
+    const rawAns = (Array.isArray(src.answer) ? src.answer : (src.answer == null ? [] : [src.answer]))
+      .filter((v) => v != null && String(v).trim() !== '');
     const answers = [...new Set(rawAns.map(Number).filter((n) => Number.isInteger(n)))].sort((a, b) => a - b);
     if (answers.some((n) => n < 0 || n >= options.length)) return { error: `${label}答案选项不存在` };
     if (answers.length < 2) return { error: `${label}多选题至少选择 2 个正确答案` };
@@ -266,6 +279,7 @@ function normalizeQuestionItem(it, label = '题目', defaultDifficulty = 'medium
     return { question: { type, stem, options, answer: answers, analysis, knowledgePoint, difficulty } };
   }
   if (options.length < 2 || options.some((o) => !o)) return { error: `${label}至少填写 2 个非空选项` };
+  if (src.answer == null || String(src.answer).trim() === '') return { error: `${label}未选择正确答案` };
   const answer = Number(src.answer);
   if (!Number.isInteger(answer) || answer < 0 || answer >= options.length) return { error: `${label}未选择正确答案` };
   return { question: { type: 'single', stem, options, answer, analysis, knowledgePoint, difficulty } };
@@ -284,6 +298,7 @@ function quizTypeBreakdown(counts) {
 }
 
 module.exports = {
+  CODE_DEFAULT_LANGUAGE, CODE_DEFAULT_TIME_MS, CODE_DEFAULT_MEMORY_MB,
   QUIZ_TYPES,
   WRONGBOOK_TYPES,
   WRONGBOOK_TEXT_TYPES,

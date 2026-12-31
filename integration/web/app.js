@@ -867,6 +867,7 @@ import { ensureVendor } from './vendor-loader.js';
     if (v12) v12.enhanceTopbar();
     const out = $('#logout-btn');
     if (out) out.addEventListener('click', async () => {
+      clearTimer();
       try { await api('/api/auth/logout', { method: 'POST' }); } catch { /* ignore */ }
       state.me = null;
       state.learnHydratedFor = '';
@@ -5276,8 +5277,10 @@ import { ensureVendor } from './vendor-loader.js';
     const mBrand = $('#th-m-brand');
     if (mBrand) mBrand.addEventListener('click', () => { window.scrollTo(0, 0); location.hash = '#/teacher'; });
     const logout = async () => {
+      clearTimer();
       try { await api('/api/auth/logout', { method: 'POST' }); } catch { /* ignore */ }
       state.me = null;
+      state.learnHydratedFor = '';
       renderLogin();
     };
     const lo = $('#th-logout-btn');

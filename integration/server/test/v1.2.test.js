@@ -12,11 +12,11 @@ const web = (...p) => path.join(repo, 'integration', 'web', ...p);
 const read = (...p) => fs.readFileSync(path.join(root, ...p), 'utf8');
 
 test('v1.2.0 版本号与 PWA 缓存统一', () => {
-  assert.equal(JSON.parse(read('package.json')).version, '1.4.0');
-  assert.equal(JSON.parse(fs.readFileSync(path.join(repo, 'apps', 'ai-engine', 'package.json'), 'utf8')).version, '1.4.0');
-  assert.equal(JSON.parse(fs.readFileSync(path.join(repo, 'apps', 'ai-engine', 'package.json'), 'utf8')).version, '1.4.0');
+  assert.equal(JSON.parse(read('package.json')).version, '1.5.0');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(repo, 'apps', 'ai-engine', 'package.json'), 'utf8')).version, '1.5.0');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(repo, 'apps', 'ai-engine', 'package.json'), 'utf8')).version, '1.5.0');
   const sw = fs.readFileSync(web('sw.js'), 'utf8');
-  assert.ok(sw.includes('studyflow-v1.4.0-1'));
+  assert.ok(sw.includes('studyflow-v1.5.0-1'));
   for (const f of ['/v12.js', '/v12.css']) assert.ok(sw.includes(f), `SW 缺少 ${f}`);
   const html = fs.readFileSync(web('index.html'), 'utf8');
   assert.ok(html.includes('/v12.css'));
@@ -28,7 +28,7 @@ test('v1.2.0 数据库 schema v2 新表与补列存在', () => {
   for (const t of ['integration_password_reset', 'integration_teacher_invite', 'integration_department', 'integration_audit_log', 'integration_teacher_course', 'integration_teacher_chapter', 'integration_teacher_lesson', 'integration_course_question', 'integration_course_answer', 'integration_lesson_note', 'integration_study_time', 'integration_certificate', 'integration_class_group', 'integration_class_group_member', 'integration_homework_extension', 'integration_homework_review', 'integration_live_message', 'integration_live_attendance', 'integration_live_question', 'integration_live_answer', 'integration_direct_message', 'integration_ai_usage']) {
     assert.ok(src.includes(t), `缺少表 ${t}`);
   }
-  assert.equal(src.includes("SCHEMA_VERSION = '2'") || src.includes('SCHEMA_VERSION = "2"'), true);
+  assert.equal(src.includes("SCHEMA_VERSION = '3'") || src.includes('SCHEMA_VERSION = "3"'), true);
   for (const col of ['grade_weights_json', 'qr_dynamic', 'late_policy', 'annotations_json', 'rubric_scores_json', 'email_enabled', 'storage_driver']) assert.ok(src.includes(col), `缺少补列 ${col}`);
 });
 

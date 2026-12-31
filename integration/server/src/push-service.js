@@ -67,14 +67,15 @@ async function claimDedupe(q, key) {
  * 给若干用户发送 Web Push。
  * @returns {{sent:number, failed:number, removed:number, skippedQuiet:number, skippedDisabled:number, noSub:number}}
  */
-async function sendPushToUsers(userIds, payload, { q, force = false, now = new Date() } = {}) {
+async function sendPushToUsers(userIds, payload, { q, force = false, now = new Date(), role = 'student' } = {}) {
   const summary = { sent: 0, failed: 0, removed: 0, skippedQuiet: 0, skippedDisabled: 0, noSub: 0 };
   let ids = [...new Set((userIds || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
   if (!ids.length) return summary;
   await ensureVapid(q);
-  const subs = await q(`SELECT * FROM integration_push_subscription WHERE user_id IN (${ids.map(() => '?').join(',')}) ORDER BY id`, ids);
+  // 教师与学员分属 admin_users / users 两张表，id 可能相同：只发送给指定角色的订阅，避免串号
+  const subs = await q(`SELECT * FROM integration_push_subscription WHERE role=? AND user_id IN (${ids.map(() => '?').join(',')}) ORDER BY id`, [role, ...ids]);
   if (!subs.length) { summary.noSub = ids.length; return summary; }
-  const prefs = await q(`SELECT * FROM integration_notification_pref WHERE user_id IN (${ids.map(() => '?').join(',')})`, ids);
+  const prefs = await q(`SELECT * FROM integration_notification_pref WHERE role=? AND user_id IN (${ids.map(() => '?').join(',')})`, [role, ...ids]);
   const prefMap = new Map(prefs.map((p) => [Number(p.user_id), p]));
   const subByUser = new Map();
   for (const s of subs) {

@@ -56,7 +56,7 @@ const { normalizeCourseBlocks, BLOCK_TYPES } = require('./course-blocks');
 const { extractResourceText, searchResourceChunks } = require('./resource-rag');
 const { normalizeCompetitionQuestion, normalizeSelection, selectionToMask, maskToSelection, isSelectionCorrect } = require('./competition');
 const HUB_VERSION = require('../package.json').version;
-const SCHEMA_VERSION = '2';
+const SCHEMA_VERSION = '3';
 const DEFAULT_SESSION_SECRET = 'studyflow-hub-local-secret-change-me';
 dayjs.extend(utc);
 const SH_UTC_OFFSET_MIN = 480; // 学习不通按北京时间展示与比较数据库时间
@@ -414,6 +414,7 @@ const {
   QUIZ_TYPES, WRONGBOOK_TYPES, WRONGBOOK_TEXT_TYPES, WRONGBOOK_ALL_TYPES,
   QUESTION_TYPES, QUESTION_TYPE_LABEL, EXAM_SK_TYPES, EXAM_LOCAL_AUTO_TYPES, EXAM_MANUAL_TYPES,
   CALC_DEFAULT_TOLERANCE, DIFFICULTY_VALUES, DIFFICULTY_LABELS,
+  CODE_DEFAULT_LANGUAGE, CODE_DEFAULT_TIME_MS, CODE_DEFAULT_MEMORY_MB,
   normalizeDifficulty, normalizeTextAnswer, normalizeAcceptedAnswers, validateFillAnswers, validateCalcSpec,
   codeReferenceOf, isAutoCodeQuestion, isManualExamQuestion, codeLanguageLabel, sanitizeCodeConfig, validateCodeConfig,
   examLocalAutoCorrect, examReferenceText, normalizeStoredQuestion, normalizeQuestionItem, questionTypeCounts, quizTypeBreakdown,
@@ -2283,7 +2284,7 @@ app.post('/api/srs/on_dvr', async (req, res) => {
     const marker = '/html/';
     let rel = clean.includes(marker) ? clean.slice(clean.indexOf(marker) + marker.length) : clean.replace(/^.*?\/record\//, 'record/');
     rel = rel.replace(/^\/+/, '');
-    const url = `${PUBLIC_SRS_URL}/${rel}`;
+    const url = `${SRS_HTTP_PUBLIC_URL}/${rel}`;
     let size = null;
     try { const st = await fs.promises.stat(file); size = st.size; } catch { /* remote/unknown */ }
     const r = await pool.query(
@@ -3273,7 +3274,7 @@ app.post('/api/student/wrong-book/practice', auth('student'), async (req, res) =
         acceptedAnswers: Array.isArray(meta.acceptedAnswers) ? meta.acceptedAnswers : [],
         language: meta.language || CODE_DEFAULT_LANGUAGE,
         testCases: Array.isArray(meta.testCases) ? meta.testCases.slice(0, CODE_LIMITS.testMax) : [],
-        analysis: it.analysis || '', knowledgePoint: it.knowledgePoint || WRONGBOOK_UNCLASSIFIED,
+        analysis: it.analysis || '', knowledgePoint: it.knowledgePoint || WRONG_BOOK_UNCLASSIFIED,
         occurrences: it.occurrences || 0,
         latestSource: { kind: src0.kind || '', title: src0.title || '', submittedAt: src0.submittedAt || it.lastWrongAt || null },
       };
@@ -6729,7 +6730,7 @@ async function collectNotifications(user) {
     else { const u = await q1('SELECT name FROM users WHERE id=?', [d.from_id]).catch(() => null); sender = (u && u.name) || '学员'; }
     items.push({ id: `dm${d.id}`, type: '私信', title: `${sender} 发来私信`, body: String(d.content || d.attachment_name || '[附件]').slice(0, 90), time: d.created_at, read: false, url: `#/messages?role=${d.from_role}&id=${d.from_id}` });
   }
-  const states = await q('SELECT notif_key FROM integration_notification_state WHERE user_id=?', [uid]).catch(() => []);
+  const states = await q('SELECT notif_key FROM integration_notification_state WHERE user_id=? AND role=?', [uid, role]).catch(() => []);
   const readSet = new Set(states.map((x) => String(x.notif_key)));
   for (const it of items) if (readSet.has(it.id)) it.read = true;
   items.sort((a, b) => new Date(b.time || 0) - new Date(a.time || 0));
@@ -6744,13 +6745,13 @@ app.get('/api/notifications', auth(), async (req, res) => {
 app.post('/api/notifications/read', auth(), async (req, res) => {
   const key = String(req.body?.key || '').trim().slice(0, 64);
   if (!key) return res.status(400).json({ error: '缺少通知标识' });
-  await q('INSERT IGNORE INTO integration_notification_state (user_id, notif_key) VALUES (?,?)', [req.user.uid, key]);
+  await q('INSERT IGNORE INTO integration_notification_state (user_id, role, notif_key) VALUES (?,?,?)', [req.user.uid, req.user.role, key]);
   res.json({ ok: true });
 });
 app.post('/api/notifications/read-all', auth(), async (req, res) => {
   if (req.user.role === 'student') await q('UPDATE integration_reminder SET read_at=NOW() WHERE student_id=? AND read_at IS NULL', [req.user.uid]);
   const data = await collectNotifications(req.user);
-  for (const it of data.items) await q('INSERT IGNORE INTO integration_notification_state (user_id, notif_key) VALUES (?,?)', [req.user.uid, it.id]);
+  for (const it of data.items) await q('INSERT IGNORE INTO integration_notification_state (user_id, role, notif_key) VALUES (?,?,?)', [req.user.uid, req.user.role, it.id]);
   res.json({ ok: true });
 });
 
@@ -6764,12 +6765,13 @@ app.get('/api/push/public-key', auth(), async (req, res) => {
 });
 app.get('/api/push/status', auth(), async (req, res) => {
   const uid = req.user.uid;
+  const role = req.user.role;
   const cfg = await pushConfigForClient();
-  const cnt = Number((await q1('SELECT COUNT(*) AS n FROM integration_push_subscription WHERE user_id=?', [uid]))?.n || 0);
-  let pref = await q1('SELECT * FROM integration_notification_pref WHERE user_id=?', [uid]);
+  const cnt = Number((await q1('SELECT COUNT(*) AS n FROM integration_push_subscription WHERE user_id=? AND role=?', [uid, role]))?.n || 0);
+  let pref = await q1('SELECT * FROM integration_notification_pref WHERE user_id=? AND role=?', [uid, role]);
   if (!pref) {
-    await q('INSERT IGNORE INTO integration_notification_pref (user_id) VALUES (?)', [uid]);
-    pref = await q1('SELECT * FROM integration_notification_pref WHERE user_id=?', [uid]);
+    await q('INSERT IGNORE INTO integration_notification_pref (user_id, role) VALUES (?,?)', [uid, role]);
+    pref = await q1('SELECT * FROM integration_notification_pref WHERE user_id=? AND role=?', [uid, role]);
   }
   res.json({
     enabled: cfg.enabled, publicKey: cfg.publicKey, subscribed: cnt,
@@ -6788,19 +6790,19 @@ app.post('/api/push/subscribe', auth(), async (req, res) => {
     `INSERT INTO integration_push_subscription (user_id, role, endpoint_hash, endpoint, p256dh, auth, user_agent) VALUES (?,?,?,?,?,?,?)
      ON DUPLICATE KEY UPDATE user_id=VALUES(user_id), role=VALUES(role), endpoint=VALUES(endpoint), p256dh=VALUES(p256dh), auth=VALUES(auth), user_agent=VALUES(user_agent), last_seen_at=NOW(3)`,
     [req.user.uid, req.user.role, hash, endpoint, p256dh, authKey, ua]);
-  await q('INSERT IGNORE INTO integration_notification_pref (user_id) VALUES (?)', [req.user.uid]);
-  const cnt = Number((await q1('SELECT COUNT(*) AS n FROM integration_push_subscription WHERE user_id=?', [req.user.uid]))?.n || 0);
+  await q('INSERT IGNORE INTO integration_notification_pref (user_id, role) VALUES (?,?)', [req.user.uid, req.user.role]);
+  const cnt = Number((await q1('SELECT COUNT(*) AS n FROM integration_push_subscription WHERE user_id=? AND role=?', [req.user.uid, req.user.role]))?.n || 0);
   res.json({ ok: true, subscribed: cnt });
 });
 app.post('/api/push/unsubscribe', auth(), async (req, res) => {
   const endpoint = String(req.body?.endpoint || '').trim();
   if (endpoint) {
     const hash = crypto.createHash('sha256').update(endpoint).digest('hex');
-    await q('DELETE FROM integration_push_subscription WHERE user_id=? AND endpoint_hash=?', [req.user.uid, hash]);
+    await q('DELETE FROM integration_push_subscription WHERE user_id=? AND role=? AND endpoint_hash=?', [req.user.uid, req.user.role, hash]);
   } else {
-    await q('DELETE FROM integration_push_subscription WHERE user_id=?', [req.user.uid]);
+    await q('DELETE FROM integration_push_subscription WHERE user_id=? AND role=?', [req.user.uid, req.user.role]);
   }
-  const cnt = Number((await q1('SELECT COUNT(*) AS n FROM integration_push_subscription WHERE user_id=?', [req.user.uid]))?.n || 0);
+  const cnt = Number((await q1('SELECT COUNT(*) AS n FROM integration_push_subscription WHERE user_id=? AND role=?', [req.user.uid, req.user.role]))?.n || 0);
   res.json({ ok: true, subscribed: cnt });
 });
 app.post('/api/push/prefs', auth(), async (req, res) => {
@@ -6810,13 +6812,13 @@ app.post('/api/push/prefs', auth(), async (req, res) => {
   const clampHour = (v, d) => { const n = Math.round(Number(v)); return Number.isFinite(n) ? Math.max(0, Math.min(23, n)) : d; };
   const qs = clampHour(b.quietStart, 22), qe = clampHour(b.quietEnd, 8);
   await q(
-    `INSERT INTO integration_notification_pref (user_id, push_enabled, quiet_enabled, quiet_start, quiet_end) VALUES (?,?,?,?,?)
+    `INSERT INTO integration_notification_pref (user_id, role, push_enabled, quiet_enabled, quiet_start, quiet_end) VALUES (?,?,?,?,?,?)
      ON DUPLICATE KEY UPDATE push_enabled=VALUES(push_enabled), quiet_enabled=VALUES(quiet_enabled), quiet_start=VALUES(quiet_start), quiet_end=VALUES(quiet_end)`,
-    [req.user.uid, pushEnabled, quietEnabled, qs, qe]);
+    [req.user.uid, req.user.role, pushEnabled, quietEnabled, qs, qe]);
   res.json({ ok: true, prefs: { pushEnabled: !!pushEnabled, quietEnabled: !!quietEnabled, quietStart: qs, quietEnd: qe } });
 });
 app.post('/api/push/test', auth(), async (req, res) => {
-  const r = await sendPushToUsers([req.user.uid], { title: '学习不通 · 测试通知', body: 'Web Push 已连接成功；点击通知会打开学习工作台。', url: req.user.role === 'teacher' ? '#/teacher' : '#/student', tag: 'sf-test' }, { q, force: true });
+  const r = await sendPushToUsers([req.user.uid], { title: '学习不通 · 测试通知', body: 'Web Push 已连接成功；点击通知会打开学习工作台。', url: req.user.role === 'teacher' ? '#/teacher' : '#/student', tag: 'sf-test' }, { q, force: true, role: req.user.role });
   if (!r.sent && r.noSub) return res.status(400).json({ error: '当前账号还没有可用的推送订阅，请先开启浏览器通知', result: r });
   res.json({ ok: true, result: r });
 });
@@ -8502,14 +8504,14 @@ async function runPushScheduler(now = new Date()) {
   pushSchedulerRunning = true;
   const out = { reviewSent: 0, homeworkSent: 0, examSent: 0, errors: 0 };
   try {
-    const subs = await q('SELECT DISTINCT user_id FROM integration_push_subscription');
+    const subs = await q("SELECT DISTINCT user_id FROM integration_push_subscription WHERE role='student'");
     const dayKey = dayjs(now).utcOffset(8).format('YYYY-MM-DD');
     for (const row of subs) {
       const uid = Number(row.user_id);
       try {
         const user = await q1('SELECT id AS uid, name, email FROM users WHERE id=?', [uid]);
         if (!user) continue;
-        const pref = await q1('SELECT * FROM integration_notification_pref WHERE user_id=?', [uid]);
+        const pref = await q1("SELECT * FROM integration_notification_pref WHERE user_id=? AND role='student'", [uid]);
         if (pref && Number(pref.push_enabled) === 0) continue;
         if (inQuietHours(pref, now)) continue;
         // 1) 今日学习计划到期复习
@@ -9079,7 +9081,7 @@ registerV12Routes(app, {
   q, q1, pool, auth, classOwnedBy, addEvent, uploadLimiter, prepareUploadedFiles, scanAttachment,
   sendCsvDownload, storageConfig, putFileObject, getFileObject, deleteFileObject, storageInfo,
   mailConfig, UPLOAD_DIR, PUBLIC_HUB_URL, SESSION_SECRET, signinQrToken, signinUrl, getCourse,
-  sendPushToUsers, displayTeacher, sendMail,
+  sendPushToUsers, displayTeacher, sendMail, parseDateTime, dbTimeMs,
 });
 
 // ---- 静态前端（仅支持全新的 hash 路由入口 /）----

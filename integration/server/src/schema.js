@@ -704,19 +704,22 @@ function createSchema({ pool, q, q1, SCHEMA_VERSION }) {
         KEY idx_push_user (user_id)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·Web Push 浏览器订阅（v1.1.0）'`,
       `CREATE TABLE IF NOT EXISTS integration_notification_pref (
-        user_id INT NOT NULL PRIMARY KEY,
+        user_id INT NOT NULL,
+        role VARCHAR(16) NOT NULL DEFAULT 'student',
         push_enabled TINYINT(1) NOT NULL DEFAULT 1,
         quiet_enabled TINYINT(1) NOT NULL DEFAULT 1,
         quiet_start SMALLINT NOT NULL DEFAULT 22,
         quiet_end SMALLINT NOT NULL DEFAULT 8,
-        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·通知偏好与免打扰（v1.1.0）'`,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (user_id, role)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·通知偏好与免打扰（v1.5.0 按角色隔离）'`,
       `CREATE TABLE IF NOT EXISTS integration_notification_state (
         user_id INT NOT NULL,
+        role VARCHAR(16) NOT NULL DEFAULT 'student',
         notif_key VARCHAR(64) NOT NULL,
         read_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-        PRIMARY KEY (user_id, notif_key)
-      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·通知中心已读状态（v1.1.0）'`,
+        PRIMARY KEY (user_id, role, notif_key)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学习不通·通知中心已读状态（v1.5.0 按角色隔离）'`,
       `CREATE TABLE IF NOT EXISTS integration_push_log (
         dedupe_key VARCHAR(180) NOT NULL PRIMARY KEY,
         sent_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
@@ -1005,6 +1008,8 @@ function createSchema({ pool, q, q1, SCHEMA_VERSION }) {
       ['integration_signin_record','photo_key', 'ALTER TABLE integration_signin_record ADD COLUMN photo_key VARCHAR(255) NULL'],
       ['integration_signin_record','source', "ALTER TABLE integration_signin_record ADD COLUMN source VARCHAR(16) NOT NULL DEFAULT 'self'"],
       ['integration_notification_pref','email_enabled', 'ALTER TABLE integration_notification_pref ADD COLUMN email_enabled TINYINT(1) NOT NULL DEFAULT 0'],
+      ['integration_notification_pref','role', "ALTER TABLE integration_notification_pref ADD COLUMN role VARCHAR(16) NOT NULL DEFAULT 'student' AFTER user_id"],
+      ['integration_notification_state','role', "ALTER TABLE integration_notification_state ADD COLUMN role VARCHAR(16) NOT NULL DEFAULT 'student' AFTER user_id"],
       ['integration_teacher_course','category', "ALTER TABLE integration_teacher_course ADD COLUMN category VARCHAR(40) NOT NULL DEFAULT '机器学习'"],
       ['integration_teacher_course','cover_color', "ALTER TABLE integration_teacher_course ADD COLUMN cover_color VARCHAR(20) NOT NULL DEFAULT '#155e75'"],
       ['integration_teacher_lesson','subtitle_text', 'ALTER TABLE integration_teacher_lesson ADD COLUMN subtitle_text MEDIUMTEXT NULL'],
@@ -1015,10 +1020,19 @@ function createSchema({ pool, q, q1, SCHEMA_VERSION }) {
       ['integration_direct_message','attachment_key', 'ALTER TABLE integration_direct_message ADD COLUMN attachment_key VARCHAR(255) NULL'],
       ['integration_direct_message','attachment_storage_name', 'ALTER TABLE integration_direct_message ADD COLUMN attachment_storage_name VARCHAR(80) NULL'],
     ]) await ensureCol(table, colName, ddl);
+    // v1.5.0：教师与学员 id 可能相同，通知偏好主键从 user_id 升级为 (user_id, role)
+    const prefPk = await q("SELECT COLUMN_NAME AS c FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='integration_notification_pref' AND CONSTRAINT_NAME='PRIMARY' ORDER BY ORDINAL_POSITION");
+    if (prefPk.length === 1 && prefPk[0].c === 'user_id') {
+      await pool.query('ALTER TABLE integration_notification_pref DROP PRIMARY KEY, ADD PRIMARY KEY (user_id, role)');
+    }
+    const statePk = await q("SELECT COLUMN_NAME AS c FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='integration_notification_state' AND CONSTRAINT_NAME='PRIMARY' ORDER BY ORDINAL_POSITION");
+    if (!statePk.some((x) => x.c === 'role')) {
+      await pool.query('ALTER TABLE integration_notification_state DROP PRIMARY KEY, ADD PRIMARY KEY (user_id, role, notif_key)');
+    }
     const meta = await q1("SELECT v FROM integration_schema_meta WHERE k='schema_version'");
     if (!meta) {
       await q("INSERT INTO integration_schema_meta (k, v) VALUES ('schema_version', ?)", [SCHEMA_VERSION]);
-    } else if (!['1', String(SCHEMA_VERSION)].includes(String(meta.v))) {
+    } else if (!['1', '2', String(SCHEMA_VERSION)].includes(String(meta.v))) {
       throw new Error(`数据库结构版本 ${meta.v} 与新版本 ${SCHEMA_VERSION} 不一致；请先备份并手工迁移`);
     } else if (String(meta.v) !== String(SCHEMA_VERSION)) {
       await q("UPDATE integration_schema_meta SET v=? WHERE k='schema_version'", [SCHEMA_VERSION]);

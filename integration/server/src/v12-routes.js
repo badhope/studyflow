@@ -10,6 +10,7 @@ const path = require('path');
 const { Readable } = require('stream');
 const multer = require('multer');
 const ExcelJS = require('exceljs');
+const { parse: parseCsv } = require('csv-parse/sync');
 const mammoth = require('mammoth');
 const contentDisposition = require('content-disposition');
 const mime = require('mime-types');
@@ -19,11 +20,11 @@ const { createV12Files } = require('./v12-files');
 
 
 const emailRecent = new Map();
-function emailEnabled(uid) {
+function emailEnabled(key) {
   const now = Date.now();
-  const last = emailRecent.get(Number(uid)) || 0;
+  const last = emailRecent.get(String(key)) || 0;
   if (now - last < 60000) return false;
-  emailRecent.set(Number(uid), now);
+  emailRecent.set(String(key), now);
   if (emailRecent.size > 2000) { for (const [k, v] of emailRecent) if (now - v > 600000) emailRecent.delete(k); }
   return true;
 }
@@ -33,7 +34,7 @@ function registerV12Routes(app, ctx) {
     q, q1, pool, auth, classOwnedBy, addEvent, uploadLimiter, prepareUploadedFiles, scanAttachment,
     sendCsvDownload, storageConfig, putFileObject, getFileObject, deleteFileObject, storageInfo,
     mailConfig, UPLOAD_DIR, PUBLIC_HUB_URL, SESSION_SECRET, signinQrToken, signinUrl, getCourse,
-    sendPushToUsers, displayTeacher, sendMail,
+    sendPushToUsers, displayTeacher, sendMail, parseDateTime, dbTimeMs,
   } = ctx;
 
   const md5Pw = (pw, salt) => crypto.createHash('md5').update(String(pw) + String(salt)).digest('hex');
@@ -43,7 +44,11 @@ function registerV12Routes(app, ctx) {
   const isAdmin = (user) => !!user && (user.role === 'teacher') && String(process.env.ADMIN_EMAILS || 'admin@playedu.xyz').split(',').map((x) => x.trim().toLowerCase()).includes(String(user.email || '').toLowerCase());
   const requireAdmin = (req, res, next) => { if (!isAdmin(req.user)) return res.status(403).json({ error: '仅管理员可访问' }); next(); };
   const nowMs = () => Date.now();
-  const dbMs = (v) => { if (!v) return null; const t = new Date(v).getTime(); return Number.isFinite(t) ? t : null; };
+  const dbMs = (v) => {
+    if (!v) return null;
+    if (typeof dbTimeMs === 'function') return dbTimeMs(v);
+    const t = new Date(v).getTime(); return Number.isFinite(t) ? t : null;
+  };
   const cleanName = (s, n = 60) => String(s == null ? '' : s).trim().slice(0, n);
   const maskEmail = (e) => { const [a, b] = String(e || '').split('@'); if (!b) return ''; return `${a.slice(0, 2)}***@${b}`; };
 
@@ -590,17 +595,12 @@ function registerV12Routes(app, ctx) {
     if (String(courseId).startsWith('tc-')) { const acc = await courseAccess(String(courseId).slice(3), user); return acc.ok ? { ok: true, title: acc.course.title } : acc; }
     const course = getCourse(courseId);
     if (!course) return { status: 404, msg: '课程不存在' };
-    if (user.role === 'student') {
-      const done = await q1('SELECT 1 AS x FROM integration_builtin_progress WHERE user_id=? AND course_id=?', [user.uid, courseId]);
-      if (!done) {
-        const any = await q1('SELECT 1 AS x FROM integration_builtin_progress WHERE user_id=? AND course_id=? LIMIT 1', [user.uid, courseId]);
-        if (!any) { /* 允许未开始学员在已登录状态提问，课程为公开基础课 */ }
-      }
-    }
     return { ok: true, title: course.title };
   }
   app.get('/api/courses/:courseId/questions', auth(), async (req, res) => {
     const courseId = String(req.params.courseId || '').slice(0, 64);
+    const acc = await builtinOrSelfAccess(courseId, req.user);
+    if (!acc.ok) return res.status(acc.status).json({ error: acc.msg });
     const lessonIdx = Number(req.query.lessonIdx);
     const params = [courseId]; let where = 'course_id=?';
     if (Number.isInteger(lessonIdx) && lessonIdx >= 0) { where += ' AND lesson_idx=?'; params.push(lessonIdx); }
@@ -874,19 +874,16 @@ function registerV12Routes(app, ctx) {
 
   // ======================= 7. 题库导入导出 =======================
   const qImportMw = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024, files: 1 } }).single('file');
+  // CSV 解析使用成熟的 csv-parse（支持单元格内换行、转义引号、BOM 与不规则列数）
   function parseCsvText(text) {
-    const rows = []; let row = [], cur = '', inQ = false;
-    const s = String(text || '').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-    for (let i = 0; i < s.length; i++) {
-      const ch = s[i];
-      if (inQ) { if (ch === '"') { if (s[i + 1] === '"') { cur += '"'; i += 1; } else inQ = false; } else cur += ch; }
-      else if (ch === '"') inQ = true;
-      else if (ch === ',') { row.push(cur); cur = ''; }
-      else if (ch === '\n') { row.push(cur); cur = ''; if (row.some((x) => x.trim() !== '')) rows.push(row); row = []; }
-      else cur += ch;
+    const src = String(text || '').replace(/^\uFEFF/, '');
+    if (!src.trim()) return [];
+    try {
+      return parseCsv(src, { bom: true, skip_empty_lines: true, relax_column_count: true, relax_quotes: true })
+        .filter((row) => row.some((x) => String(x).trim() !== ''));
+    } catch (e) {
+      throw new Error(`CSV 格式不正确：${String(e.message || '').slice(0, 100)}`);
     }
-    row.push(cur); if (row.some((x) => x.trim() !== '')) rows.push(row);
-    return rows;
   }
   function rowsObjects(rows) {
     if (!rows.length) return [];
@@ -911,7 +908,8 @@ function registerV12Routes(app, ctx) {
       const rows = parseCsvText(file.buffer.toString('utf8'));
       return rowsObjects(rows).map((x, i) => normalizeImportQuestion(x, i));
     }
-    if (ext === '.xlsx' || ext === '.xls') {
+    if (ext === '.xls') throw new Error('暂不支持旧版 .xls，请在 Excel 中另存为 .xlsx 后再导入');
+    if (ext === '.xlsx') {
       const wb = new ExcelJS.Workbook(); await wb.xlsx.load(file.buffer);
       const ws = wb.worksheets[0]; if (!ws) throw new Error('Excel 中没有工作表');
       const rows = []; ws.eachRow((r) => { rows.push(r.values.slice(1).map((v) => { if (v == null) return ''; if (typeof v === 'object' && v.text) return v.text; if (Array.isArray(v.richText)) return v.richText.map((x) => x.text).join(''); return String(v); })); });
@@ -922,7 +920,7 @@ function registerV12Routes(app, ctx) {
       return parseQuestionText(out.value || '');
     }
     if (ext === '.txt' || ext === '.md') return parseQuestionText(file.buffer.toString('utf8'));
-    throw new Error('仅支持 .xlsx/.xls/.csv/.json/.docx/.txt');
+    throw new Error('仅支持 .xlsx/.csv/.json/.docx/.txt/.md');
   }
   app.post('/api/teacher/classes/:id/questions/import', auth('teacher'), (req, res, next) => {
     if (req.is('multipart/form-data')) return qImportMw(req, res, (e) => { if (e) return res.status(400).json({ error: `文件解析失败：${e.message}` }); next(); });
@@ -1130,11 +1128,20 @@ function registerV12Routes(app, ctx) {
     const member = await q1('SELECT 1 AS x FROM integration_class_member WHERE class_id=? AND user_id=?', [acc.hw.class_id, userId]);
     if (!member) return res.status(400).json({ error: '该学员不在班级中' });
     const raw = String(req.body?.deadline || '').trim();
-    const d = new Date(raw.replace(' ', 'T'));
-    if (!raw || !Number.isFinite(d.getTime())) return res.status(400).json({ error: '请填写有效的延期截止时间' });
+    if (!raw) return res.status(400).json({ error: '请填写有效的延期截止时间' });
+    // deadline 约定为北京时间墙钟（前端 datetime-local 原样传 YYYY-MM-DDTHH:mm）；带时区则换算为北京时间
+    let local = '';
+    if (typeof parseDateTime === 'function') {
+      const dt = parseDateTime(raw);
+      if (!dt) return res.status(400).json({ error: '请填写有效的延期截止时间' });
+      local = dt.format('YYYY-MM-DD HH:mm:ss');
+    } else {
+      const d = new Date(raw.replace(' ', 'T'));
+      if (!Number.isFinite(d.getTime())) return res.status(400).json({ error: '请填写有效的延期截止时间' });
+      const pad = (n) => String(n).padStart(2, '0');
+      local = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:00`;
+    }
     const reason = cleanName(req.body?.reason, 160);
-    const pad = (n) => String(n).padStart(2, '0');
-    const local = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:00`;
     await q('INSERT INTO integration_homework_extension (homework_id, user_id, deadline, reason) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE deadline=VALUES(deadline), reason=VALUES(reason)', [acc.hw.id, userId, local, reason]);
     await audit(req.user, 'homework_extension', 'homework', acc.hw.id, { userId, deadline: local });
     res.json({ ok: true });
@@ -1341,6 +1348,19 @@ function registerV12Routes(app, ctx) {
   });
 
   // ======================= 11. 私信与通知 =======================
+  // 仅允许同一班级内的师生互发私信（学生只能联系自己的任课教师，教师只能联系自己所带班级的学员）
+  async function canMessage(me, otherRole, otherId) {
+    if (!me || !otherId || me.role === otherRole) return false;
+    if (me.role === 'student' && otherRole === 'teacher') {
+      const r = await q1('SELECT 1 AS x FROM integration_class_member m JOIN integration_class c ON c.id=m.class_id WHERE m.user_id=? AND c.teacher_id=? LIMIT 1', [me.uid, otherId]);
+      return !!r;
+    }
+    if (me.role === 'teacher' && otherRole === 'student') {
+      const r = await q1('SELECT 1 AS x FROM integration_class_member m JOIN integration_class c ON c.id=m.class_id WHERE c.teacher_id=? AND m.user_id=? LIMIT 1', [me.uid, otherId]);
+      return !!r;
+    }
+    return false;
+  }
   app.get('/api/messages/contacts', auth(), async (req, res) => {
     const me = req.user;
     const unreadRows = await q('SELECT from_role, from_id, COUNT(*) AS n FROM integration_direct_message WHERE to_role=? AND to_id=? AND read_at IS NULL GROUP BY from_role, from_id', [me.role, me.uid]);
@@ -1364,6 +1384,7 @@ function registerV12Routes(app, ctx) {
     const otherId = Number(req.query.id || 0);
     if (!otherId) return res.status(400).json({ error: '缺少联系人' });
     const me = req.user;
+    if (!(await canMessage(me, otherRole, otherId))) return res.status(403).json({ error: '只能查看同班级师生的私信' });
     const rows = await q(
       `SELECT * FROM (SELECT * FROM integration_direct_message
         WHERE (from_role=? AND from_id=? AND to_role=? AND to_id=?) OR (from_role=? AND from_id=? AND to_role=? AND to_id=?)
@@ -1386,6 +1407,7 @@ function registerV12Routes(app, ctx) {
     if (!toId) return res.status(400).json({ error: '缺收信人' });
     const target = toRole === 'teacher' ? await q1('SELECT id FROM admin_users WHERE id=?', [toId]) : await q1('SELECT id FROM users WHERE id=? AND deleted=0', [toId]);
     if (!target) return res.status(404).json({ error: '收信人不存在' });
+    if (!(await canMessage(me, toRole, toId))) return res.status(403).json({ error: '只能给同班级的师生发送私信' });
     const content = String(req.body?.content || '').trim().slice(0, 1500);
     let att = null;
     if (req.file) {
@@ -1404,15 +1426,15 @@ function registerV12Routes(app, ctx) {
     if (toRole === 'student') {
       try { await sendPushToUsers([toId], { title: `新私信 · ${displayTeacher(me.name) || '学习不通'}`, body: (content || att?.name || '[附件]').slice(0, 70), url: `#/messages?role=${me.role}&id=${me.uid}`, tag: `dm-${r.insertId}` }, { q }); } catch { /* */ }
     }
-    if (emailEnabled(toId)) {
+    if (emailEnabled(`${toRole}:${toId}`)) {
       (async () => {
         try {
           const targetUser = toRole === 'teacher' ? await q1('SELECT email FROM admin_users WHERE id=?', [toId]) : await q1('SELECT email FROM users WHERE id=? AND deleted=0', [toId]);
           if (!targetUser || !targetUser.email) return;
-          const prefRow = await q1('SELECT email_enabled FROM integration_notification_pref WHERE user_id=?', [toId]);
+          const prefRow = await q1('SELECT email_enabled FROM integration_notification_pref WHERE user_id=? AND role=?', [toId, toRole]);
           if (!prefRow || !Number(prefRow.email_enabled)) return;
-          const sent = await sendMail({ to: targetUser.email, subject: `学习不通 · ${displayTeacher(me.name) || '新'}给你发来私信`, text: `${displayTeacher(me.name) || '对方'}：${content || '[附件] ' + (att?.name || '')}\n\n登录学习不通查看并回复：${PUBLIC_HUB_URL}/#/messages?role=${me.role}&id=${me.uid}`, throttleMs: 60000, key: `dm-${me.role}-${me.uid}-${toId}` });
-          if (sent && sent.ok) await q('INSERT IGNORE INTO integration_notification_pref (user_id, email_enabled) VALUES (?, 1) ON DUPLICATE KEY UPDATE updated_at=NOW()', [toId]);
+          const sent = await sendMail({ to: targetUser.email, subject: `学习不通 · ${displayTeacher(me.name) || '新'}给你发来私信`, text: `${displayTeacher(me.name) || '对方'}：${content || '[附件] ' + (att?.name || '')}\n\n登录学习不通查看并回复：${PUBLIC_HUB_URL}/#/messages?role=${me.role}&id=${me.uid}`, throttleMs: 60000, key: `dm-${me.role}-${me.uid}-${toRole}-${toId}` });
+          if (sent && sent.ok) await q('INSERT IGNORE INTO integration_notification_pref (user_id, role, email_enabled) VALUES (?,?,1) ON DUPLICATE KEY UPDATE updated_at=NOW()', [toId, toRole]);
         } catch { /* */ }
       })();
     }
@@ -1430,13 +1452,13 @@ function registerV12Routes(app, ctx) {
 
   // ---- 邮件通知偏好（站内私信邮件提醒） ----
   app.get('/api/settings/email-pref', auth(), async (req, res) => {
-    const row = await q1('SELECT email_enabled FROM integration_notification_pref WHERE user_id=?', [req.user.uid]);
+    const row = await q1('SELECT email_enabled FROM integration_notification_pref WHERE user_id=? AND role=?', [req.user.uid, req.user.role]);
     res.json({ emailEnabled: !!(row && Number(row.email_enabled)), emailConfigured: !!mailConfig().configured });
   });
   app.post('/api/settings/email-pref', auth(), async (req, res) => {
     const enabled = req.body?.enabled ? 1 : 0;
     if (enabled && !mailConfig().configured) return res.status(400).json({ error: '服务器尚未配置发信邮箱（SMTP），暂时无法开启邮件提醒' });
-    await q('INSERT INTO integration_notification_pref (user_id, email_enabled) VALUES (?,?) ON DUPLICATE KEY UPDATE email_enabled=VALUES(email_enabled)', [req.user.uid, enabled]);
+    await q('INSERT INTO integration_notification_pref (user_id, role, email_enabled) VALUES (?,?,?) ON DUPLICATE KEY UPDATE email_enabled=VALUES(email_enabled)', [req.user.uid, req.user.role, enabled]);
     res.json({ ok: true, emailEnabled: !!enabled });
   });
 

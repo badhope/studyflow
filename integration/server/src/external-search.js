@@ -1,6 +1,17 @@
 'use strict';
 /** v1.2.0 外部百科引用（best-effort，2.5s 超时，不可用自动跳过，不阻塞 AI 回答）。 */
-function stripHtml(s) { return String(s || '').replace(/<[^>]+>/g, '').replace(/&[a-z#0-9]+;/gi, ' ').replace(/\s+/g, ' ').trim(); }
+const { convert: htmlToText } = require('html-to-text');
+// 使用 html-to-text 处理标签、实体、脚本/样式与空白（替代手写正则去标签）
+function stripHtml(s) {
+  try {
+    return htmlToText(String(s || ''), {
+      wordwrap: false,
+      selectors: [{ selector: 'a', options: { ignoreHref: true } }, { selector: 'img', format: 'skip' }],
+    }).replace(/\s+/g, ' ').trim();
+  } catch {
+    return String(s || '').replace(/\s+/g, ' ').trim();
+  }
+}
 async function searchExternal(query) {
   const q = String(query || '').trim().slice(0, 80);
   if (!q || q.length < 2) return [];

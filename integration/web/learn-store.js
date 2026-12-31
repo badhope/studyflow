@@ -22,7 +22,8 @@ export function createLearnStore({
         else quiz[idx] = { correct: Math.max(0, Number(v) || 0), total: 0 };
       }
     }
-    const last = Number(src.last);
+    const lastRaw = src.last;
+    const last = lastRaw == null || lastRaw === '' ? NaN : Number(lastRaw);
     return { done: learnIntList(src.done), visited: learnIntList(src.visited), quiz, last: Number.isInteger(last) && last >= 0 ? last : null };
   }
   function mergeLearnRecords(a, b) {
@@ -45,24 +46,46 @@ export function createLearnStore({
     if (!rec) return;
     api('/api/learn/progress', { method: 'POST', body: { courseId, progress: rec } }).catch(() => {});
   }
+  const learnHydrateInflight = new Map();
   async function hydrateLearnProgressFromServer() {
-    if (!getMe()) return false;
     const m = getMe();
+    if (!m) return false;
     const key = `${m.role}_${m.id}`;
     if (sessionState.learnHydratedFor === key) return false;
-    sessionState.learnHydratedFor = key;
-    try {
-      const d = await api('/api/learn/progress');
-      const local = readLearnProgress();
-      let changed = false;
-      for (const [cid, remote] of Object.entries(d.items || {})) {
-        const before = normalizeLearnRecord(local[cid]);
-        const merged = mergeLearnRecords(before, remote);
-        if (JSON.stringify(merged) !== JSON.stringify(before)) { local[cid] = merged; changed = true; }
-      }
-      if (changed) writeLearnProgress(local);
-      return changed;
-    } catch { return false; }
+    // 同一账号并发调用共用一次请求；失败不标记已同步，下次进入页面可重试
+    if (learnHydrateInflight.has(key)) return learnHydrateInflight.get(key);
+    const task = (async () => {
+      try {
+        const d = await api('/api/learn/progress');
+        const now = getMe();
+        if (!now || `${now.role}_${now.id}` !== key) return false; // 请求期间已退出或切换账号，丢弃结果
+        const local = readLearnProgress();
+        const remoteItems = d.items && typeof d.items === 'object' ? d.items : {};
+        let changed = false;
+        const toSync = [];
+        // 取本地与服务端课程键的并集：本地离线新学、服务端还没有记录的课程也要参与合并与回传
+        for (const cid of new Set([...Object.keys(local), ...Object.keys(remoteItems)])) {
+          if (!/^[A-Za-z0-9_-]{1,64}$/.test(cid)) continue;
+          const before = normalizeLearnRecord(local[cid]);
+          const remoteNorm = normalizeLearnRecord(remoteItems[cid]);
+          const merged = mergeLearnRecords(before, remoteNorm);
+          if (JSON.stringify(merged) !== JSON.stringify(before)) { local[cid] = merged; changed = true; }
+          // 本地有服务端没有的进度（如离线学习）时回传合并结果，避免只合并不落库
+          if (JSON.stringify(merged) !== JSON.stringify(remoteNorm)) toSync.push([cid, merged]);
+        }
+        if (changed) writeLearnProgress(local);
+        let syncFailed = false;
+        if (toSync.length) {
+          const results = await Promise.allSettled(toSync.map(([cid, rec]) => api('/api/learn/progress', { method: 'POST', body: { courseId: cid, progress: rec } })));
+          syncFailed = results.some((r) => r.status === 'rejected');
+        }
+        if (!syncFailed) sessionState.learnHydratedFor = key;
+        return changed;
+      } catch { return false; }
+      finally { learnHydrateInflight.delete(key); }
+    })();
+    learnHydrateInflight.set(key, task);
+    return task;
   }
   function courseDoneIndexes(course) {
     const all = readLearnProgress();
