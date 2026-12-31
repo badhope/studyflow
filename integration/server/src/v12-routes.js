@@ -10,6 +10,7 @@ const path = require('path');
 const { Readable } = require('stream');
 const multer = require('multer');
 const ExcelJS = require('exceljs');
+const XLSX = require('@e965/xlsx');
 const { parse: parseCsv } = require('csv-parse/sync');
 const mammoth = require('mammoth');
 const contentDisposition = require('content-disposition');
@@ -27,6 +28,25 @@ function emailEnabled(key) {
   emailRecent.set(String(key), now);
   if (emailRecent.size > 2000) { for (const [k, v] of emailRecent) if (now - v > 600000) emailRecent.delete(k); }
   return true;
+}
+
+function rowsObjects(rows) {
+  if (!rows.length) return [];
+  const norm = (h) => String(h || '').trim().toLowerCase().replace(/\s+/g, '');
+  const map = { '题型': 'type', 'type': 'type', '题干': 'stem', 'stem': 'stem', '选项': 'options', 'options': 'options', '答案': 'answer', 'answer': 'answer', '解析': 'analysis', 'analysis': 'analysis', '知识点': 'knowledgePoint', 'knowledgepoint': 'knowledgePoint', '难度': 'difficulty', 'difficulty': 'difficulty' };
+  const head = rows[0].map((h) => map[norm(h)] || norm(h));
+  return rows.slice(1).map((r) => { const o = {}; head.forEach((k, i) => { if (k) o[k] = r[i] == null ? '' : r[i]; }); return o; });
+}
+
+/** 旧版 BIFF .xls 解析（@e965/xlsx 维护分支，同一套表头映射转为题库对象） */
+function parseXlsObjects(buffer) {
+  const wb = XLSX.read(buffer, { type: 'buffer' });
+  const ws = wb.Sheets[wb.SheetNames[0]];
+  if (!ws) throw new Error('Excel 中没有工作表');
+  const rows = XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: '' })
+    .map((r) => (Array.isArray(r) ? r : []))
+    .filter((r) => r.some((x) => String(x).trim() !== ''));
+  return rowsObjects(rows);
 }
 
 function registerV12Routes(app, ctx) {
@@ -885,18 +905,11 @@ function registerV12Routes(app, ctx) {
       throw new Error(`CSV 格式不正确：${String(e.message || '').slice(0, 100)}`);
     }
   }
-  function rowsObjects(rows) {
-    if (!rows.length) return [];
-    const norm = (h) => String(h || '').trim().toLowerCase().replace(/\s+/g, '');
-    const map = { '题型': 'type', 'type': 'type', '题干': 'stem', 'stem': 'stem', '选项': 'options', 'options': 'options', '答案': 'answer', 'answer': 'answer', '解析': 'analysis', 'analysis': 'analysis', '知识点': 'knowledgePoint', 'knowledgepoint': 'knowledgePoint', '难度': 'difficulty', 'difficulty': 'difficulty' };
-    const head = rows[0].map((h) => map[norm(h)] || norm(h));
-    return rows.slice(1).map((r) => { const o = {}; head.forEach((k, i) => { if (k) o[k] = r[i] == null ? '' : r[i]; }); return o; });
-  }
   async function questionsFromUpload(file, body) {
     if (!file) {
       if (body?.text) return parseQuestionText(body.text);
       if (Array.isArray(body?.questions)) return body.questions.map((x, i) => normalizeImportQuestion(x, i));
-      throw new Error('请上传 .xlsx/.csv/.json/.docx/.txt 文件，或粘贴题库文本');
+      throw new Error('请上传 .xls/.xlsx/.csv/.json/.docx/.txt 文件，或粘贴题库文本');
     }
     const ext = path.extname(file.originalname || '').toLowerCase();
     if (ext === '.json') {
@@ -908,7 +921,10 @@ function registerV12Routes(app, ctx) {
       const rows = parseCsvText(file.buffer.toString('utf8'));
       return rowsObjects(rows).map((x, i) => normalizeImportQuestion(x, i));
     }
-    if (ext === '.xls') throw new Error('暂不支持旧版 .xls，请在 Excel 中另存为 .xlsx 后再导入');
+    if (ext === '.xls') {
+      const rows = parseXlsObjects(file.buffer);
+      return rows.map((x, i) => normalizeImportQuestion(x, i));
+    }
     if (ext === '.xlsx') {
       const wb = new ExcelJS.Workbook(); await wb.xlsx.load(file.buffer);
       const ws = wb.worksheets[0]; if (!ws) throw new Error('Excel 中没有工作表');
@@ -920,7 +936,7 @@ function registerV12Routes(app, ctx) {
       return parseQuestionText(out.value || '');
     }
     if (ext === '.txt' || ext === '.md') return parseQuestionText(file.buffer.toString('utf8'));
-    throw new Error('仅支持 .xlsx/.csv/.json/.docx/.txt/.md');
+    throw new Error('仅支持 .xls/.xlsx/.csv/.json/.docx/.txt/.md');
   }
   app.post('/api/teacher/classes/:id/questions/import', auth('teacher'), (req, res, next) => {
     if (req.is('multipart/form-data')) return qImportMw(req, res, (e) => { if (e) return res.status(400).json({ error: `文件解析失败：${e.message}` }); next(); });
@@ -1488,4 +1504,4 @@ function registerV12Routes(app, ctx) {
   });
 }
 
-module.exports = { registerV12Routes };
+module.exports = { registerV12Routes, parseXlsObjects };

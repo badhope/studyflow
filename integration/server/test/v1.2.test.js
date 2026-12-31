@@ -12,11 +12,11 @@ const web = (...p) => path.join(repo, 'integration', 'web', ...p);
 const read = (...p) => fs.readFileSync(path.join(root, ...p), 'utf8');
 
 test('v1.2.0 版本号与 PWA 缓存统一', () => {
-  assert.equal(JSON.parse(read('package.json')).version, '1.5.0');
-  assert.equal(JSON.parse(fs.readFileSync(path.join(repo, 'apps', 'ai-engine', 'package.json'), 'utf8')).version, '1.5.0');
-  assert.equal(JSON.parse(fs.readFileSync(path.join(repo, 'apps', 'ai-engine', 'package.json'), 'utf8')).version, '1.5.0');
+  assert.equal(JSON.parse(read('package.json')).version, '1.6.0');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(repo, 'apps', 'ai-engine', 'package.json'), 'utf8')).version, '1.6.0');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(repo, 'apps', 'ai-engine', 'package.json'), 'utf8')).version, '1.6.0');
   const sw = fs.readFileSync(web('sw.js'), 'utf8');
-  assert.ok(sw.includes('studyflow-v1.5.0-1'));
+  assert.ok(sw.includes('studyflow-v1.6.0-1'));
   for (const f of ['/v12.js', '/v12.css']) assert.ok(sw.includes(f), `SW 缺少 ${f}`);
   const html = fs.readFileSync(web('index.html'), 'utf8');
   assert.ok(html.includes('/v12.css'));
@@ -47,7 +47,7 @@ test('v1.2.0 后端路由模块挂载且关键端点齐全', () => {
 });
 
 test('v1.2.0 账号安全与数据一致性代码路径', () => {
-  const idx = read('src', 'index.js') + read('src', 'session.js');
+  const idx = fs.readdirSync(path.join(__dirname, '..', 'src')).filter((f) => f.endsWith('.js')).map((f) => read('src', f)).join('\n') + read('src', 'session.js');
   for (const marker of ['agree', 'validEmail', 'integration_password_reset', 'mergeBuiltinProgress', 'collectKpSamples', 'builtin_quiz_submit', 'integration_study_time', 'searchExternal', 'integration_ai_usage', 'qrToken', 'verifySigninQrToken', 'rubric_scores_json', 'annotations_json']) assert.ok(idx.includes(marker), `缺少 ${marker}`);
   assert.ok(idx.includes('secure: isHttps') || idx.includes('secure: true') || idx.includes('secure: isSecure'), 'Cookie 未设置 Secure');
   assert.ok(idx.includes("rateLimit") || idx.includes('loginLimiter'));

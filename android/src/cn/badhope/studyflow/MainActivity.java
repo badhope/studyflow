@@ -25,6 +25,7 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.content.SharedPreferences;
 import android.widget.FrameLayout;
 import android.widget.ProgressBar;
 import android.widget.Toast;
@@ -73,11 +74,16 @@ public class MainActivity extends Activity {
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         s.setJavaScriptCanOpenWindowsAutomatically(true);
         s.setGeolocationEnabled(true);
-        s.setUserAgentString(s.getUserAgentString() + " StudyFlowAndroid/1.4.0");
+        s.setUserAgentString(s.getUserAgentString() + " StudyFlowAndroid/1.6.0");
+
+        s.setCacheMode(WebSettings.LOAD_DEFAULT);
 
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);
         cm.setAcceptThirdPartyCookies(webView, true);
+        NativeNotify.ensureChannel(this);
+        NativeNotify.askPermission(this);
+        NativeNotify.schedule(this);
 
         webView.addJavascriptInterface(new ShareBridge(), "StudyFlowAndroid");
 
@@ -96,6 +102,8 @@ public class MainActivity extends Activity {
             public void onPageFinished(WebView view, String url) {
                 progressBar.setVisibility(View.GONE);
                 CookieManager.getInstance().flush();
+                String ck = CookieManager.getInstance().getCookie(HOME_URL);
+                if (ck != null && !ck.trim().isEmpty()) NativeNotify.saveCookie(MainActivity.this, ck);
             }
 
             @Override
@@ -152,21 +160,8 @@ public class MainActivity extends Activity {
         });
 
         webView.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> {
-            try {
-                String name = URLUtil.guessFileName(url, contentDisposition, mimetype);
-                DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
-                req.setMimeType(mimetype);
-                req.addRequestHeader("User-Agent", userAgent);
-                String cookie = CookieManager.getInstance().getCookie(url);
-                if (cookie != null) req.addRequestHeader("Cookie", cookie);
-                req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-                req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
-                DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
-                dm.enqueue(req);
-                Toast.makeText(MainActivity.this, "开始下载：" + name, Toast.LENGTH_SHORT).show();
-            } catch (Exception e) {
-                Toast.makeText(MainActivity.this, "下载失败，请用浏览器打开", Toast.LENGTH_SHORT).show();
-            }
+            String name = URLUtil.guessFileName(url, contentDisposition, mimetype);
+            enqueueNativeDownload(url, name, mimetype, userAgent);
         });
 
         if (savedInstanceState == null) {
@@ -198,6 +193,66 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String platform() {
             return "android";
+        }
+
+        @JavascriptInterface
+        public void syncSession() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    String ck = CookieManager.getInstance().getCookie(HOME_URL);
+                    if (ck != null && !ck.trim().isEmpty()) {
+                        NativeNotify.saveCookie(MainActivity.this, ck);
+                        NativeNotify.schedule(MainActivity.this);
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void downloadFile(final String url, final String name) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    if (!isTrustedDownloadUrl(url)) {
+                        Toast.makeText(MainActivity.this, "仅支持下载学习不通站内文件", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    enqueueNativeDownload(url, name == null || name.trim().isEmpty() ? "studyflow-file" : name.trim(), "", webView.getSettings().getUserAgentString());
+                }
+            });
+        }
+    }
+
+    private boolean isTrustedDownloadUrl(String url) {
+        try {
+            Uri uri = Uri.parse(url);
+            String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase();
+            String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase();
+            if (!scheme.equals("https") && !scheme.equals("http")) return false;
+            return host.equals("study.badhope.top") || host.equals("h5.study.badhope.top") || host.equals("s3.badhope.top") || host.endsWith(".study.badhope.top");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void enqueueNativeDownload(String url, String name, String mimetype, String userAgent) {
+        try {
+            String safe = name == null ? "studyflow-file" : name.replaceAll("[\\\\/:*?\"<>|]+", "_");
+            if (safe.length() > 120) safe = safe.substring(safe.length() - 120);
+            DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
+            if (mimetype != null && !mimetype.isEmpty()) req.setMimeType(mimetype);
+            req.addRequestHeader("User-Agent", userAgent == null ? webView.getSettings().getUserAgentString() : userAgent);
+            String cookie = CookieManager.getInstance().getCookie(url);
+            if (cookie == null || cookie.isEmpty()) cookie = CookieManager.getInstance().getCookie(HOME_URL);
+            if (cookie != null) req.addRequestHeader("Cookie", cookie);
+            req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, safe);
+            DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+            dm.enqueue(req);
+            Toast.makeText(MainActivity.this, "开始下载：" + safe, Toast.LENGTH_SHORT).show();
+        } catch (Exception e) {
+            Toast.makeText(MainActivity.this, "下载失败，请用浏览器打开", Toast.LENGTH_SHORT).show();
         }
     }
 

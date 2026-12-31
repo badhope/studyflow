@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
+VERSION="${VERSION:-1.6.0}"
+VERSION_CODE="${VERSION_CODE:-1600}"
 SDK="${ANDROID_HOME:-/home/user/android-sdk}"
 BT="${BUILD_TOOLS:-$SDK/build-tools/34.0.0}"
 PLATFORM="${PLATFORM_JAR:-$SDK/platforms/android-35/android.jar}"
@@ -11,7 +13,7 @@ mkdir -p "$OUT/classes" "$OUT/dex" "$OUT/res-compiled"
 "$BT/aapt2" compile --dir "$ROOT/res" -o "$OUT/res-compiled/res.zip"
 # 2. link resources + manifest
 "$BT/aapt2" link -o "$OUT/base-unsigned.apk" -I "$PLATFORM" --manifest "$ROOT/AndroidManifest.xml" \
-  --java "$OUT/gen" --min-sdk-version 24 --target-sdk-version 35 --version-code 1400 --version-name 1.4.0 \
+  --java "$OUT/gen" --min-sdk-version 24 --target-sdk-version 35 --version-code "$VERSION_CODE" --version-name "$VERSION" \
   "$OUT/res-compiled/res.zip"
 # 3. compile Java
 find "$ROOT/src" -name '*.java' > "$OUT/sources.txt"
@@ -39,6 +41,6 @@ if [ ! -f "$KEYSTORE" ]; then
     -dname "CN=StudyFlow, OU=StudyFlow, O=StudyFlow, L=Chaozhou, S=Guangdong, C=CN" >/dev/null 2>&1
 fi
 "$BT/apksigner" sign --ks "$KEYSTORE" --ks-key-alias "$KEY_ALIAS" --ks-pass env:ANDROID_KS_PASS --key-pass env:ANDROID_KEY_PASS \
-  --out "$OUT/studyflow-android-v1.4.0.apk" "$OUT/aligned.apk"
-"$BT/apksigner" verify --verbose "$OUT/studyflow-android-v1.4.0.apk" | head -6
-ls -lh "$OUT/studyflow-android-v1.4.0.apk"
+  --out "$OUT/studyflow-android-v${VERSION}.apk" "$OUT/aligned.apk"
+"$BT/apksigner" verify --verbose "$OUT/studyflow-android-v${VERSION}.apk" | head -6
+ls -lh "$OUT/studyflow-android-v${VERSION}.apk"

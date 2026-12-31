@@ -10,6 +10,10 @@ const expected = {
   'session.js': ['createSession'],
   'v12-files.js': ['createV12Files'],
   'v12-routes.js': ['registerV12Routes'],
+  'ai-routes.js': ['registerAiRoutes'],
+  'notify-routes.js': ['registerNotifyRoutes'],
+  'recap-routes.js': ['registerRecapRoutes'],
+  'wrongbook-routes.js': ['registerWrongbookRoutes'],
   'virus-scan.js': ['scanAttachment', 'clamavHealth'],
   'question-utils.js': ['normalizeQuestionItem', 'examLocalAutoCorrect', 'questionTypeCounts'],
 };

@@ -60,8 +60,8 @@ test('v1.5.0 安全与一致性：课程问答 GET 鉴权、私信仅同班师�
   assert.ok(v12.includes("只能给同班级的师生发送私信") && v12.includes("只能查看同班级师生的私信"));
   assert.ok(v12.includes("emailEnabled(`${toRole}:${toId}`)"));
   assert.ok(v12.includes("require('csv-parse/sync')") && !v12.includes('let row = [], cur = \'\', inQ = false'), 'CSV 仍使用手写解析器');
-  assert.ok(!v12.includes("ext === '.xlsx' || ext === '.xls'"), '仍宣称支持旧版 .xls');
-  const idx = read('integration/server/src/index.js');
+  assert.ok(v12.includes("if (ext === '.xls')") && !v12.includes('暂不支持旧版 .xls'), '旧版 .xls 支持回退');
+  const idx = fs.readdirSync(path.join(repo, 'integration/server/src')).filter((f) => f.endsWith('.js')).map((f) => read('integration/server/src', f)).join('\n');
   assert.ok(idx.includes("SELECT DISTINCT user_id FROM integration_push_subscription WHERE role='student'"));
   assert.ok(idx.includes('parseDateTime, dbTimeMs,'));
   const push = read('integration/server/src/push-service.js');
@@ -79,7 +79,7 @@ test('v1.5.0 时区、外部搜索去标签与 SW 预缓存', () => {
   const { stripHtml } = require('../src/external-search');
   assert.equal(stripHtml('<p>Hello &amp; <b>world</b><script>alert(1)</script> <a href="x">链接</a></p>'), 'Hello & world 链接');
   const sw = read('integration/web/sw.js');
-  assert.ok(sw.includes("studyflow-v1.5.0-1"));
+  assert.ok(sw.includes("studyflow-v1.6.0-1"));
   for (const p of ['/vendor/eventsource-parser/index.js', '/vendor/eventsource-parser/parse.js', '/vendor/eventsource-parser/errors.js']) assert.ok(sw.includes(`'${p}'`), `SW 预缓存缺少 ${p}`);
 });
 
@@ -183,9 +183,9 @@ test('v1.5.0 前端退出清理与版本号统一', () => {
   const app = read('integration/web/app.js');
   const logoutBlock = app.slice(app.indexOf('const logout = async () => {'), app.indexOf('const logout = async () => {') + 260);
   assert.ok(logoutBlock.includes('clearTimer()') && logoutBlock.includes("state.learnHydratedFor = ''"), '教师退出未清理计时器与同步标记');
-  assert.equal(JSON.parse(read('integration/server/package.json')).version, '1.5.0');
-  assert.equal(JSON.parse(read('apps/ai-engine/package.json')).version, '1.5.0');
-  assert.equal(JSON.parse(read('integration/server/package-lock.json')).version, '1.5.0');
-  assert.ok(read('apps/ai-engine/src/server.js').includes("ENGINE_VERSION = '1.5.0'"));
+  assert.equal(JSON.parse(read('integration/server/package.json')).version, '1.6.0');
+  assert.equal(JSON.parse(read('apps/ai-engine/package.json')).version, '1.6.0');
+  assert.equal(JSON.parse(read('integration/server/package-lock.json')).version, '1.6.0');
+  assert.ok(read('apps/ai-engine/src/server.js').includes("ENGINE_VERSION = '1.6.0'"));
   assert.ok(read('integration/server/src/index.js').includes("SCHEMA_VERSION = '3'"));
 });

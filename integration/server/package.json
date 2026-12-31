@@ -1,16 +1,18 @@
 {
   "name": "integration-hub",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "private": true,
   "description": "学习不通 · AI 学习工作台自研薄层：统一登录 / 班级 / 任务点 / 课堂互动 / 作业 / 考试 / AI 助手（StudyFlow） / 学情事件",
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
+    "lint": "cd ../.. && integration/server/node_modules/.bin/eslint --config eslint.config.mjs integration/server/src integration/server/test apps/ai-engine/src apps/ai-engine/test scripts/*.js integration/web/*.js",
     "test": "node --test test/*.test.js"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1199.0",
     "@aws-sdk/lib-storage": "^3.1199.0",
+    "@e965/xlsx": "^0.20.3",
     "@tesseract.js-data/chi_sim": "^1.0.0",
     "@tesseract.js-data/eng": "^1.0.0",
     "archiver": "^7.0.1",
@@ -41,5 +43,9 @@
     "seedrandom": "^3.0.5",
     "tesseract.js": "^7.0.0",
     "web-push": "^3.6.7"
+  },
+  "devDependencies": {
+    "eslint": "^9.39.4",
+    "globals": "^15.15.0"
   }
 }

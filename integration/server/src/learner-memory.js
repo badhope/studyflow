@@ -238,7 +238,7 @@ function composeLearnerMemory(input = {}) {
   });
 
   return {
-    version: 'v1.5.0',
+    version: 'v1.6.0',
     generatedAt,
     className: input.className || '',
     classId: input.classId == null ? null : Number(input.classId),

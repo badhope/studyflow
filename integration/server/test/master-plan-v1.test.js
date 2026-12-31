@@ -8,7 +8,7 @@ const read = (...p) => fs.readFileSync(path.join(root, ...p), 'utf8');
 const webRead = (f) => fs.readFileSync(path.join(root, '..', 'web', f), 'utf8');
 
 test('v1.0.0 服务端：错题本/学习计划/AI 资源/考试/课堂/作业/搜索与通知路由齐全', () => {
-  const src = read('src', 'index.js');
+  const src = fs.readdirSync(path.join(root, 'src')).filter((f) => f.endsWith('.js')).map((f) => read('src', f)).join('\n');
   for (const marker of [
     '/api/student/study-plan', '/api/student/wrong-book/:id/restore', '/api/student/practice/generate',
     '/api/assistant/favorites', '/api/teacher/resources/:id/index', '/api/teacher/exams/:id/similarity',
@@ -28,7 +28,7 @@ test('v1.0.0 前端：2D 实验/术语表/新页面与 SW 预缓存', () => {
     assert.ok(app.includes(marker), `缺少 ${marker}`);
   }
   const sw = webRead('sw.js');
-  assert.ok(sw.includes('studyflow-v1.5.0-1'));
+  assert.ok(sw.includes('studyflow-v1.6.0-1'));
   for (const f of ['/dl-extra-labs.js', '/glossary.js', '/vendor-loader.js', '/arch-estimator.js', '/ml-labs.js']) assert.ok(sw.includes(f), `SW 缺少 ${f}`);
   const lab = webRead('dl-extra-labs.js');
   assert.ok(lab.includes('setupRealTfLab') && lab.includes('realtf'));
@@ -46,8 +46,8 @@ test('v1.0.0 沙箱隔离信息如实返回', () => {
 
 test('v1.3.0 版本号统一为 1.3.0', () => {
   const pkg = JSON.parse(read('package.json'));
-  assert.equal(pkg.version, '1.5.0');
+  assert.equal(pkg.version, '1.6.0');
   const aiPkg = JSON.parse(fs.readFileSync(path.join(root, '..', '..', 'apps', 'ai-engine', 'package.json'), 'utf8'));
-  assert.equal(aiPkg.version, '1.5.0');
+  assert.equal(aiPkg.version, '1.6.0');
   assert.ok(read('src', 'index.js').includes("require('../package.json').version"));
 });

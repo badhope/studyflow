@@ -20,6 +20,17 @@ import { ensureVendor } from './vendor-loader.js';
 
   const appEl = document.getElementById('app');
   const toastEl = document.getElementById('toast');
+  // Android 原生下载桥：课程资料/附件优先交给系统 DownloadManager，保存到「下载」目录可离线打开
+  document.addEventListener('click', (ev) => {
+    const a = ev.target && ev.target.closest ? ev.target.closest('[data-native-download]') : null;
+    if (!a) return;
+    const bridge = window.StudyFlowAndroid;
+    if (bridge && typeof bridge.downloadFile === 'function') {
+      ev.preventDefault();
+      bridge.downloadFile(a.href, a.getAttribute('data-native-download') || 'studyflow-file');
+      toast('已交给安卓系统下载，可在「下载」目录离线打开', 'ok');
+    }
+  });
   // 扫码签到：/?signin=CODE 进入时记下签到码，登录后自动签到
   const bootParams = new URLSearchParams(location.search);
   const scannedSignin = (bootParams.get('signin') || '').trim().toUpperCase() || null;
@@ -465,6 +476,7 @@ import { ensureVendor } from './vendor-loader.js';
       throw new Error('请先登录');
     }
     if (!res.ok) { const err = new Error((data && data.error) || `请求失败（${res.status}）`); err.data = data; err.status = res.status; throw err; }
+    try { if (window.StudyFlowAndroid && typeof window.StudyFlowAndroid.syncSession === 'function') window.StudyFlowAndroid.syncSession(); } catch { /* 非安卓环境忽略 */ }
     return data;
   }
 
@@ -1138,7 +1150,7 @@ import { ensureVendor } from './vendor-loader.js';
         </div>
         <div class="v4-actions">
           ${r.previewUrl ? `<a class="btn small primary" href="${esc(r.previewUrl)}" target="_blank" rel="noopener">在线预览 ↗</a>` : ''}
-          <a class="btn small" href="${esc(r.downloadUrl)}">下载</a>
+          <a class="btn small" href="${esc(r.downloadUrl)}" data-native-download="${esc(r.title || r.name || '课程资料')}">下载</a>
           ${teacher ? `<button type="button" class="link-btn small" data-resource-reindex="${r.id}">重建索引</button><button type="button" class="link-btn small" style="color:var(--red)" data-del-resource="${r.id}" data-name="${esc(r.title || r.name)}">删除</button>` : ''}
         </div>
       </div>`).join('')}</div>`;
@@ -2825,7 +2837,7 @@ import { ensureVendor } from './vendor-loader.js';
             <button class="btn primary" type="submit" style="width:100%;padding:15px 22px;font-size:16px;min-height:52px">进入工作台 →</button>
           </form>
           <div class="v12-login-links"><button type="button" class="link-btn" id="v12-open-register">注册新账号</button><button type="button" class="link-btn" id="v12-open-forgot">忘记密码？</button></div>
-          <div class="login-download"><a href="/download/studyflow-android.apk" download>下载安卓客户端 APK ↓</a><span>Android 手机也可直接用浏览器访问 H5</span></div>
+          <div class="login-download"><a href="/download/studyflow-android.apk" download>下载安卓客户端 APK ↓</a><span>Android 可直接用浏览器访问 H5；iPhone / iPad 请用 Safari 打开，点「分享 → 添加到主屏幕」安装 PWA</span></div>
           <div class="login-learn-link"><a href="#/learn">不登录先逛逛内置课程 →</a><span>8 门原创课程 · 45 节内容 · 基础与进阶</span></div>
         </section>
       </div>
