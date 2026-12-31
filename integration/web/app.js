@@ -1,5 +1,4 @@
 /* 学习不通 · AI 学习工作台 前端（无构建，原生 ES Module + 本地 vendor 库） */
-import escapeHtml from './vendor/escape-html.esm.js';
 import { createParser as createSseParser } from './vendor/eventsource-parser/index.js';
 import { BUILTIN_COURSES } from './builtin-courses.js';
 import { DL_LABS, DL_LAB_GROUPS, DL_TOTAL_LABS, labsForLesson, mountDeepLearningViz, disposeDeepViz } from './dl-viz.js';
@@ -11,10 +10,11 @@ import { mountTutorConstellation, disposeTutor3d } from './tutor-3d.js';
 import { mountNotebookLab } from './notebook-lab.js';
 import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras.js';
 import { initV12 } from './v12.js';
+import { createAiMarkdownRenderer } from './ai-render.js';
+import { SH_UTC_OFFSET_MIN, esc, $, $$, pad, parseDate, fmtClock, fmtDateTime, fmtDur, fmtDurShort, greeting, todayText, initial } from './utils.js';
 (() => {
   'use strict';
   if (window.dayjs && window.dayjs_plugin_utc) window.dayjs.extend(window.dayjs_plugin_utc);
-  const SH_UTC_OFFSET_MIN = 480;
 
   const appEl = document.getElementById('app');
   const toastEl = document.getElementById('toast');
@@ -28,7 +28,7 @@ import { initV12 } from './v12.js';
     const qs = bootParams.toString();
     history.replaceState(null, '', location.pathname + (qs ? `?${qs}` : '') + location.hash);
   }
-  const state = { me: null, links: null, timer: null, rushTimer: null, chatTimer: null, pickResult: null, modal: null, gestureDraft: [], pendingSignin: scannedSignin ? { code: scannedSignin, qrToken: scannedQrToken } : null, learnHydratedFor: '', analysisClassId: null, codeEditors: [] };
+  const state = { me: null, timer: null, rushTimer: null, chatTimer: null, pickResult: null, modal: null, gestureDraft: [], pendingSignin: scannedSignin ? { code: scannedSignin, qrToken: scannedQrToken } : null, learnHydratedFor: '', analysisClassId: null, codeEditors: [] };
   const PUBLIC_LINK_BASE_FOR_UI = `${location.origin}/#/live/`;
   const TYPE_LABEL = Object.freeze({ single: '单选题', multiple: '多选题', judge: '判断题', fill: '填空题', calc: '计算题', code: '编程题', subjective: '简答题' });
   const LETTERS = Object.freeze(['A', 'B', 'C', 'D', 'E', 'F']);
@@ -40,10 +40,6 @@ import { initV12 } from './v12.js';
   const codeLangLabel = (id) => CODE_LANGS[id] || CODE_LANGS.python;
 
   // ------------------------------------------------------------------ 工具
-  const esc = (s) => escapeHtml(s == null ? '' : s);
-  const $ = (sel, root = document) => root.querySelector(sel);
-  const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
-  const pad = (n) => String(n).padStart(2, '0');
   const OBS_THEME_KEY = 'studyflow_obs_theme_v1';
   const getObsThemePref = () => { try { return localStorage.getItem(OBS_THEME_KEY) === 'dark' ? 'dark' : 'light'; } catch { return 'light'; } };
   const obsThemeToggleLabel = () => (getObsThemePref() === 'dark' ? '☀ 日间' : '☾ 夜间');
@@ -67,53 +63,6 @@ import { initV12 } from './v12.js';
       requestAnimationFrame(tick);
     }
   };
-  // 数据库时间统一按北京时间（+08:00）解析与展示，交给 dayjs；兼容带时区字符串与 Date 兜底
-  const parseDate = (s) => {
-    if (!s) return null;
-    const str = String(s).trim();
-    if (!str) return null;
-    const hasZone = /(?:[zZ]|[+-]\d\d:?\d\d)$/.test(str);
-    let iso = str.includes('T') ? str : str.replace(' ', 'T');
-    if (!hasZone && /^\d{4}-\d{2}-\d{2}$/.test(iso)) iso += 'T00:00:00';
-    const input = hasZone ? iso : `${iso}+08:00`;
-    if (window.dayjs) {
-      const d = window.dayjs(input);
-      return d.isValid() ? d : null;
-    }
-    const d = new Date(input);
-    return Number.isFinite(d.getTime()) ? d : null;
-  };
-  const fmtClock = (s) => {
-    const d = parseDate(s);
-    if (!d) return '';
-    return typeof d.format === 'function' ? d.utcOffset(SH_UTC_OFFSET_MIN).format('HH:mm') : `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  };
-  const fmtDateTime = (s) => {
-    const d = parseDate(s);
-    if (!d) return '';
-    return typeof d.format === 'function' ? d.utcOffset(SH_UTC_OFFSET_MIN).format('M月D日 HH:mm') : `${d.getMonth() + 1}月${d.getDate()}日 ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  };
-  const fmtDur = (sec) => {
-    sec = Number(sec || 0);
-    if (sec < 60) return `${sec} 秒`;
-    if (sec < 3600) return `${Math.floor(sec / 60)} 分 ${sec % 60} 秒`;
-    return `${(sec / 3600).toFixed(1)} 小时`;
-  };
-  const fmtDurShort = (sec) => {
-    sec = Number(sec || 0);
-    if (sec < 60) return `${sec} 秒`;
-    if (sec < 3600) return `${Math.round(sec / 60)} 分钟`;
-    return `${(sec / 3600).toFixed(1)} 小时`;
-  };
-  const greeting = () => { const h = new Date().getHours(); return h < 6 ? '夜深了' : h < 9 ? '早上好' : h < 12 ? '上午好' : h < 14 ? '中午好' : h < 18 ? '下午好' : '晚上好'; };
-  const todayText = () => {
-    const d = window.dayjs ? window.dayjs() : new Date();
-    const w = ['日', '一', '二', '三', '四', '五', '六'];
-    const dayIdx = typeof d.day === 'function' ? d.day() : d.getDay();
-    const dateText = typeof d.format === 'function' ? d.format('M 月 D 日') : `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
-    return `${dateText} · 星期${w[dayIdx]}`;
-  };
-  const initial = (name) => (name || '?').trim().slice(0, 1).toUpperCase();
   // 封面图加载失败时交给捕获阶段监听统一兜底（不再使用内联 onerror，兼容严格 CSP）
   document.addEventListener('error', (e) => {
     const img = e.target;
@@ -671,8 +620,6 @@ import { initV12 } from './v12.js';
         <a class="link-btn assistant-link" href="#/assistant"${location.hash.startsWith('#/assistant') ? ' aria-current="page"' : ''}><span class="assistant-full">AI 助手</span><span class="assistant-short">AI</span></a>
         <button type="button" class="link-btn nav-search-btn" id="global-search-btn" aria-label="全局搜索（Ctrl+K）" title="全局搜索 Ctrl+K">搜索 <kbd>⌘K</kbd></button>
         <button type="button" class="link-btn nav-notif-btn" id="notif-btn" aria-label="通知中心" title="通知中心">通知<span class="nav-notif-dot" id="notif-dot" hidden></span></button>
-        <a class="link-btn" href="${esc(state.links.pc)}" target="_blank" rel="noopener">学习端 ↗</a>
-        ${isTeacher ? `<a class="link-btn" href="${esc(state.links.admin)}" target="_blank" rel="noopener">管理后台 ↗</a>` : `<a class="link-btn" href="${esc(state.links.exam)}" target="_blank" rel="noopener">考试系统 ↗</a>`}
         <div class="user-chip">
           <div class="user-avatar">${esc(initial(m.name))}</div>
           <div class="user-meta"><b>${esc(m.name)}</b><span class="role-badge ${isTeacher ? 'teacher' : ''}">${isTeacher ? '教师' : '学员'}</span></div>
@@ -2999,8 +2946,7 @@ import { initV12 } from './v12.js';
       try {
         const d = await api('/api/auth/login', { method: 'POST', body: { email: $('#login-email').value.trim(), password: $('#login-password').value } });
         state.me = d.user;
-        state.links = d.links;
-        const target = loginTargetFor(d.user.role);
+          const target = loginTargetFor(d.user.role);
         if (location.hash === target) route(); else location.hash = target;
       } catch (e) {
         errEl.textContent = e.message || '登录失败';
@@ -3196,7 +3142,7 @@ import { initV12 } from './v12.js';
           <span class="qmark">考</span>
           <div class="txt">
             <b>正式考试待完成 · ${pendingExams.length} 场</b>
-            <span>点任意一场直达考试页 · SurveyKing 引擎计时判分</span>
+            <span>点任意一场直达考试页 · 在线考试引擎计时判分</span>
             <div class="banner-item-links">${pendingExams.map((x) => `<a class="banner-item-link" href="#/student/exam/${x.id}"><span>${esc(x.className)} · ${esc(x.title)}${x.endAt ? ` · 截止 ${fmtDateTime(x.endAt)}` : ''}</span><em>去考试 →</em></a>`).join('')}</div>
           </div>
           <a class="btn warm" href="#/student/exam/${pendingExams[0].id}">去考试 →</a>
@@ -3264,9 +3210,8 @@ import { initV12 } from './v12.js';
           </div>
           <div class="hero-actions">
             <a class="btn primary" href="#/assistant">问 AI 助手 →</a>
-            <a class="btn" href="${esc(state.links.pc)}" target="_blank" rel="noopener">进入学习端 ↗</a>
-            <a class="btn" href="${esc(state.links.h5)}" target="_blank" rel="noopener">手机 H5 ↗</a>
-            <a class="btn" href="${esc(state.links.exam)}" target="_blank" rel="noopener">考试系统 ↗</a>
+            <a class="btn" href="#/learn">课程中心 →</a>
+            <a class="btn" href="#/resources">资源中心 →</a>
           </div>
         </div>
         ${activeBanner}
@@ -3312,12 +3257,10 @@ import { initV12 } from './v12.js';
             <div class="card">
               <div class="card-head"><h2>快捷入口</h2><span class="hint">常用入口</span></div>
               <div class="stack">
-                <a class="btn" style="width:100%;justify-content:space-between" href="${esc(state.links.pc)}" target="_blank" rel="noopener"><span>PC 学习端 · 看课 / 看视频</span><span>↗</span></a>
-                <a class="btn" style="width:100%;justify-content:space-between" href="${esc(state.links.h5)}" target="_blank" rel="noopener"><span>手机 H5 · 随身学习</span><span>↗</span></a>
-                <a class="btn" style="width:100%;justify-content:space-between" href="${esc(state.links.exam)}" target="_blank" rel="noopener"><span>SurveyKing · 考试与题库</span><span>↗</span></a>
+                <a class="btn" style="width:100%;justify-content:space-between" href="#/learn"><span>课程中心 · 8 门原创课程与 2D 实验室</span><span>→</span></a>
+                <a class="btn" style="width:100%;justify-content:space-between" href="#/resources"><span>资源中心 · 公开课 / 电子书 / 期刊</span><span>→</span></a>
                 <a class="btn" style="width:100%;justify-content:space-between" href="#/analysis"><span>学习分析 · 我的知识图谱与薄弱点</span><span>→</span></a>
-                <a class="btn" style="width:100%;justify-content:space-between" href="#/learn"><span>内置课程中心 · 深度学习核心课</span><span>→</span></a>
-                <a class="btn" style="width:100%;justify-content:space-between" href="#/resources"><span>开放资源中心 · 公开课 / 电子书 / 期刊</span><span>→</span></a>
+                <a class="btn" style="width:100%;justify-content:space-between" href="#/assistant"><span>AI 助手 · 学习规划与答疑</span><span>→</span></a>
               </div>
             </div>
             <div class="card">
@@ -3484,7 +3427,7 @@ import { initV12 } from './v12.js';
             <h1>${esc(cls.name)}</h1>
             <p class="sub">${esc(cls.term || '本学期')} · 任课教师 ${esc(cls.teacher_name || '—')}<span class="nowrap"> · ${cls.member_count} 名学员</span></p>
           </div>
-          <div class="hero-actions"><a class="btn primary" href="${esc(state.links.pc)}" target="_blank" rel="noopener">进入学习端 ↗</a></div>
+          <div class="hero-actions"><a class="btn primary" href="#/learn">课程中心 →</a></div>
         </div>
         ${banners}
         <div class="class-overview student-overview" aria-label="班级快捷入口">
@@ -3567,7 +3510,7 @@ import { initV12 } from './v12.js';
             </div>
 
             <div class="student-block" data-panel-card="study" data-panel-order="3" data-panel-section="exam" id="student-exam-block">
-            <div class="section-title">正式考试 <span class="count">${exams.length}</span><span class="muted small" style="font-family:var(--sans);font-weight:400;margin-left:6px">SurveyKing 引擎 · 自动判分</span></div>
+            <div class="section-title">正式考试 <span class="count">${exams.length}</span><span class="muted small" style="font-family:var(--sans);font-weight:400;margin-left:6px">在线考试引擎 · 自动判分</span></div>
             ${exams.length ? `<div class="card exam-list">${exams.map((e) => {
               const my = e.my || {};
               const open = e.state === 'open';
@@ -3665,7 +3608,7 @@ import { initV12 } from './v12.js';
             </div>
             <div class="card" data-panel-card="checkin" data-panel-order="2" data-panel-section="tips" id="student-tips-card">
               <div class="card-head"><h2>学习提示</h2></div>
-              <p class="small muted" style="line-height:1.9">· 视频课时需要看完（进度 100%）才会被计入任务点；<br/>· 点「去学习」会在学习端打开对应课程；<br/>· 老师发起签到时，可按投屏提示输入签到码 / 扫码，或按投屏手势在班级页绘制手势、在范围内打开定位签到；<br/>· 老师随机分组后，可在「我的分组」查看自己所在小组与成员；<br/>· 随堂测验提交后立即出分，达到及格线即自动完成对应任务点，支持多次作答取最高分；<br/>· 作业提交后、老师批改前可反复修改；老师批改达到及格线后自动完成「作业及格」任务点；<br/>· 正式考试由 SurveyKing 引擎计时判分：点「进入考试」即开始计时，交卷立即出分并展示逐题得分与正确答案，达到及格线自动完成「考试及格」任务点；<br/>· 课堂投票每人一票，投完即时看到各选项得票，匿名投票不展示谁投了什么；课堂抢答由老师发起，点击「抢答！」按提交顺序获得名次；主题讨论支持点赞、置顶与精华。</p>
+              <p class="small muted" style="line-height:1.9">· 视频课时需要看完（进度 100%）才会被计入任务点；<br/>· 点「去学习」会在学习端打开对应课程；<br/>· 老师发起签到时，可按投屏提示输入签到码 / 扫码，或按投屏手势在班级页绘制手势、在范围内打开定位签到；<br/>· 老师随机分组后，可在「我的分组」查看自己所在小组与成员；<br/>· 随堂测验提交后立即出分，达到及格线即自动完成对应任务点，支持多次作答取最高分；<br/>· 作业提交后、老师批改前可反复修改；老师批改达到及格线后自动完成「作业及格」任务点；<br/>· 正式考试由 在线考试引擎计时判分：点「进入考试」即开始计时，交卷立即出分并展示逐题得分与正确答案，达到及格线自动完成「考试及格」任务点；<br/>· 课堂投票每人一票，投完即时看到各选项得票，匿名投票不展示谁投了什么；课堂抢答由老师发起，点击「抢答！」按提交顺序获得名次；主题讨论支持点赞、置顶与精华。</p>
             </div>
 
             <div class="card" data-panel-card="interact" data-panel-order="5" data-panel-section="whiteboard" id="student-whiteboard-card">
@@ -5316,7 +5259,7 @@ import { initV12 } from './v12.js';
       },
       {
         done: done3, title: '绑定课程，发起第一次互动',
-        desc: done3 ? '课程与互动已就绪' : (primary ? (Number(primary.course_count) > 0 ? '课程已绑定，可以发起签到或测验了' : '绑定 PlayEdu 课程后开始学习') : '绑定课程后开始学习与测验'),
+        desc: done3 ? '课程与互动已就绪' : (primary ? (Number(primary.course_count) > 0 ? '课程已绑定，可以发起签到或测验了' : '绑定班级课程后开始学习') : '绑定课程后开始学习与测验'),
         href: primary ? `#/teacher/class/${primary.id}?tab=teach&sec=courses` : '', action: primary ? '' : 'new',
       },
     ];
@@ -5371,9 +5314,9 @@ import { initV12 } from './v12.js';
     mask.className = 'modal-mask th-sheet-mask';
     mask.innerHTML = `<div class="th-sheet" role="dialog" aria-modal="true" aria-label="我的账号">
       <div class="th-sheet-head"><div><b>${esc(m.name)}</b><span>教师账号 · 学习不通</span></div><button type="button" class="th-icon-btn" data-close-sheet aria-label="关闭">${thIcon('close')}</button></div>
-      <a class="th-sheet-link" href="${esc(state.links.pc)}" target="_blank" rel="noopener">学习端 <span>↗</span></a>
-      <a class="th-sheet-link" href="${esc(state.links.admin)}" target="_blank" rel="noopener">管理后台 <span>↗</span></a>
-      <a class="th-sheet-link" href="${esc(state.links.exam)}" target="_blank" rel="noopener">考试引擎 <span>↗</span></a>
+      <a class="th-sheet-link" href="#/learn">课程中心 <span>→</span></a>
+      <a class="th-sheet-link" href="#/admin">管理后台 <span>→</span></a>
+      <a class="th-sheet-link" href="#/teacher/studio">课程工作室 <span>→</span></a>
       <a class="th-sheet-link" href="#/analysis">班级学习分析 · 知识图谱 <span>→</span></a>
       <a class="th-sheet-link" href="#/learn">内置课程中心 <span>→</span></a>
       <a class="th-sheet-link" href="#/resources">开放资源中心 <span>→</span></a>
@@ -5826,9 +5769,9 @@ import { initV12 } from './v12.js';
           <div class="th-side-divider"></div>
           <div class="th-side-label">更多入口</div>
           <nav class="th-side-nav th-side-extra">
-            <a href="${esc(state.links.pc)}" target="_blank" rel="noopener">${thIcon('clock')}<span>学习端</span><span class="th-arr">↗</span></a>
-            <a href="${esc(state.links.admin)}" target="_blank" rel="noopener">${thIcon('info')}<span>管理后台</span><span class="th-arr">↗</span></a>
-            <a href="${esc(state.links.exam)}" target="_blank" rel="noopener">${thIcon('exam')}<span>考试引擎</span><span class="th-arr">↗</span></a>
+            <a href="#/learn">${thIcon('clock')}<span>课程中心</span><span class="th-arr">→</span></a>
+            <a href="#/admin">${thIcon('info')}<span>管理后台</span><span class="th-arr">→</span></a>
+            <a href="#/teacher/studio">${thIcon('exam')}<span>课程工作室</span><span class="th-arr">→</span></a>
             <a href="#/analysis">${thIcon('chart')}<span>学习分析</span><span class="th-arr">→</span></a>
             <a href="#/learn">${thIcon('book')}<span>内置课程</span><span class="th-arr">→</span></a>
             <a href="#/teacher/course-editor">${thIcon('edit')}<span>课程块编辑</span><span class="th-arr">→</span></a>
@@ -5878,7 +5821,7 @@ import { initV12 } from './v12.js';
               </div>
               <div class="th-greet-actions">
                 <button type="button" class="th-btn th-btn-primary" data-open-new-class>＋ 新建班级</button>
-                <a class="th-btn th-btn-ghost" href="${esc(state.links.admin)}" target="_blank" rel="noopener">管理后台 ↗</a>
+                <a class="th-btn th-btn-ghost" href="#/admin">管理后台 →</a>
               </div>
             </section>
 
@@ -6460,7 +6403,7 @@ import { initV12 } from './v12.js';
             <label class="check-inline"><input type="checkbox" id="exam-bind-tp" checked /> <span>作为课程任务点：达到及格线即完成「考试及格」</span></label>
             <span class="small muted" id="exam-total-hint" style="margin-left:auto"></span>
           </div>
-          <div class="card-head" style="margin:14px 0 2px;padding:0"><h2 style="font-size:15px">试卷题目</h2><span class="hint">单选 / 多选 / 判断由 SurveyKing 自动判分；填空 / 计算与含测试用例的编程题本地自动判分；简答与未配置测试用例的编程题由教师人工阅卷</span></div>
+          <div class="card-head" style="margin:14px 0 2px;padding:0"><h2 style="font-size:15px">试卷题目</h2><span class="hint">单选 / 多选 / 判断由在线考试引擎自动判分；填空 / 计算与含测试用例的编程题本地自动判分；简答与未配置测试用例的编程题由教师人工阅卷</span></div>
           <div id="exam-questions"></div>
           <div class="flex gap8 wrap" style="margin-top:10px">
             <button class="btn small" type="button" id="add-exam-q-btn">＋ 手动添一题</button>
@@ -6572,7 +6515,7 @@ import { initV12 } from './v12.js';
       const body = block.querySelector('[data-q-body]');
       if (type === 'subjective') {
         body.innerHTML = `<textarea class="input small exam-ref-input" data-ref-answer rows="2" maxlength="1000" placeholder="参考答案（选填）：教师阅卷时可见，批改完成后向学员展示">${esc(prefill?.referenceAnswer || '')}</textarea>
-          <div class="small muted" style="margin-top:6px">简答题不经过 SurveyKing 自动判分，交卷后由教师在工作台逐题打分；没有 SurveyKing 客观题时由本地托管。</div>`;
+          <div class="small muted" style="margin-top:6px">简答题不经过在线考试引擎自动判分，交卷后由教师在工作台逐题打分；没有在线自动判分题时由本地托管。</div>`;
         return;
       }
       if (type === 'code') {
@@ -6883,7 +6826,7 @@ import { initV12 } from './v12.js';
       try {
         const r = await api(`/api/teacher/classes/${classId}/exams`, { method: 'POST', body });
         closeModal();
-        toast(publish ? `考试「${r.exam.title}」已创建并发布，试卷已托管到 SurveyKing` : `考试「${r.exam.title}」已保存为草稿`, 'ok');
+        toast(publish ? `考试「${r.exam.title}」已创建并发布，试卷已托管到在线考试引擎` : `考试「${r.exam.title}」已保存为草稿`, 'ok');
         onDone();
       } catch (e) { toast(e.message, 'error'); btn.disabled = false; }
     };
@@ -6914,7 +6857,7 @@ import { initV12 } from './v12.js';
         const autoCodeQs = questions.filter((qq) => isAutoCode(qq));
         const hasSub = subQs.length > 0;
         const stLabel = exam.status === 'draft' ? '草稿（未发布）' : exam.status === 'closed' ? '已结束' : exam.status === 'published' ? '已发布' : exam.status;
-        const projectTxt = exam.projectId ? `SurveyKing 项目 <span class="code-chip">${esc(exam.projectId)}</span>` : '本地托管（填空 / 计算与含测试用例的编程题自动判分，简答 / 未配置测试用例的编程题人工阅卷）';
+        const projectTxt = exam.projectId ? `托管项目 <span class="code-chip">${esc(exam.projectId)}</span>` : '本地托管（填空 / 计算与含测试用例的编程题自动判分，简答 / 未配置测试用例的编程题人工阅卷）';
         const ruleTxt = `${exam.maxAttempts === 0 ? '不限作答次数' : `最多作答 ${exam.maxAttempts} 次`} · 取最高分${exam.shuffleOptions ? ' · 选项乱序' : ''}${exam.bankDrawCount ? ` · 含题库随机抽题 ${exam.bankDrawCount} 道` : ''}`;
         const headHtml = `
           <div class="flex items-center gap8 wrap" style="margin-bottom:6px">
@@ -6933,7 +6876,7 @@ import { initV12 } from './v12.js';
             <div><span>最高分平均</span><b>${stats.avgScore == null ? '—' : stats.avgScore}</b></div>
           </div>
           <div class="flex justify-between items-center gap8 wrap" style="margin-bottom:10px">
-            <span class="small muted">单选 / 多选 / 判断由 SurveyKing 自动判分，填空 / 计算与含测试用例的编程题本地自动判分${hasSub ? '；简答 / 人工阅卷编程题由教师批改后回写总分、及格状态与任务点' : ''}；多次作答取最高分</span>
+            <span class="small muted">单选 / 多选 / 判断由在线考试引擎自动判分，填空 / 计算与含测试用例的编程题本地自动判分${hasSub ? '；简答 / 人工阅卷编程题由教师批改后回写总分、及格状态与任务点' : ''}；多次作答取最高分</span>
             <div class="flex gap8 wrap"><button class="btn small" type="button" id="exam-similarity-btn" ${autoCodeQs.length ? '' : 'disabled title="本场没有编程题"'}>代码查重</button><a class="btn small" href="/api/teacher/exams/${examId}/export.csv" download="${esc(exam.title)}-成绩.csv">导出成绩 CSV</a></div>
           </div>`;
         const byUser = new Map();
@@ -7934,7 +7877,7 @@ import { initV12 } from './v12.js';
                 <div class="flex justify-between items-center gap8 wrap"><b>${esc(d.live.title)}</b><span class="tag amber"><span class="pulse inline"></span>直播中</span></div>
                 <div class="small muted">打开 OBS 等推流软件，把下面的推流地址填入「服务器」即可开播；学员在班级页直接观看。</div>
                 <div class="v4-live-row"><span>推流地址</span><code>${esc(d.live.pushUrl)}</code><button type="button" class="btn small" data-copy-text="${esc(d.live.pushUrl)}" data-copy-msg="推流地址已复制">复制</button></div>
-                <div class="v4-live-row"><span>学生观看</span><code>${esc(state.links ? `${PUBLIC_LINK_BASE_FOR_UI}${d.live.id}` : '')}</code><button type="button" class="btn small" data-copy-text="${esc(`${PUBLIC_LINK_BASE_FOR_UI}${d.live.id}`)}" data-copy-msg="直播观看地址已复制">复制</button></div>
+                <div class="v4-live-row"><span>学生观看</span><code>${esc(`${PUBLIC_LINK_BASE_FOR_UI}${d.live.id}`)}</code><button type="button" class="btn small" data-copy-text="${esc(`${PUBLIC_LINK_BASE_FOR_UI}${d.live.id}`)}" data-copy-msg="直播观看地址已复制">复制</button></div>
                 <button class="btn small" id="end-live-btn" data-live-id="${d.live.id}">结束直播</button>
               </div>` : `
               <form id="live-form" class="stack">
@@ -7987,7 +7930,7 @@ import { initV12 } from './v12.js';
 
           <div class="card" id="exam-card" data-panel-card="teach" data-panel-order="5" data-panel-section="exam">
             <div class="card-head">
-              <h2>正式考试 <span class="muted small" style="font-family:var(--sans)">${exams.length} · SurveyKing 引擎</span></h2>
+              <h2>正式考试 <span class="muted small" style="font-family:var(--sans)">${exams.length} · 在线考试引擎</span></h2>
               <div class="flex items-center gap8 wrap">
                 ${exams.length ? `<a class="btn small" href="/api/teacher/classes/${id}/exams-summary.csv" download>成绩汇总 CSV</a>` : ''}
                 <button class="btn small primary" id="new-exam-btn" ${d.courses.length ? '' : 'disabled title="请先为班级绑定课程"'}>＋ 新建考试</button>
@@ -8015,7 +7958,7 @@ import { initV12 } from './v12.js';
                   ${z.submittedCount === 0 ? `<button class="link-btn small" data-action="delete-exam" data-id="${z.id}" data-title="${esc(z.title)}" style="color:var(--red)">删除</button>` : ''}
                 </div>
               </div>`;
-            }).join('')}</div>` : `<div class="empty"><div class="big empty-mark" aria-hidden="true"></div>还没有正式考试${d.courses.length ? '：点右上角「新建考试」，试卷直接由 SurveyKing 引擎托管并自动判分' : '，请先为班级绑定课程'}</div>`}
+            }).join('')}</div>` : `<div class="empty"><div class="big empty-mark" aria-hidden="true"></div>还没有正式考试${d.courses.length ? '：点右上角「新建考试」，试卷直接由在线考试引擎托管并自动判分' : '，请先为班级绑定课程'}</div>`}
           </div>
 
           <div class="card" id="homework-card" data-panel-card="teach" data-panel-order="2" data-panel-section="homework">
@@ -8631,7 +8574,7 @@ import { initV12 } from './v12.js';
       } catch (e) { toast(e.message, 'error'); b.disabled = false; }
     }));
     $$('[data-action="delete-exam"]').forEach((b) => b.addEventListener('click', async () => {
-      if (!confirm(`确定删除考试「${b.dataset.title}」吗？其实例也会从 SurveyKing 中移除。`)) return;
+      if (!confirm(`确定删除考试「${b.dataset.title}」吗？其实例也会从在线考试引擎中移除。`)) return;
       try {
         await api(`/api/teacher/exams/${b.dataset.id}`, { method: 'DELETE' });
         toast('考试已删除', 'ok');
@@ -9123,94 +9066,7 @@ import { initV12 } from './v12.js';
   }
 
   // AI 回答 Markdown 渲染：marked（GFM 表格 / 代码块 / 列表）+ DOMPurify 清洗，自定义样式类名保持原界面
-  function renderAiMarkdown(src) {
-    const text = String(src || '');
-    if (!window.marked || !window.DOMPurify) {
-      return `<p>${esc(text).replace(/\r\n?/g, '\n').replace(/\n/g, '<br/>')}</p>`;
-    }
-    const renderer = new window.marked.Renderer();
-    // 与旧版安全边界一致：AI 回答里的原始 HTML 一律按文本转义，只允许 Markdown 生成的结构进入 DOMPurify
-    renderer.html = (token) => esc(String(token.text ?? token.raw ?? ''));
-    // v0.20.0：在 marked 解析前保护公式（$…$ / $$…$$ / \(…\) / \[…\]），避免反斜杠被 Markdown 吃掉
-    const mathSlots = [];
-    const protectMath = (segment) => {
-      let out = String(segment || '');
-      const store = (expr, display) => {
-        const idx = mathSlots.length;
-        mathSlots.push({ expr, display });
-        return `SFMATH${idx}TOKEN`;
-      };
-      out = out.replace(/\$\$([\s\S]+?)\$\$/g, (_, expr) => store(expr, true));
-      out = out.replace(/\\\[([\s\S]+?)\\\]/g, (_, expr) => store(expr, true));
-      out = out.replace(/\\\(([\s\S]+?)\\\)/g, (_, expr) => store(expr, false));
-      out = out.replace(/\$([^$\n]+?)\$/g, (_, expr) => store(expr, false));
-      return out;
-    };
-    const protectedText = text.split(/(`+[^`]*`+)/).map((seg, i) => (i % 2 === 1 ? seg : protectMath(seg))).join('');
-    const raw = window.marked.parse(protectedText, { gfm: true, breaks: true, renderer });
-    const clean = window.DOMPurify.sanitize(raw, {
-      USE_PROFILES: { html: true },
-      FORBID_TAGS: ['style', 'form', 'input', 'button', 'textarea', 'select', 'option', 'iframe', 'object', 'embed', 'link', 'meta'],
-      FORBID_ATTR: ['style'],
-    });
-    const tpl = document.createElement('template');
-    tpl.innerHTML = clean;
-    const retag = (from, to) => tpl.content.querySelectorAll(from).forEach((el) => {
-      const next = document.createElement(to);
-      next.innerHTML = el.innerHTML;
-      el.replaceWith(next);
-    });
-    // 对齐原有标题层级：`#` 对应 h2，`##` 对应 h3，`###/####` 对应 h4
-    retag('h3', 'h4');
-    retag('h2', 'h3');
-    retag('h1', 'h2');
-    retag('h5', 'h4');
-    retag('h6', 'h4');
-    if (mathSlots.length) {
-      const mathWalker = document.createTreeWalker(tpl.content, NodeFilter.SHOW_TEXT);
-      const mathNodes = [];
-      while (mathWalker.nextNode()) {
-        const n = mathWalker.currentNode;
-        if (!/SFMATH\d+TOKEN/.test(n.nodeValue || '')) continue;
-        const pEl = n.parentElement;
-        if (pEl && pEl.closest && pEl.closest('pre,code')) continue;
-        mathNodes.push(n);
-      }
-      mathNodes.forEach((node) => {
-        const parts = (node.nodeValue || '').split(/(SFMATH\d+TOKEN)/g);
-        const frag = document.createDocumentFragment();
-        parts.forEach((part) => {
-          const m = /^SFMATH(\d+)TOKEN$/.exec(part);
-          if (!m) { if (part) frag.appendChild(document.createTextNode(part)); return; }
-          const slot = mathSlots[Number(m[1])];
-          if (!slot) return;
-          const wrap = document.createElement('span');
-          wrap.className = slot.display ? 'sf-math-block' : 'sf-math';
-          wrap.innerHTML = renderKatex(slot.expr, slot.display);
-          frag.appendChild(wrap);
-        });
-        if (node.parentNode) node.parentNode.replaceChild(frag, node);
-      });
-    }
-    tpl.content.querySelectorAll('pre').forEach((pre) => {
-      pre.classList.add('ai-code');
-      const code = pre.querySelector('code');
-      const langClass = code && Array.from(code.classList).find((c) => c.startsWith('language-'));
-      const lang = langClass ? langClass.slice(9).replace(/[^a-zA-Z0-9_-]/g, '') : '';
-      if (lang) pre.dataset.lang = lang;
-    });
-    tpl.content.querySelectorAll('a').forEach((a) => {
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
-    });
-    tpl.content.querySelectorAll('table').forEach((table) => {
-      const wrap = document.createElement('div');
-      wrap.className = 'ai-table-wrap';
-      table.parentNode.insertBefore(wrap, table);
-      wrap.appendChild(table);
-    });
-    return tpl.innerHTML || '<p></p>';
-  }
+  const renderAiMarkdown = createAiMarkdownRenderer({ esc, renderKatex });
 
   // v0.11.0 AI 学习导师：知识图谱 SVG、建议起点与带学面板
   function tutorFocusOf(snapshot, focusId) {
@@ -10416,7 +10272,6 @@ import { initV12 } from './v12.js';
     try {
       const d = await api('/api/me');
       state.me = d.user;
-      state.links = d.links;
       route();
     } catch {
       const bootHash = location.hash || '';

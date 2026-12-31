@@ -114,7 +114,7 @@ test('G2 Web Push：静音时段跨午夜、通知中心与订阅/偏好 API', (
   assert.equal(inQuietHours({ quiet_enabled: 1, quiet_start: 12, quiet_end: 14 }, new Date('2026-01-01T05:00:00Z')), true, '北京 13:00 白天静音');
   assert.equal(inQuietHours({ quiet_enabled: 1, quiet_start: 12, quiet_end: 14 }, new Date('2026-01-01T07:00:00Z')), false, '北京 15:00 已过静音');
 
-  const src = read('src', 'index.js');
+  const src = read('src', 'index.js') + read('src', 'schema.js');
   for (const marker of [
     'integration_push_subscription', 'integration_notification_pref', 'integration_notification_state', 'integration_push_log',
     '/api/notifications/read', '/api/push/public-key', '/api/push/status', '/api/push/subscribe', '/api/push/unsubscribe', '/api/push/prefs', '/api/push/test',

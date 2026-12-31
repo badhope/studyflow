@@ -853,7 +853,7 @@ export function initV12(ctx) {
         try {
           const role = form.querySelector('input[name=role]:checked').value;
           const d = await api('/api/auth/register', { method: 'POST', body: { role, name: $('#v12-reg-name', form).value.trim(), email: $('#v12-reg-email', form).value.trim(), password: $('#v12-reg-pw', form).value, inviteCode: $('#v12-reg-invite-code', form).value.trim(), agree: $('#v12-reg-agree', form).checked } });
-          state.me = d.user; state.links = d.links; closeModal(); toast('注册成功，已自动登录', 'ok'); location.hash = d.user.role === 'teacher' ? '#/teacher' : '#/student'; route();
+          state.me = d.user; closeModal(); toast('注册成功，已自动登录', 'ok'); location.hash = d.user.role === 'teacher' ? '#/teacher' : '#/student'; route();
         } catch (e) { err.textContent = e.message; btn.disabled = false; }
       });
     });
