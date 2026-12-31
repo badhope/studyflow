@@ -1,8 +1,8 @@
 {
-  "version": "1.2.0",
-  "versionCode": 1200,
+  "version": "1.2.1",
+  "versionCode": 1201,
   "size": 20990,
-  "sha256": "b2ad00fb2930e665fba388bfd4ad7d71e1c05b37778478d5219089c7f078ca02",
+  "sha256": "64aeceb2a9a017f8c957f520b9edbad2c161f519d8d1abe607b271926b3f7fe8",
   "releasedAt": "2026-12-31",
-  "note": "v1.2.0 重新签名构建；因签名密钥更新，旧版 0.4.0 需卸载后重装"
+  "note": "v1.2.1 Web 壳版本同步；与 1.2.0 同签名，可直接覆盖安装"
 }

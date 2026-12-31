@@ -22,7 +22,7 @@
 ## 3. 版本与缓存
 - `integration/server`、`apps/ai-engine` 的 package.json + package-lock 根包版本 → `1.2.1`；`ENGINE_VERSION` → `1.2.1`；知识追踪/学习记忆/掌握路径 version → `v1.2.1`。
 - Service Worker：`studyflow-v1.2.1-1`，PRECACHE 增加 `utils.js`、`ai-render.js`。
-- 生产 `/api/health` = `1.2.1 / schemaVersion 2`；AI 引擎 `/api/health` = `1.2.1`。
+- 生产 `/api/health` = `1.2.1 / schemaVersion 2`；AI 引擎 `/api/health` = `1.2.1`；安卓 APK 同步为 1.2.1（versionCode 1201，同签名可覆盖安装）。
 
 ## 4. 测试与门禁
 - 新增 `integration/server/test/v1.2.1.test.js` 4 项：后端模块化、前端模块化、旧入口/旧文案清理、版本统一。
