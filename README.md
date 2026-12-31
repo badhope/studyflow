@@ -23,7 +23,7 @@ studyflow/
 │   ├── maven-settings.xml    # 阿里云 Maven 镜像
 │   └── nginx/                # 统一网关 + 服务导航页
 ├── docs/
-│   ├── MASTER-PLAN.md        # 总计划书（v1.1.0 自定 7 项与 v1.2.0 差距队列均已勾完；代码卫生见 V121-CODE-HYGIENE-PLAN.md）
+│   ├── MASTER-PLAN.md        # 总计划书（历史项均已勾完；最新生产加固见 V13-PRODUCTION-HARDENING-PLAN.md）
 │   ├── architecture.md       # 架构、能力映射、端口、集成路线、数据模型
 │   ├── licenses.md           # 许可证台账 + 合规检查清单
 │   ├── runbook.md            # 启动、验证、AI 模型配置、可选组件、FAQ

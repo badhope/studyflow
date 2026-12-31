@@ -16,6 +16,7 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.webkit.CookieManager;
 import android.webkit.GeolocationPermissions;
+import android.webkit.JavascriptInterface;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -72,11 +73,13 @@ public class MainActivity extends Activity {
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         s.setJavaScriptCanOpenWindowsAutomatically(true);
         s.setGeolocationEnabled(true);
-        s.setUserAgentString(s.getUserAgentString() + " StudyFlowAndroid/1.2.1");
+        s.setUserAgentString(s.getUserAgentString() + " StudyFlowAndroid/1.3.0");
 
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);
         cm.setAcceptThirdPartyCookies(webView, true);
+
+        webView.addJavascriptInterface(new ShareBridge(), "StudyFlowAndroid");
 
         webView.setWebViewClient(new WebViewClient() {
             @Override
@@ -170,6 +173,31 @@ public class MainActivity extends Activity {
             webView.loadUrl(HOME_URL);
         } else {
             webView.restoreState(savedInstanceState);
+        }
+    }
+
+
+    public class ShareBridge {
+        @JavascriptInterface
+        public void share(final String text) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        Intent send = new Intent(Intent.ACTION_SEND);
+                        send.setType("text/plain");
+                        send.putExtra(Intent.EXTRA_TEXT, text == null ? HOME_URL : text);
+                        startActivity(Intent.createChooser(send, "分享到"));
+                    } catch (Exception e) {
+                        Toast.makeText(MainActivity.this, "分享失败", Toast.LENGTH_SHORT).show();
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String platform() {
+            return "android";
         }
     }
 

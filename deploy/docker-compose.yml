@@ -337,6 +337,7 @@ services:
     profiles: ["clamav"]
     image: clamav/clamav:stable
     restart: unless-stopped
+    mem_limit: 1100m
     environment:
       TZ: ${TZ:-Asia/Shanghai}
       CLAMAV_NO_MITM: "true"

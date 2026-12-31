@@ -11,7 +11,7 @@ import { mountNotebookLab } from './notebook-lab.js';
 import { mountClassroomExtras, disposeClassroomExtras } from './classroom-extras.js';
 import { initV12 } from './v12.js';
 import { createAiMarkdownRenderer } from './ai-render.js';
-import { SH_UTC_OFFSET_MIN, esc, $, $$, pad, parseDate, fmtClock, fmtDateTime, fmtDur, fmtDurShort, greeting, todayText, initial } from './utils.js';
+import { SH_UTC_OFFSET_MIN, esc, $, $$, pad, parseDate, fmtClock, fmtDateTime, fmtDur, fmtDurShort, greeting, todayText, initial, shareText } from './utils.js';
 (() => {
   'use strict';
   if (window.dayjs && window.dayjs_plugin_utc) window.dayjs.extend(window.dayjs_plugin_utc);
@@ -619,6 +619,7 @@ import { SH_UTC_OFFSET_MIN, esc, $, $$, pad, parseDate, fmtClock, fmtDateTime, f
         <button type="button" class="link-btn obs-theme-toggle" id="obs-theme-toggle" aria-label="切换日间 / 夜间主题">${obsThemeToggleLabel()}</button>
         <a class="link-btn assistant-link" href="#/assistant"${location.hash.startsWith('#/assistant') ? ' aria-current="page"' : ''}><span class="assistant-full">AI 助手</span><span class="assistant-short">AI</span></a>
         <button type="button" class="link-btn nav-search-btn" id="global-search-btn" aria-label="全局搜索（Ctrl+K）" title="全局搜索 Ctrl+K">搜索 <kbd>⌘K</kbd></button>
+        <button type="button" class="link-btn nav-share-btn" id="share-site-btn" aria-label="分享本站" title="分享本站">分享</button>
         <button type="button" class="link-btn nav-notif-btn" id="notif-btn" aria-label="通知中心" title="通知中心">通知<span class="nav-notif-dot" id="notif-dot" hidden></span></button>
         <div class="user-chip">
           <div class="user-avatar">${esc(initial(m.name))}</div>
@@ -830,6 +831,12 @@ import { SH_UTC_OFFSET_MIN, esc, $, $$, pad, parseDate, fmtClock, fmtDateTime, f
       document.addEventListener('click', (ev) => {
         if (ev.target.closest && ev.target.closest('#global-search-btn')) { ev.preventDefault(); openSearchPalette(); }
         if (ev.target.closest && ev.target.closest('#notif-btn')) { ev.preventDefault(); openNotifCenter(); }
+        if (ev.target.closest && ev.target.closest('#share-site-btn')) {
+          ev.preventDefault();
+          shareText({ title: '学习不通 · AI 学习工作台', text: '推荐一个一体化 AI 学习工作台', url: location.origin + '/#/learn' })
+            .then((how) => { if (how === 'copied') toast('链接已复制，去粘贴分享吧', 'ok'); else if (how === 'native' || how === 'android') toast('已打开系统分享', 'ok'); else if (how === 'unsupported') toast('当前浏览器不支持分享，请手动复制地址栏链接', 'info'); })
+            .catch(() => toast('分享未完成，请重试', 'error'));
+        }
       });
     }
     refreshNotifDot();

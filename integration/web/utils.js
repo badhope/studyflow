@@ -54,3 +54,23 @@ export const todayText = () => {
     return `${dateText} · 星期${w[dayIdx]}`;
   };
 export const initial = (name) => (name || '?').trim().slice(0, 1).toUpperCase();
+
+// 分享当前页面/文本：优先安卓原生桥，其次 Web Share，最后复制链接
+export async function shareText(opts = {}) {
+  const url = opts.url || location.href;
+  const title = opts.title || document.title || '学习不通';
+  const text = opts.text || '';
+  const bridge = window.StudyFlowAndroid;
+  if (bridge && typeof bridge.share === 'function') {
+    bridge.share([title, text, url].filter(Boolean).join('\n'));
+    return 'android';
+  }
+  if (navigator.share) {
+    try { await navigator.share({ title, text, url }); return 'native'; } catch (e) { if (e && e.name === 'AbortError') return 'cancelled'; }
+  }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    await navigator.clipboard.writeText(url);
+    return 'copied';
+  }
+  return 'unsupported';
+}

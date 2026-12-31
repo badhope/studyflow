@@ -100,6 +100,6 @@ test('联合 KT 与评估：严格按时间切分，特征不泄漏未来，AUC 
   assert.match(few.protocol, /时间切分/);
   assert.match(few.reason, /6 条/);
   const comp = composeKnowledgeTracing({ samples, now: new Date('2026-12-30T12:00:00Z') });
-  assert.equal(comp.version, 'v1.2.1');
+  assert.equal(comp.version, 'v1.3.0');
   assert.ok(comp.evaluation && comp.evaluation.available);
 });

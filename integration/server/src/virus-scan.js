@@ -29,6 +29,27 @@ function clamavInfo() {
   return { enabled: !!host, host: host || '', port: Number(process.env.CLAMAV_PORT || 3310), required: process.env.CLAMAV_REQUIRED === '1' };
 }
 
+
+// 主动 PING clamd，健康检查与运维脚本可区分“已配置”与“真可用”
+function clamavHealth({ timeoutMs = 1200 } = {}) {
+  const cfg = clamavInfo();
+  if (!cfg.enabled) return Promise.resolve({ ...cfg, available: false, live: false, status: 'disabled' });
+  return new Promise((resolve) => {
+    const socket = net.createConnection({ host: cfg.host, port: cfg.port });
+    let data = ''; let done = false;
+    const finish = (available, status) => {
+      if (done) return; done = true;
+      try { socket.destroy(); } catch { /* ignore */ }
+      resolve({ ...cfg, available, live: available, status });
+    };
+    const timer = setTimeout(() => finish(false, 'timeout'), timeoutMs);
+    socket.on('connect', () => { socket.write('zPING\0'); });
+    socket.on('data', (d) => { data += d.toString('utf8'); if (/PONG/i.test(data)) { clearTimeout(timer); finish(true, 'PONG'); } });
+    socket.on('error', (e) => { clearTimeout(timer); finish(false, `error:${e.code || e.message}`); });
+    socket.on('close', () => { clearTimeout(timer); if (!done) finish(false, data.trim() || 'closed'); });
+  });
+}
+
 function clamavScanBuffer(buffer, { timeoutMs = 15000 } = {}) {
   const cfg = clamavInfo();
   if (!cfg.enabled) return Promise.resolve({ ok: true, engine: 'skipped', reason: 'CLAMAV_HOST 未配置，仅使用本地启发式扫描' });
@@ -76,4 +97,4 @@ async function scanAttachment(buffer, originalName) {
   return { ok: false, engine: c.engine, reason: c.reason || 'ClamAV 扫描失败' };
 }
 
-module.exports = { heuristicScan, clamavInfo, clamavScanBuffer, scanAttachment };
+module.exports = { heuristicScan, clamavInfo, clamavHealth, clamavScanBuffer, scanAttachment };

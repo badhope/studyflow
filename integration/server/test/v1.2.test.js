@@ -12,11 +12,11 @@ const web = (...p) => path.join(repo, 'integration', 'web', ...p);
 const read = (...p) => fs.readFileSync(path.join(root, ...p), 'utf8');
 
 test('v1.2.0 版本号与 PWA 缓存统一', () => {
-  assert.equal(JSON.parse(read('package.json')).version, '1.2.1');
-  assert.equal(JSON.parse(fs.readFileSync(path.join(repo, 'apps', 'ai-engine', 'package.json'), 'utf8')).version, '1.2.1');
-  assert.equal(JSON.parse(fs.readFileSync(path.join(repo, 'apps', 'ai-engine', 'package.json'), 'utf8')).version, '1.2.1');
+  assert.equal(JSON.parse(read('package.json')).version, '1.3.0');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(repo, 'apps', 'ai-engine', 'package.json'), 'utf8')).version, '1.3.0');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(repo, 'apps', 'ai-engine', 'package.json'), 'utf8')).version, '1.3.0');
   const sw = fs.readFileSync(web('sw.js'), 'utf8');
-  assert.ok(sw.includes('studyflow-v1.2.1-1'));
+  assert.ok(sw.includes('studyflow-v1.3.0-1'));
   for (const f of ['/v12.js', '/v12.css']) assert.ok(sw.includes(f), `SW 缺少 ${f}`);
   const html = fs.readFileSync(web('index.html'), 'utf8');
   assert.ok(html.includes('/v12.css'));
@@ -41,7 +41,8 @@ test('v1.2.0 后端路由模块挂载且关键端点齐全', () => {
   assert.ok(idx.includes("app.get('/api/health'") && idx.includes('schemaVersion'));
   // 公开 health 不泄露内部细节
   const healthStart = idx.indexOf("app.get('/api/health'");
-  const healthBlock = idx.slice(healthStart, healthStart + 420);
+  const detailsStart = idx.indexOf("app.get('/api/health/details'", healthStart);
+  const healthBlock = idx.slice(healthStart, detailsStart);
   assert.ok(!healthBlock.includes('sandbox') && !healthBlock.includes('storageInfo()') && !healthBlock.includes('clamav'));
 });
 

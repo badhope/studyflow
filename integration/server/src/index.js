@@ -37,7 +37,7 @@ const archiver = require('archiver');
 const { CODE_LANGUAGES, CODE_LIMITS, availableCodeLanguages, languageAvailable, runCodeSandbox, runCodePractice, sandboxIsolationInfo } = require('./code-sandbox');
 const { quizQuestionDisplayOrder } = require('./quiz-order');
 const { storageConfig, storageInfo, fileKey, putFileObject, getFileObject, deleteFileObject, headFileObject } = require('./file-storage');
-const { heuristicScan, scanAttachment, clamavInfo } = require('./virus-scan');
+const { heuristicScan, scanAttachment, clamavInfo, clamavHealth } = require('./virus-scan');
 const { ensureVapid, sendPushToUsers, claimDedupe, inQuietHours } = require('./push-service');
 const { mailConfig, sendMail } = require('./mail');
 const { searchExternal } = require('./external-search');
@@ -2066,7 +2066,8 @@ app.get('/api/health', async (req, res) => {
 });
 app.get('/api/health/details', auth('teacher'), async (req, res) => {
   const r = await q1('SELECT COUNT(*) AS n FROM integration_class');
-  res.json({ ok: true, service: 'integration-hub', version: HUB_VERSION, schemaVersion: SCHEMA_VERSION, classes: r ? r.n : 0, codeSandbox: availableCodeLanguages(), codeSandboxIsolation: sandboxIsolationInfo(), storage: { driver: storageInfo().driver, s3Configured: storageInfo().s3Configured }, virusScan: { ...clamavInfo(), heuristics: true }, mail: { configured: mailConfig().configured }, time: new Date().toISOString() });
+  const clamav = await clamavHealth();
+  res.json({ ok: true, service: 'integration-hub', version: HUB_VERSION, schemaVersion: SCHEMA_VERSION, classes: r ? r.n : 0, codeSandbox: availableCodeLanguages(), codeSandboxIsolation: sandboxIsolationInfo(), storage: { driver: storageInfo().driver, s3Configured: storageInfo().s3Configured }, virusScan: { ...clamav, heuristics: true }, mail: { configured: mailConfig().configured }, time: new Date().toISOString() });
 });
 
 // v0.0.28 代码沙箱支持的语言与当前服务器可用性

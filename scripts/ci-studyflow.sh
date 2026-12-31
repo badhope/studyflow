@@ -11,4 +11,5 @@ node --check src/question-io.js
 node --check ../web/app.js
 node --check ../web/v12.js
 node --check ../web/sw.js
+node "$ROOT/scripts/smoke-modules.js"
 npm test
