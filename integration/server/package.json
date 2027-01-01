@@ -15,7 +15,7 @@
     "@e965/xlsx": "^0.20.3",
     "@tesseract.js-data/chi_sim": "^1.0.0",
     "@tesseract.js-data/eng": "^1.0.0",
-    "archiver": "^7.0.1",
+    "archiver": "^8.0.0",
     "compression": "^1.8.2",
     "content-disposition": "^0.5.4",
     "cookie": "^0.7.2",
