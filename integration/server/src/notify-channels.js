@@ -29,7 +29,8 @@ async function sendWeChatWork({ title, body, url }, { env = process.env, fetchIm
     let payload = null;
     try { payload = await r.json(); } catch { /* ignore */ }
     if (!r.ok) return { ok: false, status: r.status, error: String(payload && payload.errmsg || `HTTP ${r.status}`).slice(0, 200) };
-    const errcode = payload && payload.errcode != null ? Number(payload.errcode) : 0;
+    if (!payload || typeof payload !== 'object') return { ok: false, status: r.status, error: '微信接口返回格式异常' };
+    const errcode = payload.errcode != null ? Number(payload.errcode) : 0;
     if (errcode !== 0) return { ok: false, status: r.status, error: String(payload && payload.errmsg || `errcode=${errcode}`).slice(0, 200) };
     return { ok: true, status: r.status };
   } catch (e) {

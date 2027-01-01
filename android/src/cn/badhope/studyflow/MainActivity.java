@@ -74,7 +74,7 @@ public class MainActivity extends Activity {
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         s.setJavaScriptCanOpenWindowsAutomatically(true);
         s.setGeolocationEnabled(true);
-        s.setUserAgentString(s.getUserAgentString() + " StudyFlowAndroid/1.6.0");
+        s.setUserAgentString(s.getUserAgentString() + " StudyFlowAndroid/1.6.1");
 
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
 
@@ -102,8 +102,8 @@ public class MainActivity extends Activity {
             public void onPageFinished(WebView view, String url) {
                 progressBar.setVisibility(View.GONE);
                 CookieManager.getInstance().flush();
-                String ck = CookieManager.getInstance().getCookie(HOME_URL);
-                if (ck != null && !ck.trim().isEmpty()) NativeNotify.saveCookie(MainActivity.this, ck);
+                // 无论是否为空都同步：退出登录后必须清掉本地保存的会话 Cookie，避免离线轮询继续使用旧会话
+                NativeNotify.saveCookie(MainActivity.this, CookieManager.getInstance().getCookie(HOME_URL));
             }
 
             @Override
@@ -201,10 +201,8 @@ public class MainActivity extends Activity {
                 @Override
                 public void run() {
                     String ck = CookieManager.getInstance().getCookie(HOME_URL);
-                    if (ck != null && !ck.trim().isEmpty()) {
-                        NativeNotify.saveCookie(MainActivity.this, ck);
-                        NativeNotify.schedule(MainActivity.this);
-                    }
+                    NativeNotify.saveCookie(MainActivity.this, ck);
+                    if (ck != null && !ck.trim().isEmpty()) NativeNotify.schedule(MainActivity.this);
                 }
             });
         }

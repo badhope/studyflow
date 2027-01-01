@@ -731,12 +731,15 @@ import { ensureVendor } from './vendor-loader.js';
       try { st = await api('/api/push/status'); } catch (e) { pushEl.innerHTML = `<div class="small muted">推送状态读取失败：${esc(e.message)}</div>`; return; }
       const supported = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
       const perm = supported ? Notification.permission : 'unsupported';
+      const wxReady = !!(st.channels && st.channels.wechatWork);
+      const canTest = st.subscribed > 0 || wxReady;
       const hours = Array.from({ length: 24 }, (_, h) => `<option value="${h}">${String(h).padStart(2, '0')}:00</option>`).join('');
       pushEl.innerHTML = `<div class="push-head"><div><b>浏览器推送（Web Push）</b><span class="small muted">待交作业、考试开始 / 截止、老师提醒、间隔复习到期</span></div><span class="tag ${st.subscribed > 0 ? 'green' : 'grey'}">${st.subscribed > 0 ? `已订阅 ${st.subscribed} 台设备` : '未订阅'}</span></div>
         <div class="push-status small muted">${supported ? (perm === 'granted' ? '浏览器通知权限：已允许' : perm === 'denied' ? '浏览器通知权限：已拒绝（需在浏览器站点设置中重新允许）' : '浏览器通知权限：尚未授权（需 HTTPS 与浏览器授权；iOS 需先添加到主屏幕）') : '当前浏览器不支持 Web Push（iOS 请用 Safari「添加到主屏幕」后打开 PWA）'}</div>
+        <div class="push-status small muted" id="push-wechat-status">${wxReady ? '企业微信群提醒：已配置（系统通知群，由服务端发送）' : '企业微信群提醒：未配置（服务端未设置 WECHAT_WORK_WEBHOOK_URL）'}</div>
         <div class="push-actions">
           <button type="button" class="btn small primary" id="push-enable-btn" ${!supported || perm === 'denied' ? 'disabled' : ''}>${st.subscribed > 0 ? '重新订阅' : '开启浏览器通知'}</button>
-          <button type="button" class="btn small" id="push-test-btn" ${st.subscribed > 0 ? '' : 'disabled'}>发送测试通知</button>
+          <button type="button" class="btn small" id="push-test-btn" ${canTest ? '' : 'disabled'}>发送测试通知</button>
           <button type="button" class="btn small" id="push-disable-btn" ${st.subscribed > 0 ? '' : 'disabled'}>关闭 / 退订</button>
         </div>
         <div class="push-prefs">
@@ -784,7 +787,12 @@ import { ensureVendor } from './vendor-loader.js';
       const testBtn = $('#push-test-btn', pushEl);
       if (testBtn) testBtn.addEventListener('click', async () => {
         testBtn.disabled = true; testBtn.textContent = '发送中…';
-        try { const r = await api('/api/push/test', { method: 'POST' }); toast(r.result && r.result.sent ? '测试通知已发送到你的设备' : '测试通知已提交', 'ok'); } catch (e) { toast(e.message, 'error'); }
+        try {
+          const r = await api('/api/push/test', { method: 'POST' });
+          const sentWeb = !!(r.result && r.result.sent);
+          const sentWx = !!(r.wechat && r.wechat.ok);
+          toast(sentWeb && sentWx ? '测试通知已发送到你的设备和企业微信群' : sentWeb ? '测试通知已发送到你的设备' : sentWx ? '测试通知已发送到企业微信群' : '测试通知已提交', 'ok');
+        } catch (e) { toast(e.message, 'error'); }
         testBtn.disabled = false; testBtn.textContent = '发送测试通知';
       });
       const savePref = $('#push-pref-save', pushEl);

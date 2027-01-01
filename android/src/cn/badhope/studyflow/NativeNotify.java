@@ -13,8 +13,6 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.os.Build;
-import android.os.PowerManager;
-import android.widget.Toast;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -26,10 +24,11 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 
 /**
- * 学习不通 Android 1.6.0 原生通知轮询（非 FCM/厂商推送）：
+ * 学习不通 Android 1.6.1 原生通知轮询（非 FCM/厂商推送）：
  * - 每 15 分钟用已保存的登录 Cookie 请求 /api/notifications
- * - 有新未读通知时发系统通知，点击打开 App
- * - 登录后由前端 StudyFlowAndroid.syncSession() 刷新 Cookie
+ * - 有新未读通知时发系统通知，点击打开 App；同一批未读只提醒一次，已读/切换账号后重置
+ * - 退出登录时清空本地 Cookie 与已提醒标记，并取消残留通知
+ * - 登录后由前端 StudyFlowAndroid.syncSession() 刷新 Cookie；开机/升级后由 BootReceiver 恢复定时
  */
 public class NativeNotify extends BroadcastReceiver {
     public static final String PREFS = "studyflow_native";
@@ -37,12 +36,24 @@ public class NativeNotify extends BroadcastReceiver {
     public static final String KEY_LAST_KEY = "last_notified_key";
     private static final String CHANNEL_ID = "studyflow_notifications";
     private static final String API_URL = "https://study.badhope.top/api/notifications";
-    private static final int REQUEST_CODE = 1600;
+    private static final int REQUEST_CODE = 1601;
     private static final long INTERVAL_MS = 15 * 60 * 1000L;
 
     public static void saveCookie(Context ctx, String cookie) {
         SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        sp.edit().putString(KEY_COOKIE, cookie == null ? "" : cookie).apply();
+        String next = cookie == null ? "" : cookie.trim();
+        String old = sp.getString(KEY_COOKIE, "");
+        if (next.equals(old)) return;
+        sp.edit().putString(KEY_COOKIE, next).remove(KEY_LAST_KEY).apply();
+        if (next.isEmpty()) cancel(ctx);
+    }
+
+    /** 退出登录或服务端清空 Cookie 后，撤掉通知栏里仍属于旧会话的提醒 */
+    public static void cancel(Context ctx) {
+        try {
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancel(REQUEST_CODE);
+        } catch (Exception ignore) { }
     }
 
     public static void ensureChannel(Context ctx) {
@@ -72,7 +83,8 @@ public class NativeNotify extends BroadcastReceiver {
             if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
             PendingIntent pi = PendingIntent.getBroadcast(ctx, REQUEST_CODE, intent, flags);
             long first = System.currentTimeMillis() + 60 * 1000L;
-            am.setInexactRepeating(AlarmManager.RTC, first, INTERVAL_MS, pi);
+            // RTC_WAKEUP 让设备在休眠时也能被非精确周期闹钟唤醒；Doze 下系统仍可能顺延
+            am.setInexactRepeating(AlarmManager.RTC_WAKEUP, first, INTERVAL_MS, pi);
         } catch (Exception e) {
             // 某些 ROM 限制后台定时；不阻塞主流程
         }
@@ -109,13 +121,19 @@ public class NativeNotify extends BroadcastReceiver {
         try {
             URL u = new URL(API_URL);
             conn = (HttpURLConnection) u.openConnection();
-            conn.setConnectTimeout(8000);
-            conn.setReadTimeout(8000);
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(6000);
             conn.setRequestMethod("GET");
             conn.setRequestProperty("Accept", "application/json");
             conn.setRequestProperty("Cookie", cookie);
-            conn.setRequestProperty("User-Agent", "StudyFlowAndroid/1.6.0");
+            conn.setRequestProperty("User-Agent", "StudyFlowAndroid/1.6.1");
             int code = conn.getResponseCode();
+            if (code == 401 || code == 403) {
+                // 会话已失效：清空本地 Cookie，停止继续轮询旧会话
+                sp.edit().putString(KEY_COOKIE, "").remove(KEY_LAST_KEY).apply();
+                cancel(ctx);
+                return;
+            }
             if (code < 200 || code >= 300) return;
             InputStream is = conn.getInputStream();
             BufferedReader br = new BufferedReader(new InputStreamReader(is, "UTF-8"));
@@ -125,25 +143,38 @@ public class NativeNotify extends BroadcastReceiver {
             br.close();
             JSONObject data = new JSONObject(sb.toString());
             int unread = data.optInt("unread", 0);
-            if (unread <= 0) return;
             JSONArray items = data.optJSONArray("items");
-            if (items == null || items.length() == 0) return;
-            String title = "学习不通 · 你有 " + unread + " 条新通知";
+            if (unread <= 0 || items == null || items.length() == 0) {
+                if (sp.getString(KEY_LAST_KEY, "").length() > 0) {
+                    sp.edit().remove(KEY_LAST_KEY).apply();
+                    cancel(ctx);
+                }
+                return;
+            }
+            StringBuilder ids = new StringBuilder();
+            int unreadItems = 0;
             String body = "点开查看学习工作台";
-            String key = "";
+            boolean picked = false;
             for (int i = 0; i < items.length(); i++) {
                 JSONObject it = items.optJSONObject(i);
                 if (it == null || it.optBoolean("read", false)) continue;
+                String id = it.optString("id", "");
+                unreadItems += 1;
+                ids.append(id).append(',');
+                if (picked) continue;
+                picked = true;
                 String type = it.optString("type", "");
                 String t = it.optString("title", "");
                 String b = it.optString("body", "");
-                key = type + "|" + t + "|" + b;
                 body = (type.isEmpty() ? "" : "[" + type + "] ") + t + (b.isEmpty() ? "" : "：" + b);
-                break;
             }
-            if (key.isEmpty() || key.equals(sp.getString(KEY_LAST_KEY, ""))) return;
+            if (!picked || ids.length() == 0) return;
+            int total = Math.max(unread, unreadItems);
+            String signature = Integer.toHexString((cookie + "|" + total + "|" + ids).hashCode()) + ":" + total;
+            if (signature.equals(sp.getString(KEY_LAST_KEY, ""))) return;
+            String title = "学习不通 · 你有 " + total + " 条新通知";
             showNotification(ctx, title, trimBody(body, 120));
-            sp.edit().putString(KEY_LAST_KEY, key).apply();
+            sp.edit().putString(KEY_LAST_KEY, signature).apply();
         } catch (Exception e) {
             // 网络/解析失败：静默重试
         } finally {
