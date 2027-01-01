@@ -1,4 +1,5 @@
 'use strict';
+const crypto = require('crypto');
 const { wechatWorkConfig, sendWeChatWork } = require('./notify-channels');
 
 function registerNotifyRoutes(app, ctx) {

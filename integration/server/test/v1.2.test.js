@@ -12,11 +12,11 @@ const web = (...p) => path.join(repo, 'integration', 'web', ...p);
 const read = (...p) => fs.readFileSync(path.join(root, ...p), 'utf8');
 
 test('v1.2.0 版本号与 PWA 缓存统一', () => {
-  assert.equal(JSON.parse(read('package.json')).version, '1.6.1');
-  assert.equal(JSON.parse(fs.readFileSync(path.join(repo, 'apps', 'ai-engine', 'package.json'), 'utf8')).version, '1.6.1');
-  assert.equal(JSON.parse(fs.readFileSync(path.join(repo, 'apps', 'ai-engine', 'package.json'), 'utf8')).version, '1.6.1');
+  assert.equal(JSON.parse(read('package.json')).version, '1.6.2');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(repo, 'apps', 'ai-engine', 'package.json'), 'utf8')).version, '1.6.2');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(repo, 'apps', 'ai-engine', 'package.json'), 'utf8')).version, '1.6.2');
   const sw = fs.readFileSync(web('sw.js'), 'utf8');
-  assert.ok(sw.includes('studyflow-v1.6.1-1'));
+  assert.ok(sw.includes('studyflow-v1.6.2-1'));
   for (const f of ['/v12.js', '/v12.css']) assert.ok(sw.includes(f), `SW 缺少 ${f}`);
   const html = fs.readFileSync(web('index.html'), 'utf8');
   assert.ok(html.includes('/v12.css'));

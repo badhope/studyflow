@@ -16,7 +16,7 @@ import { streamModel, ModelError } from './model.js';
 import { FreeModelPool } from './pool.js';
 
 export const ENGINE_NAME = '学习不通 AI 引擎';
-export const ENGINE_VERSION = '1.6.1';
+export const ENGINE_VERSION = '1.6.2';
 
 function sendJson(res, status, body, extraHeaders = {}) {
   if (res.writableEnded) return;

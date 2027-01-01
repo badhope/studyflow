@@ -1,5 +1,5 @@
 'use strict';
-// v1.6.1 收尾清零回归测试：路由域拆分 / .xls / 通知渠道 / Android 1.6.1 / iOS PWA / CI
+// v1.6.2 收尾清零回归测试：路由域拆分 / .xls / 通知渠道 / Android 1.6.2 / iOS PWA / CI
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -8,7 +8,7 @@ const crypto = require('node:crypto');
 const repo = path.resolve(__dirname, '..', '..', '..');
 const read = (...p) => fs.readFileSync(path.join(repo, ...p), 'utf8');
 
-test('v1.6.1 路由域拆分：index.js 瘦身、四个路由模块与全部路由保留', () => {
+test('v1.6.2 路由域拆分：index.js 瘦身、四个路由模块与全部路由保留', () => {
   const idx = read('integration/server/src/index.js');
   assert.ok(idx.split('\n').length < 6000, `index.js 仍过大：${idx.split('\n').length} 行`);
   for (const [file, fn] of [['ai-routes.js', 'registerAiRoutes'], ['notify-routes.js', 'registerNotifyRoutes'], ['recap-routes.js', 'registerRecapRoutes'], ['wrongbook-routes.js', 'registerWrongbookRoutes']]) {
@@ -27,7 +27,7 @@ test('v1.6.1 路由域拆分：index.js 瘦身、四个路由模块与全部路�
   assert.ok(idx.includes("require('./ai-routes')") && idx.includes("require('./notify-routes')") && idx.includes("require('./recap-routes')") && idx.includes("require('./wrongbook-routes')"));
 });
 
-test('v1.6.1 旧版 .xls 题库导入：真实 BIFF8 文件解析与界面文案', () => {
+test('v1.6.2 旧版 .xls 题库导入：真实 BIFF8 文件解析与界面文案', () => {
   const XLSX = require('@e965/xlsx');
   const { parseXlsObjects } = require('../src/v12-routes');
   const ws = XLSX.utils.aoa_to_sheet([
@@ -50,7 +50,7 @@ test('v1.6.1 旧版 .xls 题库导入：真实 BIFF8 文件解析与界面文案
   assert.ok(require('../package.json').dependencies['@e965/xlsx']);
 });
 
-test('v1.6.1 微信通知通道（企业微信群机器人）：未配置跳过、成功与失败路径', async () => {
+test('v1.6.2 微信通知通道（企业微信群机器人）：未配置跳过、成功与失败路径', async () => {
   const { wechatWorkConfig, sendWeChatWork } = require('../src/notify-channels');
   assert.equal(wechatWorkConfig({}).configured, false);
   assert.equal(wechatWorkConfig({ WECHAT_WORK_WEBHOOK_URL: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=x' }).configured, true);
@@ -76,25 +76,25 @@ test('v1.6.1 微信通知通道（企业微信群机器人）：未配置跳过�
   assert.ok(ai.includes("require('./notify-channels')") && ai.includes('定时学习提醒'), '定时提醒未接入微信通道');
 });
 
-test('v1.6.1 Android 1.6.1 壳层：原生通知轮询、下载桥、离线缓存与签名产物一致', () => {
+test('v1.6.2 Android 1.6.2 壳层：原生通知轮询、下载桥、离线缓存与签名产物一致', () => {
   const manifest = read('android/AndroidManifest.xml');
-  assert.ok(manifest.includes('android:versionCode="1601"') && manifest.includes('android:versionName="1.6.1"'));
+  assert.ok(manifest.includes('android:versionCode="1602"') && manifest.includes('android:versionName="1.6.2"'));
   assert.ok(manifest.includes('android.permission.POST_NOTIFICATIONS'));
   assert.ok(manifest.includes('android:name=".NativeNotify"'));
   const main = read('android/src/cn/badhope/studyflow/MainActivity.java');
-  assert.ok(main.includes('StudyFlowAndroid/1.6.1'));
+  assert.ok(main.includes('StudyFlowAndroid/1.6.2'));
   for (const marker of ['syncSession()', 'downloadFile(', 'setCacheMode(WebSettings.LOAD_DEFAULT)', 'NativeNotify.schedule(this)', 'data-native-download']) assert.ok(main.includes(marker) || read('integration/web/app.js').includes(marker), `缺少 ${marker}`);
   const native = read('android/src/cn/badhope/studyflow/NativeNotify.java');
   for (const marker of ['/api/notifications', 'AlarmManager', 'INTERVAL_MS = 15 * 60 * 1000L', 'POST_NOTIFICATIONS', 'NotificationChannel']) assert.ok(native.includes(marker), `NativeNotify 缺少 ${marker}`);
   const meta = JSON.parse(read('integration/web/download/version.json'));
   const apk = fs.readFileSync(path.join(repo, 'integration/web/download/studyflow-android.apk'));
-  assert.equal(meta.version, '1.6.1');
-  assert.equal(meta.versionCode, 1601);
+  assert.equal(meta.version, '1.6.2');
+  assert.equal(meta.versionCode, 1602);
   assert.equal(meta.size, apk.length);
   assert.equal(meta.sha256, crypto.createHash('sha256').update(apk).digest('hex'));
 });
 
-test('v1.6.1 iOS PWA 收口与 CI（ESLint + Playwright）', () => {
+test('v1.6.2 iOS PWA 收口与 CI（ESLint + Playwright）', () => {
   const html = read('integration/web/index.html');
   for (const marker of ['viewport-fit=cover', 'apple-mobile-web-app-capable', 'apple-mobile-web-app-status-bar-style', 'apple-touch-icon', 'application-name']) assert.ok(html.includes(marker), `index.html 缺少 ${marker}`);
   const manifest = JSON.parse(read('integration/web/manifest.webmanifest'));
@@ -108,5 +108,5 @@ test('v1.6.1 iOS PWA 收口与 CI（ESLint + Playwright）', () => {
   assert.ok(ciSh.includes('eslint --config eslint.config.mjs') && ciSh.includes('ai-routes.js'));
   assert.ok(fs.existsSync(path.join(repo, 'eslint.config.mjs')));
   const sw = read('integration/web/sw.js');
-  assert.ok(sw.includes("studyflow-v1.6.1-1"));
+  assert.ok(sw.includes("studyflow-v1.6.2-1"));
 });

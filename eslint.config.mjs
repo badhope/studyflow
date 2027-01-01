@@ -10,12 +10,12 @@ export default [
   },
   {
     files: ['integration/server/src/**/*.js', 'integration/server/test/**/*.js', 'scripts/**/*.js'],
-    languageOptions: { ecmaVersion: 2024, sourceType: 'commonjs', globals: { ...globals.node, fetch: 'readonly', AbortSignal: 'readonly', TextDecoder: 'readonly', TextEncoder: 'readonly' } },
+    languageOptions: { ecmaVersion: 2024, sourceType: 'commonjs', globals: { ...globals.node, crypto: 'off', fetch: 'readonly', AbortSignal: 'readonly', TextDecoder: 'readonly', TextEncoder: 'readonly' } },
     rules: { 'no-undef': 'error', 'no-dupe-keys': 'error', 'no-unreachable': 'error', 'no-const-assign': 'error' },
   },
   {
     files: ['apps/ai-engine/src/**/*.js', 'apps/ai-engine/test/**/*.js'],
-    languageOptions: { ecmaVersion: 2024, sourceType: 'module', globals: { ...globals.node, fetch: 'readonly', AbortSignal: 'readonly', TextDecoder: 'readonly', TextEncoder: 'readonly' } },
+    languageOptions: { ecmaVersion: 2024, sourceType: 'module', globals: { ...globals.node, crypto: 'off', fetch: 'readonly', AbortSignal: 'readonly', TextDecoder: 'readonly', TextEncoder: 'readonly' } },
     rules: { 'no-undef': 'error', 'no-dupe-keys': 'error', 'no-unreachable': 'error', 'no-const-assign': 'error' },
   },
   {

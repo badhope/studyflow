@@ -1,4 +1,5 @@
 'use strict';
+const crypto = require('crypto');
 const { sendWeChatWork } = require('./notify-channels');
 
 function registerAiRoutes(app, ctx) {

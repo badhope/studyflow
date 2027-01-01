@@ -79,7 +79,7 @@ test('v1.5.0 时区、外部搜索去标签与 SW 预缓存', () => {
   const { stripHtml } = require('../src/external-search');
   assert.equal(stripHtml('<p>Hello &amp; <b>world</b><script>alert(1)</script> <a href="x">链接</a></p>'), 'Hello & world 链接');
   const sw = read('integration/web/sw.js');
-  assert.ok(sw.includes("studyflow-v1.6.1-1"));
+  assert.ok(sw.includes("studyflow-v1.6.2-1"));
   for (const p of ['/vendor/eventsource-parser/index.js', '/vendor/eventsource-parser/parse.js', '/vendor/eventsource-parser/errors.js']) assert.ok(sw.includes(`'${p}'`), `SW 预缓存缺少 ${p}`);
 });
 
@@ -183,9 +183,9 @@ test('v1.5.0 前端退出清理与版本号统一', () => {
   const app = read('integration/web/app.js');
   const logoutBlock = app.slice(app.indexOf('const logout = async () => {'), app.indexOf('const logout = async () => {') + 260);
   assert.ok(logoutBlock.includes('clearTimer()') && logoutBlock.includes("state.learnHydratedFor = ''"), '教师退出未清理计时器与同步标记');
-  assert.equal(JSON.parse(read('integration/server/package.json')).version, '1.6.1');
-  assert.equal(JSON.parse(read('apps/ai-engine/package.json')).version, '1.6.1');
-  assert.equal(JSON.parse(read('integration/server/package-lock.json')).version, '1.6.1');
-  assert.ok(read('apps/ai-engine/src/server.js').includes("ENGINE_VERSION = '1.6.1'"));
+  assert.equal(JSON.parse(read('integration/server/package.json')).version, '1.6.2');
+  assert.equal(JSON.parse(read('apps/ai-engine/package.json')).version, '1.6.2');
+  assert.equal(JSON.parse(read('integration/server/package-lock.json')).version, '1.6.2');
+  assert.ok(read('apps/ai-engine/src/server.js').includes("ENGINE_VERSION = '1.6.2'"));
   assert.ok(read('integration/server/src/index.js').includes("SCHEMA_VERSION = '3'"));
 });

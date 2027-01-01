@@ -1,4 +1,5 @@
 'use strict';
+const crypto = require('crypto');
 
 function registerWrongbookRoutes(app, ctx) {
   const { CALC_DEFAULT_TOLERANCE, CODE_DEFAULT_LANGUAGE, CODE_DEFAULT_MEMORY_MB, CODE_DEFAULT_TIME_MS, CODE_LIMITS, EXAM_SK_TYPES, SH_UTC_OFFSET_MIN, WRONGBOOK_ALL_TYPES, WRONGBOOK_TEXT_TYPES, auth, buildExamReview, builtinEventInfo, classOwnedBy, contentDisposition, csvStringify, dbTimeMs, examLocalAutoCorrect, languageAvailable, loadBuiltinQuizEvents, loadExamAttempts, loadQuizAttempts, mapExam, mapQuestionBankRow, mapQuiz, normalizeAcceptedAnswers, normalizeTextAnswer, parseDateTime, parseExamQuestions, pickBestExamAttempt, pool, q, q1, runCodeSandbox, safeJson } = ctx;
