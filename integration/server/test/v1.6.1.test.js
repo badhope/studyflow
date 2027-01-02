@@ -9,7 +9,7 @@ const read = (...p) => fs.readFileSync(path.join(repo, ...p), 'utf8');
 
 test('v1.6.2 Android：退出清 Cookie/取消通知、开机与升级后恢复轮询、RTC_WAKEUP 与批次去重', () => {
   const manifest = read('android/AndroidManifest.xml');
-  assert.ok(manifest.includes('android:versionCode="1603"') && manifest.includes('android:versionName="1.6.3"'));
+  assert.ok(manifest.includes('android:versionCode="1700"') && manifest.includes('android:versionName="1.7.0"'));
   assert.ok(manifest.includes('RECEIVE_BOOT_COMPLETED'));
   assert.ok(manifest.includes('android:name=".BootReceiver"'));
   assert.ok(manifest.includes('android.intent.action.BOOT_COMPLETED') && manifest.includes('android.intent.action.MY_PACKAGE_REPLACED'));
@@ -17,15 +17,15 @@ test('v1.6.2 Android：退出清 Cookie/取消通知、开机与升级后恢复�
   assert.ok(boot.includes('NativeNotify.ensureChannel(context)') && boot.includes('NativeNotify.schedule(context)'));
 
   const native = read('android/src/cn/badhope/studyflow/NativeNotify.java');
-  assert.ok(native.includes('StudyFlowAndroid/1.6.3'));
+  assert.ok(native.includes('StudyFlowAndroid/1.7.0'));
   assert.ok(native.includes('AlarmManager.RTC_WAKEUP'));
-  assert.ok(native.includes('private static final int REQUEST_CODE = 1603;'));
-  for (const marker of ['public static void cancel(Context ctx)', 'remove(KEY_LAST_KEY)', 'if (next.isEmpty()) cancel(ctx);', 'if (code == 401 || code == 403)', 'String signature =', 'ids.append(id)']) {
+  assert.ok(native.includes('private static final int REQUEST_CODE = 1700;'));
+  for (const marker of ['public static void cancel(Context ctx)', 'remove(KEY_LAST_KEY)', 'if (next.isEmpty()) {', 'if (code == 401 || code == 403)', 'String signature =', 'ids.append(id)']) {
     assert.ok(native.includes(marker), `NativeNotify 缺少 ${marker}`);
   }
 
   const main = read('android/src/cn/badhope/studyflow/MainActivity.java');
-  assert.ok(main.includes('StudyFlowAndroid/1.6.3'));
+  assert.ok(main.includes('StudyFlowAndroid/1.7.0'));
   assert.ok(main.includes('NativeNotify.saveCookie(MainActivity.this, CookieManager.getInstance().getCookie(HOME_URL));'), 'onPageFinished 必须无条件同步 Cookie（含空 Cookie）');
   const syncBlock = main.slice(main.indexOf('public void syncSession()'), main.indexOf('public void downloadFile('));
   assert.ok(syncBlock.includes('NativeNotify.saveCookie(MainActivity.this, ck);'));
@@ -58,10 +58,10 @@ test('v1.6.2 微信通道：200 非 JSON / 空响应不当作成功', async () =
 });
 
 test('v1.6.2 版本全链路与 SW 缓存', () => {
-  assert.equal(JSON.parse(read('integration/server/package.json')).version, '1.6.3');
-  assert.equal(JSON.parse(read('apps/ai-engine/package.json')).version, '1.6.3');
-  assert.ok(read('apps/ai-engine/src/server.js').includes("ENGINE_VERSION = '1.6.3'"));
-  assert.ok(read('integration/web/sw.js').includes('studyflow-v1.6.3-1'));
-  assert.ok(read('scripts/studyflow-healthcheck.sh').includes('STUDYFLOW_EXPECT_VERSION:-1.6.3'));
-  assert.ok(read('android/build.sh').includes('VERSION:-1.6.3') && read('android/build.sh').includes('VERSION_CODE:-1603'));
+  assert.equal(JSON.parse(read('integration/server/package.json')).version, '1.7.0');
+  assert.equal(JSON.parse(read('apps/ai-engine/package.json')).version, '1.7.0');
+  assert.ok(read('apps/ai-engine/src/server.js').includes("ENGINE_VERSION = '1.7.0'"));
+  assert.ok(read('integration/web/sw.js').includes('studyflow-v1.7.0-1'));
+  assert.ok(read('scripts/studyflow-healthcheck.sh').includes('STUDYFLOW_EXPECT_VERSION:-1.7.0'));
+  assert.ok(read('android/build.sh').includes('VERSION:-1.7.0') && read('android/build.sh').includes('VERSION_CODE:-1700'));
 });

@@ -24,8 +24,8 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 
 /**
- * 学习不通 Android 1.6.3 原生通知轮询（非 FCM/厂商推送）：
- * - 每 15 分钟用已保存的登录 Cookie 请求 /api/notifications
+ * 学习不通 Android 1.7.0 原生通知轮询（非 FCM/厂商推送）：
+ * - 前台由 NotifyService 每 20 秒轮询；后台由 AlarmManager 每 15 分钟兜底，均用已保存的登录 Cookie 请求 /api/notifications
  * - 有新未读通知时发系统通知，点击打开 App；同一批未读只提醒一次，已读/切换账号后重置
  * - 退出登录时清空本地 Cookie 与已提醒标记，并取消残留通知
  * - 登录后由前端 StudyFlowAndroid.syncSession() 刷新 Cookie；开机/升级后由 BootReceiver 恢复定时
@@ -36,7 +36,7 @@ public class NativeNotify extends BroadcastReceiver {
     public static final String KEY_LAST_KEY = "last_notified_key";
     private static final String CHANNEL_ID = "studyflow_notifications";
     private static final String API_URL = "https://study.badhope.top/api/notifications";
-    private static final int REQUEST_CODE = 1603;
+    private static final int REQUEST_CODE = 1700;
     private static final long INTERVAL_MS = 15 * 60 * 1000L;
 
     public static void saveCookie(Context ctx, String cookie) {
@@ -45,7 +45,10 @@ public class NativeNotify extends BroadcastReceiver {
         String old = sp.getString(KEY_COOKIE, "");
         if (next.equals(old)) return;
         sp.edit().putString(KEY_COOKIE, next).remove(KEY_LAST_KEY).apply();
-        if (next.isEmpty()) cancel(ctx);
+        if (next.isEmpty()) {
+            cancel(ctx);
+            NotifyService.stop(ctx);
+        }
     }
 
     /** 退出登录或服务端清空 Cookie 后，撤掉通知栏里仍属于旧会话的提醒 */
@@ -72,6 +75,14 @@ public class NativeNotify extends BroadcastReceiver {
                 activity.requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1003);
             }
         }
+    }
+
+    public static boolean hasSession(Context ctx) {
+        try {
+            SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            String c = sp.getString(KEY_COOKIE, "");
+            return c != null && !c.trim().isEmpty();
+        } catch (Exception e) { return false; }
     }
 
     public static void schedule(Context ctx) {
@@ -113,7 +124,7 @@ public class NativeNotify extends BroadcastReceiver {
         return clean.length() > max ? clean.substring(0, max) + "…" : clean;
     }
 
-    private static void poll(Context ctx) {
+    static void poll(Context ctx) {
         SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String cookie = sp.getString(KEY_COOKIE, "");
         if (cookie == null || cookie.trim().isEmpty()) return;
@@ -126,12 +137,13 @@ public class NativeNotify extends BroadcastReceiver {
             conn.setRequestMethod("GET");
             conn.setRequestProperty("Accept", "application/json");
             conn.setRequestProperty("Cookie", cookie);
-            conn.setRequestProperty("User-Agent", "StudyFlowAndroid/1.6.3");
+            conn.setRequestProperty("User-Agent", "StudyFlowAndroid/1.7.0");
             int code = conn.getResponseCode();
             if (code == 401 || code == 403) {
                 // 会话已失效：清空本地 Cookie，停止继续轮询旧会话
                 sp.edit().putString(KEY_COOKIE, "").remove(KEY_LAST_KEY).apply();
                 cancel(ctx);
+                NotifyService.stop(ctx);
                 return;
             }
             if (code < 200 || code >= 300) return;

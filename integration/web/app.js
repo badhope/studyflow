@@ -729,13 +729,21 @@ import { ensureVendor } from './vendor-loader.js';
       if (!pushEl) return;
       let st;
       try { st = await api('/api/push/status'); } catch (e) { pushEl.innerHTML = `<div class="small muted">推送状态读取失败：${esc(e.message)}</div>`; return; }
-      const supported = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+      const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent || '') || (navigator.platform === 'MacIntel' && Number(navigator.maxTouchPoints) > 1);
+      const isStandalone = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
+      const iosNeedsInstall = isIOS && !isStandalone;
+      const supported = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && !iosNeedsInstall;
       const perm = supported ? Notification.permission : 'unsupported';
       const wxReady = !!(st.channels && st.channels.wechatWork);
       const canTest = st.subscribed > 0 || wxReady;
+      const pushStatusText = iosNeedsInstall
+        ? 'iOS 需要先从 Safari 分享菜单「添加到主屏幕」，再从主屏幕图标打开本页才能开启通知（iOS 16.4+）'
+        : supported
+          ? (perm === 'granted' ? '浏览器通知权限：已允许' : perm === 'denied' ? '浏览器通知权限：已拒绝（需在浏览器站点设置中重新允许）' : (isIOS ? '已作为主屏幕应用打开，可开启通知（iOS 16.4+）' : '浏览器通知权限：尚未授权（需 HTTPS 与浏览器授权）'))
+          : '当前浏览器不支持 Web Push（iPhone / iPad 请升级到 iOS 16.4+，并用 Safari「添加到主屏幕」后从主屏幕打开）';
       const hours = Array.from({ length: 24 }, (_, h) => `<option value="${h}">${String(h).padStart(2, '0')}:00</option>`).join('');
       pushEl.innerHTML = `<div class="push-head"><div><b>浏览器推送（Web Push）</b><span class="small muted">待交作业、考试开始 / 截止、老师提醒、间隔复习到期</span></div><span class="tag ${st.subscribed > 0 ? 'green' : 'grey'}">${st.subscribed > 0 ? `已订阅 ${st.subscribed} 台设备` : '未订阅'}</span></div>
-        <div class="push-status small muted">${supported ? (perm === 'granted' ? '浏览器通知权限：已允许' : perm === 'denied' ? '浏览器通知权限：已拒绝（需在浏览器站点设置中重新允许）' : '浏览器通知权限：尚未授权（需 HTTPS 与浏览器授权；iOS 需先添加到主屏幕）') : '当前浏览器不支持 Web Push（iOS 请用 Safari「添加到主屏幕」后打开 PWA）'}</div>
+        <div class="push-status small muted" id="push-browser-status">${pushStatusText}</div>
         <div class="push-status small muted" id="push-wechat-status">${wxReady ? '企业微信群提醒：已配置（系统通知群，由服务端发送）' : '企业微信群提醒：未配置（服务端未设置 WECHAT_WORK_WEBHOOK_URL）'}</div>
         <div class="push-actions">
           <button type="button" class="btn small primary" id="push-enable-btn" ${!supported || perm === 'denied' ? 'disabled' : ''}>${st.subscribed > 0 ? '重新订阅' : '开启浏览器通知'}</button>

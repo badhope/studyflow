@@ -74,7 +74,7 @@ public class MainActivity extends Activity {
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         s.setJavaScriptCanOpenWindowsAutomatically(true);
         s.setGeolocationEnabled(true);
-        s.setUserAgentString(s.getUserAgentString() + " StudyFlowAndroid/1.6.3");
+        s.setUserAgentString(s.getUserAgentString() + " StudyFlowAndroid/1.7.0");
 
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
 
@@ -84,6 +84,7 @@ public class MainActivity extends Activity {
         NativeNotify.ensureChannel(this);
         NativeNotify.askPermission(this);
         NativeNotify.schedule(this);
+        NotifyService.start(this);
 
         webView.addJavascriptInterface(new ShareBridge(), "StudyFlowAndroid");
 
@@ -202,7 +203,10 @@ public class MainActivity extends Activity {
                 public void run() {
                     String ck = CookieManager.getInstance().getCookie(HOME_URL);
                     NativeNotify.saveCookie(MainActivity.this, ck);
-                    if (ck != null && !ck.trim().isEmpty()) NativeNotify.schedule(MainActivity.this);
+                    if (ck != null && !ck.trim().isEmpty()) {
+                        NativeNotify.schedule(MainActivity.this);
+                        NotifyService.start(MainActivity.this);
+                    }
                 }
             });
         }
@@ -334,6 +338,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         webView.onResume();
+        NotifyService.start(this);
     }
 
     @Override

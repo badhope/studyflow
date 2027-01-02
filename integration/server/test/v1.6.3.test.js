@@ -35,12 +35,12 @@ test('v1.6.3 内置课自测知识点按题目映射到真实知识节点', () =
   }
 });
 
-test('v1.6.3 版本全链路：1.6.3、SW 缓存与 Android 1603', () => {
+test('版本全链路：当前版本号、SW 缓存与 Android versionCode 一致', () => {
   const read = (...p) => fs.readFileSync(path.join(repo, ...p), 'utf8');
-  assert.equal(JSON.parse(read('integration/server/package.json')).version, '1.6.3');
-  assert.equal(JSON.parse(read('apps/ai-engine/package.json')).version, '1.6.3');
-  assert.ok(read('apps/ai-engine/src/server.js').includes("ENGINE_VERSION = '1.6.3'"));
-  assert.ok(read('integration/web/sw.js').includes('studyflow-v1.6.3-1'));
-  assert.ok(read('scripts/studyflow-healthcheck.sh').includes('STUDYFLOW_EXPECT_VERSION:-1.6.3'));
-  assert.ok(read('android/AndroidManifest.xml').includes('android:versionCode="1603"') && read('android/AndroidManifest.xml').includes('android:versionName="1.6.3"'));
+  assert.equal(JSON.parse(read('integration/server/package.json')).version, '1.7.0');
+  assert.equal(JSON.parse(read('apps/ai-engine/package.json')).version, '1.7.0');
+  assert.ok(read('apps/ai-engine/src/server.js').includes("ENGINE_VERSION = '1.7.0'"));
+  assert.ok(read('integration/web/sw.js').includes('studyflow-v1.7.0-1'));
+  assert.ok(read('scripts/studyflow-healthcheck.sh').includes('STUDYFLOW_EXPECT_VERSION:-1.7.0'));
+  assert.ok(read('android/AndroidManifest.xml').includes('android:versionCode="1700"') && read('android/AndroidManifest.xml').includes('android:versionName="1.7.0"'));
 });

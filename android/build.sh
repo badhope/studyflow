@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-VERSION="${VERSION:-1.6.3}"
-VERSION_CODE="${VERSION_CODE:-1603}"
+VERSION="${VERSION:-1.7.0}"
+VERSION_CODE="${VERSION_CODE:-1700}"
 SDK="${ANDROID_HOME:-/home/user/android-sdk}"
 BT="${BUILD_TOOLS:-$SDK/build-tools/34.0.0}"
 PLATFORM="${PLATFORM_JAR:-$SDK/platforms/android-35/android.jar}"
