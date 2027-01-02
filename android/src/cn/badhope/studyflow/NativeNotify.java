@@ -24,7 +24,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 
 /**
- * 学习不通 Android 1.6.2 原生通知轮询（非 FCM/厂商推送）：
+ * 学习不通 Android 1.6.3 原生通知轮询（非 FCM/厂商推送）：
  * - 每 15 分钟用已保存的登录 Cookie 请求 /api/notifications
  * - 有新未读通知时发系统通知，点击打开 App；同一批未读只提醒一次，已读/切换账号后重置
  * - 退出登录时清空本地 Cookie 与已提醒标记，并取消残留通知
@@ -36,7 +36,7 @@ public class NativeNotify extends BroadcastReceiver {
     public static final String KEY_LAST_KEY = "last_notified_key";
     private static final String CHANNEL_ID = "studyflow_notifications";
     private static final String API_URL = "https://study.badhope.top/api/notifications";
-    private static final int REQUEST_CODE = 1602;
+    private static final int REQUEST_CODE = 1603;
     private static final long INTERVAL_MS = 15 * 60 * 1000L;
 
     public static void saveCookie(Context ctx, String cookie) {
@@ -126,7 +126,7 @@ public class NativeNotify extends BroadcastReceiver {
             conn.setRequestMethod("GET");
             conn.setRequestProperty("Accept", "application/json");
             conn.setRequestProperty("Cookie", cookie);
-            conn.setRequestProperty("User-Agent", "StudyFlowAndroid/1.6.2");
+            conn.setRequestProperty("User-Agent", "StudyFlowAndroid/1.6.3");
             int code = conn.getResponseCode();
             if (code == 401 || code == 403) {
                 // 会话已失效：清空本地 Cookie，停止继续轮询旧会话

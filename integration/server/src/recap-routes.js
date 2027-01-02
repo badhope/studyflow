@@ -175,7 +175,7 @@ app.get('/api/student/quizzes/:id', auth('student'), async (req, res) => {
     },
     questions,
     my,
-    myAnswers: canReview && latest ? latest.answers : null,
+    myAnswers: canReview && best ? best.answers : null,
     canSubmit,
     review: canReview,
   });

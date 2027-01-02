@@ -74,7 +74,7 @@ public class MainActivity extends Activity {
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         s.setJavaScriptCanOpenWindowsAutomatically(true);
         s.setGeolocationEnabled(true);
-        s.setUserAgentString(s.getUserAgentString() + " StudyFlowAndroid/1.6.2");
+        s.setUserAgentString(s.getUserAgentString() + " StudyFlowAndroid/1.6.3");
 
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
 

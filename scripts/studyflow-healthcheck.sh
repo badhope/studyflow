@@ -2,7 +2,7 @@
 # StudyFlow 线上巡检：健康检查、版本、schema、磁盘、容器状态；异常时调用 ALERT_WEBHOOK（可选）并退出非 0。
 set -uo pipefail
 BASE="${STUDYFLOW_BASE:-https://study.badhope.top}"
-EXPECT_VERSION="${STUDYFLOW_EXPECT_VERSION:-1.6.2}"
+EXPECT_VERSION="${STUDYFLOW_EXPECT_VERSION:-1.6.3}"
 EXPECT_SCHEMA="${STUDYFLOW_EXPECT_SCHEMA:-3}"
 FAIL=0
 say() { echo "[health] $(date -Is) $*"; }

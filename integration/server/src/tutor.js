@@ -116,6 +116,21 @@ function getCourse(courseId) {
   return COURSE_MAP.get(String(courseId || '')) || COURSE_MAP.get(DEFAULT_COURSE_ID) || null;
 }
 
+function builtinQuizKnowledgePoint(course, lessonIndex, questionIndex) {
+  if (!course) return '未分类';
+  const nodes = getGraph(course).nodes || [];
+  const lessons = Array.isArray(course.lessons) ? course.lessons : [];
+  const lesson = lessons[Number(lessonIndex)] || null;
+  const qq = lesson && Array.isArray(lesson.quiz) ? lesson.quiz[Number(questionIndex)] : null;
+  const kpId = Array.isArray(lesson && lesson.quizKps) ? lesson.quizKps[Number(questionIndex)] : null;
+  if (kpId) {
+    const mapped = nodes.find((n) => n.id === kpId);
+    if (mapped && mapped.name) return mapped.name;
+  }
+  const node = nodes.find((n) => Number(n.lesson) === Number(lessonIndex));
+  return (node && node.name) || (lesson && lesson.title) || (qq && qq.kp) || course.title || '未分类';
+}
+
 function courseOptions() {
   return COURSES.map((c) => ({
     id: c.id,
@@ -346,6 +361,7 @@ module.exports = {
   rowToTutorConfig,
   getCourse,
   courseOptions,
+  builtinQuizKnowledgePoint,
   getGraph,
   normalizeProgress,
   computeTutorSnapshot,

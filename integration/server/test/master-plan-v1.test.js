@@ -28,7 +28,7 @@ test('v1.0.0 前端：2D 实验/术语表/新页面与 SW 预缓存', () => {
     assert.ok(app.includes(marker), `缺少 ${marker}`);
   }
   const sw = webRead('sw.js');
-  assert.ok(sw.includes('studyflow-v1.6.2-1'));
+  assert.ok(sw.includes('studyflow-v1.6.3-1'));
   for (const f of ['/dl-extra-labs.js', '/glossary.js', '/vendor-loader.js', '/arch-estimator.js', '/ml-labs.js']) assert.ok(sw.includes(f), `SW 缺少 ${f}`);
   const lab = webRead('dl-extra-labs.js');
   assert.ok(lab.includes('setupRealTfLab') && lab.includes('realtf'));
@@ -46,8 +46,8 @@ test('v1.0.0 沙箱隔离信息如实返回', () => {
 
 test('v1.3.0 版本号统一为 1.3.0', () => {
   const pkg = JSON.parse(read('package.json'));
-  assert.equal(pkg.version, '1.6.2');
+  assert.equal(pkg.version, '1.6.3');
   const aiPkg = JSON.parse(fs.readFileSync(path.join(root, '..', '..', 'apps', 'ai-engine', 'package.json'), 'utf8'));
-  assert.equal(aiPkg.version, '1.6.2');
+  assert.equal(aiPkg.version, '1.6.3');
   assert.ok(read('src', 'index.js').includes("require('../package.json').version"));
 });

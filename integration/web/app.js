@@ -4515,7 +4515,7 @@ import { ensureVendor } from './vendor-loader.js';
       ? `<div class="retake-note">${my.maxAttempts === 0 ? '可不限次数继续作答' : `还有 ${my.attemptsLeft} 次作答机会`}。再次提交取最高分；作答期间不展示正确答案与解析。</div>`
       : '';
     const reviewNote = reviewing
-      ? (quiz.status !== 'open' ? '测验已结束，以下为最近一次答卷与解析' : `已用完 ${my.maxAttempts} 次作答机会，以下为最近一次答卷与解析`)
+      ? (quiz.status !== 'open' ? '测验已结束，以下为最高分答卷与解析' : `已用完 ${my.maxAttempts} 次作答机会，以下为最高分答卷与解析`)
       : '';
 
     appEl.innerHTML = `

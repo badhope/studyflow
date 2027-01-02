@@ -23,7 +23,7 @@ studyflow/
 │   ├── maven-settings.xml    # 阿里云 Maven 镜像
 │   └── nginx/                # 统一网关 + 服务导航页
 ├── docs/
-│   ├── MASTER-PLAN.md        # 总计划书（历史项均已勾完；最新线上缺陷热修见 V162-HOTFIX-PLAN.md / v162-hotfix-acceptance.md，上一轮复检修复见 V161-REVIEW-FIX-PLAN.md / v161-review-fix-acceptance.md，收尾清零见 V16-CLOSURE-PLAN.md / v160-closure-acceptance.md，上一轮全量缺陷扫描/依赖替换见 V15-BUG-SCAN-PLAN.md / v150-bug-scan-acceptance.md（上一轮代码体检/按需加载见 V14-CODE-AUDIT-PLAN.md / v140-code-audit-acceptance.md；生产加固见 V13-PRODUCTION-HARDENING-PLAN.md））
+│   ├── MASTER-PLAN.md        # 总计划书（历史项均已勾完；最新全站审计修复见 V163-AUDIT-PLAN.md / v163-audit-acceptance.md，上一轮线上缺陷热修见 V162-HOTFIX-PLAN.md / v162-hotfix-acceptance.md，上一轮复检修复见 V161-REVIEW-FIX-PLAN.md / v161-review-fix-acceptance.md，收尾清零见 V16-CLOSURE-PLAN.md / v160-closure-acceptance.md，上一轮全量缺陷扫描/依赖替换见 V15-BUG-SCAN-PLAN.md / v150-bug-scan-acceptance.md（上一轮代码体检/按需加载见 V14-CODE-AUDIT-PLAN.md / v140-code-audit-acceptance.md；生产加固见 V13-PRODUCTION-HARDENING-PLAN.md））
 │   ├── architecture.md       # 架构、能力映射、端口、集成路线、数据模型
 │   ├── licenses.md           # 许可证台账 + 合规检查清单
 │   ├── runbook.md            # 启动、验证、AI 模型配置、可选组件、FAQ

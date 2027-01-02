@@ -46,7 +46,7 @@ const { normalizeImportQuestion, parseQuestionText, questionsToRows } = require(
 const { registerV12Routes } = require('./v12-routes');
 const {
   DEFAULT_COURSE_ID, GUIDANCE_MODES, normalizeTutorConfig, validateTutorConfigInput, rowToTutorConfig,
-  COURSES, getCourse, courseOptions, computeTutorSnapshot, resolveFocus, buildStarterQuestions, buildTutorPromptBlock,
+  COURSES, getCourse, courseOptions, builtinQuizKnowledgePoint, computeTutorSnapshot, resolveFocus, buildStarterQuestions, buildTutorPromptBlock,
 } = require('./tutor');
 const { retrieveCourseContext } = require('./course-search');
 const { composeLearnerMemory, buildLearnerMemoryPrompt } = require('./learner-memory');
@@ -2154,8 +2154,8 @@ app.post('/api/learn/quiz-event', auth('student'), async (req, res) => {
   const correctIdx = Number(qq.answer);
   if (!Number.isInteger(correctIdx) || correctIdx < 0 || correctIdx >= (qq.options || []).length) return res.status(400).json({ error: '题目配置错误' });
   const isCorrect = selected.length === 1 && selected[0] === correctIdx;
-  const node = Array.isArray(course.graph?.nodes) ? course.graph.nodes.find((n) => Number(n.lesson) === lessonIndex) : null;
-  const kp = node ? node.name : (course.title || '未分类');
+  // 按题目声明的知识点节点映射（同一课时多知识节点时避免全部记到第一个节点）；无图课程回退到课时标题
+  const kp = builtinQuizKnowledgePoint(course, lessonIndex, questionIndex);
   const payload = {
     courseId, courseTitle: course.title || '', lessonIndex, questionIndex,
     lessonTitle: lesson.title || '', type: 'single', stem: qq.q || '',

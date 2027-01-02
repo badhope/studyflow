@@ -28,10 +28,10 @@ test('v1.6.2 ESLint 禁用 Node 全局 crypto，防止再漏 require', () => {
 
 test('v1.6.2 版本全链路：1.6.2、SW 缓存与 Android 1602', () => {
   const read = (...p) => fs.readFileSync(path.join(repo, ...p), 'utf8');
-  assert.equal(JSON.parse(read('integration/server/package.json')).version, '1.6.2');
-  assert.equal(JSON.parse(read('apps/ai-engine/package.json')).version, '1.6.2');
-  assert.ok(read('apps/ai-engine/src/server.js').includes("ENGINE_VERSION = '1.6.2'"));
-  assert.ok(read('integration/web/sw.js').includes('studyflow-v1.6.2-1'));
-  assert.ok(read('scripts/studyflow-healthcheck.sh').includes('STUDYFLOW_EXPECT_VERSION:-1.6.2'));
-  assert.ok(read('android/AndroidManifest.xml').includes('android:versionCode="1602"') && read('android/AndroidManifest.xml').includes('android:versionName="1.6.2"'));
+  assert.equal(JSON.parse(read('integration/server/package.json')).version, '1.6.3');
+  assert.equal(JSON.parse(read('apps/ai-engine/package.json')).version, '1.6.3');
+  assert.ok(read('apps/ai-engine/src/server.js').includes("ENGINE_VERSION = '1.6.3'"));
+  assert.ok(read('integration/web/sw.js').includes('studyflow-v1.6.3-1'));
+  assert.ok(read('scripts/studyflow-healthcheck.sh').includes('STUDYFLOW_EXPECT_VERSION:-1.6.3'));
+  assert.ok(read('android/AndroidManifest.xml').includes('android:versionCode="1603"') && read('android/AndroidManifest.xml').includes('android:versionName="1.6.3"'));
 });

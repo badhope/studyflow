@@ -78,18 +78,18 @@ test('v1.6.2 微信通知通道（企业微信群机器人）：未配置跳过�
 
 test('v1.6.2 Android 1.6.2 壳层：原生通知轮询、下载桥、离线缓存与签名产物一致', () => {
   const manifest = read('android/AndroidManifest.xml');
-  assert.ok(manifest.includes('android:versionCode="1602"') && manifest.includes('android:versionName="1.6.2"'));
+  assert.ok(manifest.includes('android:versionCode="1603"') && manifest.includes('android:versionName="1.6.3"'));
   assert.ok(manifest.includes('android.permission.POST_NOTIFICATIONS'));
   assert.ok(manifest.includes('android:name=".NativeNotify"'));
   const main = read('android/src/cn/badhope/studyflow/MainActivity.java');
-  assert.ok(main.includes('StudyFlowAndroid/1.6.2'));
+  assert.ok(main.includes('StudyFlowAndroid/1.6.3'));
   for (const marker of ['syncSession()', 'downloadFile(', 'setCacheMode(WebSettings.LOAD_DEFAULT)', 'NativeNotify.schedule(this)', 'data-native-download']) assert.ok(main.includes(marker) || read('integration/web/app.js').includes(marker), `缺少 ${marker}`);
   const native = read('android/src/cn/badhope/studyflow/NativeNotify.java');
   for (const marker of ['/api/notifications', 'AlarmManager', 'INTERVAL_MS = 15 * 60 * 1000L', 'POST_NOTIFICATIONS', 'NotificationChannel']) assert.ok(native.includes(marker), `NativeNotify 缺少 ${marker}`);
   const meta = JSON.parse(read('integration/web/download/version.json'));
   const apk = fs.readFileSync(path.join(repo, 'integration/web/download/studyflow-android.apk'));
-  assert.equal(meta.version, '1.6.2');
-  assert.equal(meta.versionCode, 1602);
+  assert.equal(meta.version, '1.6.3');
+  assert.equal(meta.versionCode, 1603);
   assert.equal(meta.size, apk.length);
   assert.equal(meta.sha256, crypto.createHash('sha256').update(apk).digest('hex'));
 });
@@ -108,5 +108,5 @@ test('v1.6.2 iOS PWA 收口与 CI（ESLint + Playwright）', () => {
   assert.ok(ciSh.includes('eslint --config eslint.config.mjs') && ciSh.includes('ai-routes.js'));
   assert.ok(fs.existsSync(path.join(repo, 'eslint.config.mjs')));
   const sw = read('integration/web/sw.js');
-  assert.ok(sw.includes("studyflow-v1.6.2-1"));
+  assert.ok(sw.includes("studyflow-v1.6.3-1"));
 });

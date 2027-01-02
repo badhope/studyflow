@@ -37,7 +37,7 @@ test('composeLearnerMemory 输出 L1/L2/L3 可审计分层与证据深链', () =
     snapshot, wrongBook, knowledgePoints,
     tutorConfig: { guidanceLabel: '引导式', persona: '耐心助教' },
   });
-  assert.equal(mem.version, 'v1.6.2');
+  assert.equal(mem.version, 'v1.6.3');
   assert.equal(mem.course.id, 'deep-learning');
   assert.equal(mem.counts.pendingWrong, 2);
   assert.equal(mem.counts.weakKps, 1, '只有待攻克或正确率低于 60% 的知识点进入薄弱项；未分类与满分项排除');
