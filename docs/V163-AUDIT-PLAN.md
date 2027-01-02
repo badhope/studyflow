@@ -24,4 +24,4 @@
 - [x] 版本全链路升级到 1.6.3：integration / AI package+lock、`ENGINE_VERSION`、知识追踪/学习记忆/掌握路径版本、SW 缓存 `studyflow-v1.6.3-1`、巡检脚本默认 1.6.3、Android 1.6.3 / 1603 同签名重建
 - [x] 生产部署：备份数据库 → 旧镜像打 `v162-backup` → 同步代码 → 构建新镜像 → 滚动重建 integration / ai-engine → 同步巡检脚本
 - [x] 生产真实复验：随堂测验两次不同分数后复盘答案与最高分一致；内置课自测错题知识点为对应节点名；临时数据清理；全站巡检无回归
-- [x] 验收文档 `docs/v163-audit-acceptance.md`、README 索引、memory-hub 与私有仓同步；代码三端同步并打 `v1.6.3` tag
+- [x] 验收文档 `docs/v163-audit-acceptance.md`、README 索引与 memory-hub 更新；公开代码三端同步并打 `v1.6.3` tag
